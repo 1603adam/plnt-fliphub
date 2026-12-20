@@ -1,0 +1,14 @@
+# Never commit secrets, tokens, employee identity lists, or local environment files
+.env
+.env.*
+*.pem
+*.key
+*.secret
+secrets/
+*employee-roles*.json
+*clickup-export*.json
+.wrangler/
+node_modules/
+.DS_Store
+Thumbs.db
+public-dist/

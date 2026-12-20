@@ -1,0 +1,31 @@
+/* PLNT FlipHub motion: restrained, CSS-only, reduced-motion aware */
+@keyframes fh-spin { to { transform: rotate(360deg); } }
+@keyframes fh-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -60% 0; } }
+@keyframes fh-fade-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes fh-pop { from { opacity: 0; transform: scale(.985) translateY(6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+@keyframes fh-ring-draw { from { opacity: .2; } to { opacity: 1; } }
+
+.anim-in { animation: fh-fade-up .42s var(--ease) both; }
+.anim-pop { animation: fh-pop .24s var(--ease) both; }
+.anim-in-d1 { animation-delay: .05s; }
+.anim-in-d2 { animation-delay: .1s; }
+.anim-in-d3 { animation-delay: .15s; }
+.popover, .modal, .lang-card, .product-row, .task-card, .resource-card, .mk-card { will-change: transform; }
+.modal { animation: fh-pop .22s var(--ease) both; }
+.popover { animation: fh-pop .18s var(--ease) both; }
+.qa-ring { animation: fh-ring-draw .35s var(--ease) both; }
+.sidebar-link .icon, .nav-link .icon, .segment .icon { transition: transform var(--t-fast); }
+.sidebar-link:hover .icon, .nav-link:hover .icon { transform: translateY(-1px); }
+.browser { transition: border-color var(--t-fast); }
+.browser:hover { border-color: var(--border-strong); }
+.hero-poster { transition: transform var(--t-slow); }
+.tilt-scope { perspective: 1100px; }
+.tilt-target { transition: transform var(--t-slow); transform-origin: center; }
+.tilt-scope:hover .tilt-target { transform: rotateX(2deg) rotateY(-2.5deg) translateY(-2px) scale(1.012); }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+  .anim-in, .anim-pop, .modal, .popover, .qa-ring { animation: none !important; }
+  .tilt-scope:hover .tilt-target, .lang-card:hover, .resource-card:hover, .explore-card:hover, .site-card:hover, .task-card:hover, .mk-card:hover, .product-row:hover .product-hero-wrap img, .explore-card:hover .thumb-wrap img, .login-mosaic:hover, .btn:hover { transform: none !important; }
+}
