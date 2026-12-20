@@ -1,33 +1,15 @@
 {
   // PLNT FlipHub 2.1 — existing Worker and Access configuration preserved.
   "name": "plnt-fliphub-api",
+  "preview_urls": false,
+  "keep_vars": true,
   "main": "integration/worker.js",
   "compatibility_date": "2025-01-15",
   "assets": {
     "directory": "./frontend",
     "binding": "ASSETS",
     "not_found_handling": "404-page",
-    "run_worker_first": [
-      "/api/*",
-      "/tasks",
-      "/schema",
-      "/test",
-      "/dashboard.html",
-      "/websites.html",
-      "/tasks.html",
-      "/task-details.html",
-      "/preview.html",
-      "/compare.html",
-      "/qa.html",
-      "/team.html",
-      "/resources.html",
-      "/settings.html",
-      "/integration.html",
-      "/assets.html",
-      "/assets/js/dashboard.js",
-      "/assets/js/workspace-extra.js",
-      "/assets/js/qa.js"
-    ]
+    "html_handling": "none", "run_worker_first": true
   },
   "vars": {
     "CLICKUP_WORKSPACE_ID": "90181243587",
