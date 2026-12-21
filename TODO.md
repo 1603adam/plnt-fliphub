@@ -1,19 +1,16 @@
-# PLNT FlipHub 2.0 — TODO
+# PLNT FlipHub — TODO
 
-## Completed & Verified in Sandbox
-- [x] Fixed Employee Access infinite `"Checking connected session..."` bug (`FH.app.languageButtons()` call, `try/catch/finally`, <= 5s `AbortController` timeout, Access redirect handling, no duplicate `detectMode()`).
-- [x] Separated **Demo Access** (password toggle, inline validation, 10 accounts, Back to Home) and **Connected Access** (`"Connected access is not yet configured for this preview."` when unavailable).
-- [x] Added canonical `website_team` role across Worker (`FLIPHUB_EMPLOYEE_ROLES`), `auth.js`, `dashboard.js`, `qa.js`, `notifications.js`, `collab-pages.js`, `workspace-extra.js`.
-- [x] Configured Worker (`integration/worker.js`) + `wrangler.jsonc` with `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `/api/fh/private/session`, and `FLIPHUB_EMPLOYEE_ROLES` (default-deny).
-- [x] Added full sync progress counters (page, tasks, websites, RUNNING/PAUSE/KILL/READY, failed pages, next sync time), configurable auto-sync interval in Settings, Website Health filter + controlled HTTPS verification batch, Admin Marketer ID Mapping review, and Admin Website Asset Library discovery queue.
-- [x] Established `PLNT-FlipHub/` as single source of truth + `scripts/sync-preview.mjs` to sync `public/` and generate `public-dist/`, plus `.gitignore` and `DEPLOYMENT_CHECKLIST.md`.
-- [x] Verified syntax checks, 22 Employee Access tests, Worker JWT/role tests with `CF_ACCESS_TEAM_DOMAIN`/`CF_ACCESS_AUD`/`FLIPHUB_EMPLOYEE_ROLES`, translation audit (547 keys), link audit (0 broken), and live preview server HTTP 200 across all 22 pages.
+## Before / right after deploying 2.2.1
+- [ ] Choose the profile: Workers Free (default) or Workers Paid with `FLIPHUB_PLAN=paid`.
+- [ ] Free: watch the first hour on `/integration.html` and the Worker logs for CPU-limit errors; switch to Paid if the first snapshot does not complete.
+- [ ] Check the four real pages on Websites (verified, live preview, hero poster) and Asset Library → Image diagnostics.
+- [ ] Check `FLIPHUB_EMPLOYEE_ROLES`: `marketerKey` for each marketer, `teamMemberKey` (ClickUp user ID) for each website-team member.
+- [ ] Deploy through the existing repository and run `DEPLOYMENT_CHECKLIST.md` §C on the live Worker.
+- [ ] Review Team → Unmapped assignees after the first sync.
+- [ ] Review Asset Library → Needs review once the first image backlog has been processed.
+- [ ] Delete the temporary `FLIPHUB_TEST_KEY` secret if it still exists.
 
-## Remaining — Cloudflare Admin / Live Environment
-- [ ] Back up existing `plnt-fliphub-api` Worker source and bindings in Cloudflare Dashboard.
-- [ ] Upload `PLNT-FlipHub/` to a private GitHub repository and connect via Cloudflare Workers Builds (browser-only).
-- [ ] Configure `FLIPHUB_EMPLOYEE_ROLES` secret/encrypted JSON with real company emails (`admin`, `marketer`, `website_team`).
-- [ ] Verify real Cloudflare Access sign-in, `/api/fh/me`, `/api/fh/private/session`, `/integration.html` (admin only), and full ClickUp list pagination.
-- [ ] Verify HTTPS upgrade batch on the HTTP ClickUp links and review unresolved marketer assignments on `marketers.html` (`MARKETER_USERS_JSON`).
-- [ ] Delete temporary `FLIPHUB_TEST_KEY` after live verification passes.
-- [ ] Optional: configure R2 `HERO_BUCKET` for runtime asset caching and deploy separate public-safe `public-dist/` bundle when public publication is approved.
+## Optional
+- [ ] Add a Cloudflare Images binding `IMAGES` for real resized thumbnails.
+- [ ] Raise `VERIFY_BATCH` / `HERO_BATCH` / `TICK_FETCH_BUDGET` temporarily to clear the first backlog faster.
+- [ ] Configure `PUBLIC_APPROVAL_FIELD_ID` only after public publication is approved.

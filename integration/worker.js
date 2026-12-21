@@ -1,0 +1,2511 @@
+/**
+ * PLNT FlipHub 2.2 — Read-only ClickUp intermediary, shared R2 task snapshot, background sync,
+ * HTTPS verification and hero import queues (Cloudflare Worker).
+ *
+ * Preserves: Worker name (plnt-fliphub-api), ClickUp secrets, Cloudflare Access JWT verification,
+ * the employee role allowlist (FLIPHUB_EMPLOYEE_ROLES), the private FLIPHUB_ASSETS R2 bucket and all 2.1 endpoints.
+ *
+ * Security rules:
+ *  - ClickUp is called with GET only. No ClickUp write endpoint exists in this file.
+ *  - The ClickUp token, PW/Username fields, descriptions, comments and raw ClickUp responses are never stored or returned.
+ *  - Every private response is authorized with a verified Access JWT + role, and role-filtered (cached data included).
+ *  - Private responses use Cache-Control: no-store (or private for images); nothing is placed in a public CDN cache.
+ *
+ * R2 layout (private bucket):
+ *   snapshot/meta.json                 sync status, versions, timestamps (small)
+ *   snapshot/data.json                 last complete sanitized dataset (approved fields only)
+ *   snapshot/details/NN.json           16 shards of full sanitized task records (task-details without the full list)
+ *   snapshot/views/<view>.json         role-filtered list projections (admin, m-<marketerKey>, w-<teamMemberKey>)
+ *   sync/lock.json, sync/job.json      background job coordination; sync/staging/<runId>/<page>.json resumable pages
+ *   verification/<taskId>/<MY|SG>.json HTTPS verification records; state/verification-index.json summary
+ *   heroes/<taskId>/<MY|SG>/original.<ext>, thumbnails/<taskId>/<MY|SG>/thumbnail.webp; state/hero-index.json summary
+ *   config/marketer-users.json         administrator-managed marketer ID mapping (preserved from 2.1)
+ */
+
+const SERVICE = "plnt-fliphub-api";
+const VERSION = "2.2.1";
+const CLICKUP_BASE = "https://api.clickup.com/api/v2";
+const MAX_RETRIES = 2;
+const CLICKUP_TIMEOUT_MS = 15000;
+const JWKS_CACHE_MS = 5 * 60 * 1000;
+const ALLOWED_ROLES = ["marketer", "website_team", "admin"];
+const SHARDS = 16;
+const KEYS = {
+  meta: "snapshot/meta.json", data: "snapshot/data.json", lock: "sync/lock.json", job: "sync/job.json",
+  verifyIndex: "state/verification-index.json", heroIndex: "state/hero-index.json", marketerMap: "config/marketer-users.json",
+  links: "state/links.json", delta: "snapshot/delta.json", changes: "snapshot/changes.json", head: "snapshot/head.json"
+};
+const LOCK_TTL_MS = 120000;
+const JOB_MAX_AGE_MS = 25 * 60 * 1000;
+
+function normalizeRole(role) {
+  const r = String(role || "").trim().toLowerCase();
+  return r === "website" ? "website_team" : r;
+}
+
+const FIELD_IDS = {
+  myLink: "62c70ebf-ad13-4033-9565-2b7b9d55ece8",
+  sgLink: "c3503026-d79e-483a-8fcc-7d4b8f0213bb",
+  sku: "7915277c-adc5-43c2-a449-538584dbd235",
+  websiteAssignee: "09af1db2-8f93-4e6a-9d1a-475327449ae2",
+  productCost: "e3cb61b5-8ae6-4b8d-abd5-e9fb4b7dd45e",
+  stateStatus: "b9ec92ca-c44b-46ed-a7e2-0e091e8837e3",
+  niche: "b56febf1-bb14-46b9-9f34-b5ca588f6500",
+  totalVariants: "7bf68410-9c27-4421-b1bd-dd16f658f032",
+  tiktokLink: "232bc7ed-fcdd-4e9e-b87f-45421536097f",
+  remarks: "2c139322-08d4-42b5-ac19-d7b9e604d94f",
+  pixelOrderForm: "f8eb532c-af93-458d-bbad-9e176d15530b"
+};
+const HTML_ORDER_FORM_NAMES = ["html order form", "html-order form", "html order forms", "html_order_form", "html_order_forms"];
+const SENSITIVE_FIELD_NAME = /(^|[^a-z])(pw|pwd|pass(word)?|passcode|login|username|user name|credential|token|secret|api[_ -]?key|cookie|auth|private key)([^a-z]|$)/i;
+
+/* Native ClickUp assignees are marketers. These IDs are verified; administrator-managed R2 mappings may add IDs. */
+const VERIFIED_MARKETERS = [
+  { key: "helmi", name: "Helmi", ids: ["294686500"] },
+  { key: "qisaidi", name: "Qi Saidi", ids: ["101408963"] },
+  { key: "zulalif", name: "Zul Alif", ids: ["113557103"] },
+  { key: "akhmal", name: "Akhmal", ids: ["113526868"] }
+];
+const DEFAULT_IMAGE_HOSTS = ["cdn.luxana.app", "db.luxana.my"];
+
+const EMPLOYEE_ROLES = ["marketer", "website_team", "admin"];
+const PRIVATE_PAGE_ROLES = {
+  "/dashboard.html": EMPLOYEE_ROLES, "/websites.html": EMPLOYEE_ROLES,
+  "/tasks.html": EMPLOYEE_ROLES, "/task-details.html": EMPLOYEE_ROLES,
+  "/preview.html": EMPLOYEE_ROLES, "/compare.html": EMPLOYEE_ROLES, "/qa.html": EMPLOYEE_ROLES,
+  "/team.html": EMPLOYEE_ROLES, "/resources.html": EMPLOYEE_ROLES, "/settings.html": EMPLOYEE_ROLES,
+  "/integration.html": ["admin"], "/assets.html": ["admin"]
+};
+const PRIVATE_ASSETS = new Set([
+  "/assets/js/dashboard.js", "/assets/js/qa.js", "/assets/js/workspace-extra.js", "/assets/js/shell.js"
+]);
+
+let jwksCache = { domain: "", keys: [], at: 0 };
+let activeTick = null;
+let lastBackgroundTrigger = 0;
+const memo = new Map();
+
+class WorkerError extends Error {
+  constructor(status, code, message) { super(message || code); this.status = status || 500; this.code = code || "INTERNAL_ERROR"; }
+}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const normalizeName = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+function escapeHtml(v) { return String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function securityHeaders(extra) {
+  return Object.assign({ "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" }, extra || {});
+}
+function json(data, status, extra) {
+  return new Response(JSON.stringify(data), { status: status || 200, headers: securityHeaders(Object.assign({ "Content-Type": "application/json; charset=utf-8" }, extra || {})) });
+}
+function jsonError(status, code, message, extra) {
+  return json({ success: false, code, error: message || code }, status, extra);
+}
+function htmlError(status, title, message) {
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} — PLNT FlipHub</title><style>body{margin:0;font-family:Inter,system-ui,sans-serif;background:#F4F7F5;color:#14251D;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:24px}main{max-width:520px;background:#fff;border:1px solid #D7E3DA;border-radius:14px;padding:28px;text-align:center}h1{font-size:21px;margin:0 0 10px}p{color:#3F5648;line-height:1.55;margin:0 0 18px}a{display:inline-block;margin:4px;padding:9px 15px;border-radius:8px;background:#123D2B;color:#fff;text-decoration:none;font-weight:600;font-size:14px}a.secondary{background:#fff;color:#14251D;border:1px solid #BFD1C5}</style></head><body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><a href="/index.html">FlipHub home</a><a class="secondary" href="/login.html">Employee access</a></main></body></html>`;
+  return new Response(html, { status, headers: securityHeaders({ "Content-Type": "text/html; charset=utf-8" }) });
+}
+function numEnv(env, name, fallback, min, max) {
+  const n = Number(env && env[name]);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min === undefined ? -Infinity : min, Math.min(max === undefined ? Infinity : max, n));
+}
+
+/* ---------------- operating profile: Workers Free (default) or Workers Paid ----------------
+   Workers Free allows 10 ms CPU per invocation (HTTP and Cron), 50 external subrequests and 1,000 calls to Cloudflare
+   services (R2) per invocation. A Worker cannot measure its own CPU time (the clock only advances on I/O), so the free
+   profile budgets work with conservative per-operation estimates measured offline (tests/RESULTS-2.2.md) and saves
+   progress after every step, so the next scheduled run continues where this one stopped. */
+function planMode(env) { return String((env && env.FLIPHUB_PLAN) || "free").trim().toLowerCase() === "paid" ? "paid" : "free"; }
+function planLimits(env, source) {
+  const free = planMode(env) === "free";
+  const requestTriggered = source && source !== "cron" && source !== "admin";
+  return {
+    mode: free ? "free" : "paid",
+    cpuBudgetMs: free ? numEnv(env, "FREE_TICK_CPU_MS", 5, 2, 9) - (requestTriggered ? 1.5 : 0) : Infinity,
+    externalFetches: free ? numEnv(env, "TICK_FETCH_BUDGET", 40, 5, 45) : numEnv(env, "TICK_FETCH_BUDGET", 150, 5, 5000),
+    storageOps: free ? 800 : 9000,
+    incrementalPages: free ? 1 : 5,
+    fullPagesPerRun: numEnv(env, "SYNC_MAX_PAGES_PER_RUN", free ? 1 : 20, 1, 200),
+    fullReconcileMs: numEnv(env, "FULL_RECONCILE_MINUTES", free ? 360 : 30, 10, 1440) * 60000,
+    verifyBatch: numEnv(env, "VERIFY_BATCH", free ? 10 : 80, 0, free ? 20 : 500),
+    heroBatch: numEnv(env, "HERO_BATCH", free ? 3 : 12, 0, free ? 4 : 100),
+    separateAssembly: free
+  };
+}
+/* Estimated CPU milliseconds per operation. Calibrated against per-run V8 profiles of the real Worker with 881 tasks
+   (tests/measure-cpu.mjs): measured CPU including garbage collection was a median 1.25x and a p95 2x of the first
+   estimates, so the table below is the measured cost scaled by 1.6. */
+const COST = {
+  base: 1.0,                // lock, meta, timers, URL checks for one run
+  parsePerKB: 0.004,        // JSON.parse
+  stringifyPerKB: 0.0045,   // JSON.stringify
+  hashPerKB: 0.0035,        // SHA-256 (native)
+  clickupPage: 4.0,         // parse + normalize + stage one raw ClickUp page of 100 tasks
+  viewPerTask: 0.0068,      // build + stringify one task in a role view
+  verifyLink: 0.13,         // one HTTPS verification (no body read)
+  heroItem: 1.9,            // fetch landing data, parse, select, copy image bytes
+  queueScan: 0.0004         // per link, building a queue's due list
+};
+function spend(tick, ms) { if (tick) tick.cpu = (tick.cpu || 0) + ms; }
+function canSpend(tick, ms) { return !tick || !Number.isFinite(tick.limits.cpuBudgetMs) || (tick.cpu || 0) + ms <= tick.limits.cpuBudgetMs; }
+function fetchesLeft(tick) { return tickStats ? tick.limits.externalFetches - tickStats.external : Infinity; }
+/* A "heavy" step (assembling the snapshot, committing data, rebuilding the admin view) may run once per invocation
+   even when its estimate alone fills the budget, but only as the first heavy step; everything else must fit. */
+function allowHeavy(tick, estimate) {
+  if (canSpend(tick, estimate)) return true;
+  return !tick.heavyDone && (tick.cpu || 0) <= tick.limits.cpuBudgetMs * 0.5;
+}
+function storageLeft(tick) { return tickStats ? tick.limits.storageOps - tickStats.storage : Infinity; }
+function countingBucket(bucket) {
+  // Every R2 call counts toward the per-invocation limit for Cloudflare services.
+  const wrap = (name) => (...args) => { if (tickStats) tickStats.storage += 1; return bucket[name](...args); };
+  return { get: wrap("get"), put: wrap("put"), delete: wrap("delete"), head: wrap("head"), list: wrap("list"), __raw: bucket };
+}
+function syncIntervalMs(env) { return numEnv(env, "SYNC_INTERVAL_MINUTES", 5, 1, 60) * 60000; }
+async function memoGet(key, ttlMs, loader) {
+  const hit = memo.get(key);
+  if (hit && Date.now() - hit.at < ttlMs) return hit.value;
+  const value = await loader();
+  memo.set(key, { at: Date.now(), value });
+  if (memo.size > 80) memo.delete(memo.keys().next().value);
+  return value;
+}
+function memoClear(prefix) { for (const key of [...memo.keys()]) if (!prefix || key.startsWith(prefix)) memo.delete(key); }
+async function sha(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/* ---------------- Access JWT verification (unchanged from 2.1) ---------------- */
+function getAccessConfig(env) {
+  const team = String(env.CF_ACCESS_TEAM_DOMAIN || env.TEAM_DOMAIN || env.ACCESS_TEAM_DOMAIN || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "").toLowerCase();
+  const aud = String(env.CF_ACCESS_AUD || env.POLICY_AUD || env.ACCESS_AUD || "").trim();
+  return { teamDomain: team, aud };
+}
+function getCookie(request, name) {
+  const raw = request.headers.get("Cookie") || "";
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx < 0) continue;
+    if (part.slice(0, idx).trim() === name) return decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return "";
+}
+function b64urlToBytes(str) {
+  const norm = String(str || "").replace(/-/g, "+").replace(/_/g, "/");
+  const pad = "=".repeat((4 - (norm.length % 4)) % 4);
+  const bin = atob(norm + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function getJwks(teamDomain) {
+  const now = Date.now();
+  if (jwksCache.domain === teamDomain && jwksCache.keys.length && now - jwksCache.at < JWKS_CACHE_MS) return jwksCache.keys;
+  const res = await fetch(`https://${teamDomain}/cdn-cgi/access/certs`, { headers: { Accept: "application/json" }, cf: { cacheTtl: 300, cacheEverything: true } });
+  if (!res.ok) throw new WorkerError(503, "ACCESS_VERIFICATION_FAILED", "Unable to retrieve Cloudflare Access signing keys.");
+  const data = await res.json();
+  const keys = Array.isArray(data.keys) ? data.keys : [];
+  if (!keys.length) throw new WorkerError(503, "ACCESS_VERIFICATION_FAILED", "No Access signing keys returned.");
+  jwksCache = { domain: teamDomain, keys, at: now };
+  return keys;
+}
+async function verifyAccessJwt(request, env) {
+  const cfg = getAccessConfig(env);
+  if (!cfg.teamDomain || !cfg.aud) return { ok: false, status: 503, code: "ACCESS_NOT_CONFIGURED", error: "Cloudflare Access verification is not configured on the server." };
+  const token = request.headers.get("Cf-Access-Jwt-Assertion") || getCookie(request, "CF_Authorization");
+  if (!token) return { ok: false, status: 401, code: "UNAUTHORIZED", error: "Cloudflare Access authentication is required." };
+  try {
+    const parts = String(token).split(".");
+    if (parts.length !== 3) throw new Error("Malformed");
+    const header = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[0])));
+    const payload = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[1])));
+    if (!header || header.alg !== "RS256" || !header.kid) throw new Error("Unsupported algorithm");
+    const now = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== "number" || payload.exp < now) throw new Error("Expired");
+    if (payload.nbf !== undefined && payload.nbf > now + 60) throw new Error("Not yet valid");
+    const expectedIss = `https://${cfg.teamDomain}`;
+    if (String(payload.iss || "").replace(/\/+$/, "") !== expectedIss) throw new Error("Issuer mismatch");
+    const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    if (aud.indexOf(cfg.aud) < 0) throw new Error("Audience mismatch");
+    const keys = await getJwks(cfg.teamDomain);
+    const jwk = keys.find((k) => String(k.kid) === String(header.kid));
+    if (!jwk) throw new Error("Signing key not found");
+    const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    const signature = b64urlToBytes(parts[2]);
+    const data = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signature, data);
+    if (!valid) throw new Error("Invalid signature");
+    const email = String(payload.email || "").trim().toLowerCase();
+    if (!email) throw new Error("Email claim missing");
+    return { ok: true, email, payload };
+  } catch (err) {
+    if (err instanceof WorkerError) return { ok: false, status: err.status, code: err.code, error: err.message };
+    return { ok: false, status: 403, code: "FORBIDDEN", error: "Cloudflare Access token verification failed." };
+  }
+}
+function getRoleProfiles(env) {
+  const raw = env.FLIPHUB_EMPLOYEE_ROLES || env.EMPLOYEE_ROLES_JSON;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const map = {};
+    for (const [email, value] of Object.entries(parsed)) {
+      const key = String(email || "").trim().toLowerCase();
+      if (!key) continue;
+      if (typeof value === "string") { map[key] = { role: normalizeRole(value), name: "", marketerKey: "", teamMemberKey: "" }; }
+      else if (value && typeof value === "object") {
+        map[key] = { role: normalizeRole(value.role), name: String(value.name || ""), marketerKey: String(value.marketerKey || value.marketer_key || "").trim().toLowerCase(), teamMemberKey: String(value.teamMemberKey || value.team_member_key || "").trim() };
+      }
+    }
+    return Object.keys(map).length ? map : null;
+  } catch (err) { return null; }
+}
+async function authorize(request, env, allowedRoles) {
+  const jwt = await verifyAccessJwt(request, env);
+  if (!jwt.ok) return jwt;
+  const profiles = getRoleProfiles(env);
+  if (!profiles) return { ok: false, status: 403, code: "ROLES_NOT_CONFIGURED", error: "Employee role allowlist is not configured on the server." };
+  const profile = profiles[jwt.email];
+  if (!profile || ALLOWED_ROLES.indexOf(profile.role) < 0) return { ok: false, status: 403, code: "FORBIDDEN", error: "Access denied for this identity." };
+  const roles = allowedRoles && allowedRoles.length ? allowedRoles : ALLOWED_ROLES;
+  if (roles.indexOf(profile.role) < 0) return { ok: false, status: 403, code: "FORBIDDEN", error: "Role is not permitted for this resource." };
+  return { ok: true, user: { email: jwt.email, name: profile.name || jwt.email.split("@")[0], role: profile.role, marketerKey: profile.marketerKey || "", teamMemberKey: profile.teamMemberKey || "" } };
+}
+function assertRecordRoleMapping(user) {
+  if (user.role === "marketer" && !user.marketerKey) throw new WorkerError(403, "ROLE_MAPPING_REQUIRED", "Marketer ClickUp mapping is required.");
+  if (user.role === "website_team" && !user.teamMemberKey) throw new WorkerError(403, "ROLE_MAPPING_REQUIRED", "Website team ClickUp mapping is required.");
+}
+
+/* ---------------- URL helpers ---------------- */
+const listCache = new Map();
+function cachedList(raw) {
+  let v = listCache.get(raw);
+  if (!v) { v = String(raw).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean); if (listCache.size > 50) listCache.clear(); listCache.set(raw, v); }
+  return v;
+}
+function approvedDomains(env) { return cachedList(env.APPROVED_DOMAINS || "kedaisini.com,grabsini.com,ordersini.co"); }
+function approvedImageHosts(env) { return cachedList(env.APPROVED_IMAGE_HOSTS || DEFAULT_IMAGE_HOSTS.join(",")); }
+/* URL checks are pure functions of (configuration, URL); the queues evaluate the same links every run. */
+const urlMemos = new Map();
+function memoUrl(kind, raw, env, fn) {
+  const cfg = kind + "|" + (env.APPROVED_DOMAINS || "") + "|" + (env.APPROVED_IMAGE_HOSTS || "");
+  let memo = urlMemos.get(cfg);
+  if (!memo) { memo = new Map(); urlMemos.set(cfg, memo); }
+  let v = memo.get(raw);
+  if (v === undefined) { v = fn(); if (memo.size > 20000) memo.clear(); memo.set(raw, v); }
+  return v;
+}
+function hostMatches(host, domains) { return domains.some((d) => host === d || host.endsWith("." + d)); }
+function parseUrl(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.username || u.password) return null;
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    return u;
+  } catch (err) { return null; }
+}
+function isApprovedWebsiteUrl(raw, env) { return typeof raw === "string" ? memoUrl("w", raw, env, () => isApprovedWebsiteUrlRaw(raw, env)) : false; }
+function isApprovedWebsiteUrlRaw(raw, env) {
+  const u = parseUrl(raw); if (!u) return false;
+  if (u.port && u.port !== "80" && u.port !== "443") return false;
+  return hostMatches(u.hostname.toLowerCase().replace(/\.$/, ""), approvedDomains(env));
+}
+function isEmbeddableUrl(raw, env) { return typeof raw === "string" ? memoUrl("e", raw, env, () => isEmbeddableUrlRaw(raw, env)) : false; }
+function isEmbeddableUrlRaw(raw, env) {
+  const u = parseUrl(raw); if (!u) return false;
+  if (u.protocol !== "https:") return false;
+  if (u.port && u.port !== "443") return false;
+  return hostMatches(u.hostname.toLowerCase().replace(/\.$/, ""), approvedDomains(env));
+}
+function isApprovedImageUrl(raw, env) {
+  const u = parseUrl(raw); if (!u) return false;
+  if (u.protocol !== "https:") return false;
+  if (u.port && u.port !== "443") return false;
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  return hostMatches(host, approvedDomains(env)) || hostMatches(host, approvedImageHosts(env));
+}
+function sanitizeCompanyUrl(raw, env) {
+  const u = parseUrl(typeof raw === "string" ? raw : ""); if (!u) return null;
+  if (!isApprovedWebsiteUrl(u.toString(), env)) return null;
+  return u.toString();
+}
+function sanitizeTiktokUrl(raw) {
+  const u = parseUrl(typeof raw === "string" ? raw : ""); if (!u || u.protocol !== "https:") return null;
+  const host = u.hostname.toLowerCase();
+  return host === "tiktok.com" || host.endsWith(".tiktok.com") ? u.toString() : null;
+}
+function httpsCandidateFrom(raw, env) { return typeof raw === "string" ? memoUrl("h", raw, env, () => httpsCandidateFromRaw(raw, env)) : null; }
+function httpsCandidateFromRaw(raw, env) {
+  const safe = sanitizeCompanyUrl(raw, env); if (!safe) return null;
+  const u = new URL(safe);
+  if (u.protocol === "https:") return u.toString();
+  u.protocol = "https:"; if (u.port === "80") u.port = "";
+  return u.toString();
+}
+
+/* ---------------- ClickUp read-only requests ---------------- */
+let tickStats = null;
+async function clickupFetch(env, path) {
+  if (!env.CLICKUP_API_TOKEN) throw new WorkerError(503, "TOKEN_NOT_CONFIGURED", "ClickUp token is not configured on the Worker.");
+  if (!env.CLICKUP_LIST_ID) throw new WorkerError(503, "LIST_NOT_CONFIGURED", "ClickUp List ID is not configured on the Worker.");
+  let lastCode = "UPSTREAM_ERROR", lastStatus = 502;
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), CLICKUP_TIMEOUT_MS);
+    if (tickStats) { tickStats.clickup += 1; tickStats.external += 1; }
+    try {
+      // GET only: FlipHub never writes to ClickUp.
+      const res = await fetch(`${CLICKUP_BASE}${path}`, { method: "GET", headers: { Authorization: env.CLICKUP_API_TOKEN, Accept: "application/json" }, signal: ctrl.signal });
+      clearTimeout(timer);
+      if (res.status === 429) {
+        lastCode = "RATE_LIMITED"; lastStatus = 429;
+        if (attempt < MAX_RETRIES) { const ra = Number(res.headers.get("Retry-After")) || attempt + 1; await sleep(Math.min(ra * 1000, 5000)); continue; }
+        throw new WorkerError(429, "RATE_LIMITED", "ClickUp rate limit reached. Retry shortly.");
+      }
+      if (res.status === 401 || res.status === 403) throw new WorkerError(502, "CLICKUP_AUTH_FAILED", "ClickUp authorization failed.");
+      if (res.status === 404) throw new WorkerError(404, "NOT_FOUND", "The configured ClickUp list or task was not found.");
+      if (res.status >= 500) {
+        lastCode = "UPSTREAM_ERROR"; lastStatus = 502;
+        if (attempt < MAX_RETRIES) { await sleep(400 * Math.pow(2, attempt)); continue; }
+        throw new WorkerError(502, "UPSTREAM_ERROR", "ClickUp request failed.");
+      }
+      if (!res.ok) throw new WorkerError(502, "UPSTREAM_ERROR", "ClickUp request failed.");
+      return await res.json();
+    } catch (err) {
+      clearTimeout(timer);
+      if (err instanceof WorkerError) throw err;
+      lastCode = "UPSTREAM_TIMEOUT"; lastStatus = 504;
+      if (attempt < MAX_RETRIES) { await sleep(400 * Math.pow(2, attempt)); continue; }
+      throw new WorkerError(504, "UPSTREAM_TIMEOUT", "ClickUp request timed out.");
+    }
+  }
+  throw new WorkerError(lastStatus, lastCode, "ClickUp request failed.");
+}
+async function fetchFieldDefs(env) {
+  const data = await clickupFetch(env, `/list/${encodeURIComponent(String(env.CLICKUP_LIST_ID))}/field`);
+  const fields = Array.isArray(data.fields) ? data.fields : [];
+  const approved = new Set(Object.values(FIELD_IDS));
+  const publicField = String(env.PUBLIC_APPROVAL_FIELD_ID || "").trim();
+  if (publicField) approved.add(publicField);
+  const html = fields.find((f) => f && f.name && !SENSITIVE_FIELD_NAME.test(String(f.name)) && HTML_ORDER_FORM_NAMES.indexOf(normalizeName(f.name)) >= 0) || null;
+  if (html) approved.add(String(html.id));
+  const defs = {};
+  for (const f of fields) {
+    if (!f || !f.id || !approved.has(String(f.id)) || SENSITIVE_FIELD_NAME.test(String(f.name || ""))) continue;
+    const options = f.type_config && Array.isArray(f.type_config.options) ? f.type_config.options.map((o) => ({ id: String(o.id || ""), name: safeText(o.name || o.label, 120), orderindex: o.orderindex })) : [];
+    defs[String(f.id)] = { id: String(f.id), name: safeText(f.name, 80), type: String(f.type || ""), options };
+  }
+  return { defs, htmlOrderFormId: html ? String(html.id) : null };
+}
+async function fetchStatuses(env) {
+  const data = await clickupFetch(env, `/list/${encodeURIComponent(String(env.CLICKUP_LIST_ID))}`);
+  return (Array.isArray(data.statuses) ? data.statuses : []).map((item, index) => ({
+    id: String(item.id || index),
+    status: safeText(item.status || item.name, 80) || "UNKNOWN",
+    color: /^#[0-9a-fA-F]{6}$/.test(item.color || "") ? item.color : "",
+    orderindex: safeNumber(item.orderindex) !== null ? safeNumber(item.orderindex) : index,
+    type: safeText(item.type, 40) || "custom"
+  })).sort((a, b) => a.orderindex - b.orderindex);
+}
+function safeText(value, maxLength) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value !== "string") return null;
+  const trimmed = value.replace(/\r\n?/g, "\n").trim();
+  if (!trimmed) return null;
+  return trimmed.length > (maxLength || 200) ? trimmed.slice(0, maxLength || 200) : trimmed;
+}
+function safeNumber(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+function safeIsoFromMs(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const d = new Date(n);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+function displayName(raw) {
+  const text = safeText(raw, 120) || "";
+  const base = text.split("|")[0].trim();
+  return base || text;
+}
+function cleanUser(user) {
+  if (!user) return null;
+  if (typeof user === "string" || typeof user === "number") return { id: String(user), username: "", name: "" };
+  const username = safeText(user.username, 120) || "";
+  const name = displayName(user.username || user.name) || "";
+  return { id: user.id !== undefined && user.id !== null ? String(user.id) : "", username, name };
+}
+function resolveFieldValue(cf, def, maxLength) {
+  if (!cf) return null;
+  const value = cf.value;
+  if (value === null || value === undefined || value === "") return null;
+  const type = String((def && def.type) || (cf && cf.type) || "");
+  const options = (def && Array.isArray(def.options) && def.options.length ? def.options : null) || (cf && cf.type_config && Array.isArray(cf.type_config.options) ? cf.type_config.options : []) || [];
+  if (type === "drop_down") {
+    const option = options.find((o) => String(o.orderindex) === String(value) || String(o.id) === String(value));
+    return option ? safeText(option.name || option.label, 120) : null;
+  }
+  if (type === "labels") {
+    if (!Array.isArray(value)) return null;
+    const labels = value.map((id) => options.find((o) => String(o.id) === String(id))).filter(Boolean).map((o) => safeText(o.label || o.name, 80)).filter(Boolean);
+    return labels.length ? labels.join(", ") : null;
+  }
+  if (type === "users") {
+    const arr = Array.isArray(value) ? value : [value];
+    const users = arr.map(cleanUser).filter(Boolean).filter((u) => u.id || u.username || u.name);
+    return users.length ? users : null;
+  }
+  if (type === "checkbox") return value === true || value === "true" || value === 1 || value === "1";
+  if (type === "number" || type === "currency") return safeNumber(value);
+  if (type === "date") return safeIsoFromMs(value);
+  if (typeof value === "string") return safeText(value, maxLength || 240);
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (Array.isArray(value)) {
+    const parts = value.map((v) => (typeof v === "object" && v ? safeText(v.name || v.label || v.value, 80) : safeText(v, 80))).filter(Boolean);
+    return parts.length ? parts.join(", ") : null;
+  }
+  return null;
+}
+function fieldValue(task, fieldId, defs, maxLength) {
+  if (!fieldId) return null;
+  const list = Array.isArray(task.custom_fields) ? task.custom_fields : [];
+  const cf = list.find((f) => f && String(f.id) === String(fieldId));
+  if (!cf || SENSITIVE_FIELD_NAME.test(String(cf.name || ""))) return null;
+  return resolveFieldValue(cf, defs[String(fieldId)], maxLength);
+}
+function checkboxValue(task, fieldId, defs) {
+  if (!fieldId) return null;
+  const def = defs[String(fieldId)];
+  const value = fieldValue(task, fieldId, defs);
+  if (def && def.type === "checkbox") return value === true;
+  if (value === null || value === undefined) return null;
+  if (typeof value === "boolean") return value;
+  const str = String(value).trim();
+  if (/^(true|yes|active|enabled|1)$/i.test(str)) return true;
+  if (/^(false|no|inactive|disabled|0)$/i.test(str)) return false;
+  return safeText(str, 140);
+}
+function textOrNumber(value, maxLength) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map((v) => (typeof v === "object" ? v.name || v.username : v)).filter(Boolean).join(", ") || null;
+  return safeText(value, maxLength);
+}
+
+/* ---------------- marketers: native ClickUp assignees, matched by stable user ID ---------------- */
+async function loadMarketerConfig(env, bucket) {
+  let custom = {};
+  if (env.MARKETER_USERS_JSON) { try { custom = Object.assign(custom, JSON.parse(env.MARKETER_USERS_JSON) || {}); } catch (err) {} }
+  if (bucket) {
+    try { const stored = await bucket.get(KEYS.marketerMap); if (stored) custom = Object.assign(custom, JSON.parse(await stored.text()) || {}); } catch (err) {}
+  }
+  const verifiedOwner = new Map();
+  VERIFIED_MARKETERS.forEach((m) => m.ids.forEach((id) => verifiedOwner.set(id, m.key)));
+  const conflicts = [];
+  const config = VERIFIED_MARKETERS.map((m) => {
+    const ids = new Set(m.ids);
+    let extra = [];
+    if (Array.isArray(custom)) {
+      const hit = custom.find((x) => x && (x.key === m.key || normalizeName(x.name) === normalizeName(m.name)));
+      if (hit) extra = Array.isArray(hit.ids) ? hit.ids : [hit.id];
+    } else if (custom && custom[m.key] !== undefined) extra = Array.isArray(custom[m.key]) ? custom[m.key] : [custom[m.key]];
+    extra.map((v) => String(v === null || v === undefined ? "" : v).trim()).filter((v) => /^\d+$/.test(v)).forEach((id) => {
+      const owner = verifiedOwner.get(id);
+      if (owner && owner !== m.key) conflicts.push({ id, mappedTo: m.key, verifiedFor: owner });
+      else ids.add(id);
+    });
+    return { key: m.key, name: m.name, ids: [...ids], verifiedIds: m.ids.slice() };
+  });
+  const byId = new Map();
+  config.forEach((m) => m.ids.forEach((id) => byId.set(id, m)));
+  return { list: config, byId, conflicts, storedMapping: custom };
+}
+function identifyAssignees(assignees, marketerConfig) {
+  const marketers = [], unmapped = [], seen = new Set();
+  for (const raw of Array.isArray(assignees) ? assignees : []) {
+    if (!raw) continue;
+    const id = raw.id !== undefined && raw.id !== null ? String(raw.id) : "";
+    const match = id ? marketerConfig.byId.get(id) : null;
+    if (match) {
+      if (seen.has(match.key)) continue;
+      seen.add(match.key);
+      marketers.push({ key: match.key, name: match.name, id, confirmed: true });
+    } else {
+      unmapped.push({ id, name: displayName(raw.username || raw.name) || "Unknown" });
+    }
+  }
+  return { marketers, unmapped };
+}
+
+/* ---------------- task normalization (approved fields only) ---------------- */
+function normalizeTask(task, ctx) {
+  if (!task || task.id === undefined || task.id === null) return null;
+  const env = ctx.env, defs = ctx.defs;
+  const people = identifyAssignees(task.assignees, ctx.marketers);
+  const websiteRaw = fieldValue(task, FIELD_IDS.websiteAssignee, defs);
+  const website = (Array.isArray(websiteRaw) ? websiteRaw : websiteRaw ? [websiteRaw] : []).map((u) => (u && typeof u === "object" && "username" in u ? u : cleanUser(u))).filter(Boolean);
+  const status = task.status && task.status.status !== undefined ? String(task.status.status).trim() : "";
+  const updatedMs = safeNumber(task.date_updated) || safeNumber(task.date_created) || 0;
+  const record = {
+    id: String(task.id),
+    name: safeText(task.name, 240) || "",
+    status: status || "UNKNOWN",
+    status_color: task.status && /^#[0-9a-fA-F]{6}$/.test(task.status.color || "") ? task.status.color : "",
+    status_type: safeText(task.status && task.status.type, 40) || "custom",
+    marketers: people.marketers,
+    unmapped_assignees: people.unmapped,
+    website_assignees: website,
+    my_link: sanitizeCompanyUrl(fieldValue(task, FIELD_IDS.myLink, defs), env),
+    sg_link: sanitizeCompanyUrl(fieldValue(task, FIELD_IDS.sgLink, defs), env),
+    sku: textOrNumber(fieldValue(task, FIELD_IDS.sku, defs, 120), 120),
+    niche: textOrNumber(fieldValue(task, FIELD_IDS.niche, defs, 120), 120),
+    state_status: textOrNumber(fieldValue(task, FIELD_IDS.stateStatus, defs, 120), 120),
+    total_variants: (function () { const v = fieldValue(task, FIELD_IDS.totalVariants, defs, 80); return typeof v === "number" ? v : textOrNumber(v, 80); })(),
+    product_cost: textOrNumber(fieldValue(task, FIELD_IDS.productCost, defs, 2000), 2000),
+    remarks: textOrNumber(fieldValue(task, FIELD_IDS.remarks, defs, 4000), 4000),
+    tiktok_link: sanitizeTiktokUrl(fieldValue(task, FIELD_IDS.tiktokLink, defs)),
+    html_order_form: ctx.htmlOrderFormId ? checkboxValue(task, ctx.htmlOrderFormId, defs) : null,
+    pixel_order_form: checkboxValue(task, FIELD_IDS.pixelOrderForm, defs),
+    date_created: safeIsoFromMs(task.date_created),
+    date_updated: safeIsoFromMs(task.date_updated),
+    updated_ms: updatedMs,
+    clickup_url: (function () { const u = parseUrl(typeof task.url === "string" ? task.url : ""); return u && /(^|\.)clickup\.com$/i.test(u.hostname) ? u.toString() : `https://app.clickup.com/t/${encodeURIComponent(String(task.id))}`; })()
+  };
+  const publicField = String(env.PUBLIC_APPROVAL_FIELD_ID || "").trim();
+  if (publicField) {
+    const approved = fieldValue(task, publicField, defs);
+    record.public_approved = approved === true || (typeof approved === "string" && /^(yes|true|approved|public|published|1)$/i.test(approved.trim()));
+  }
+  return record;
+}
+function canReadTask(user, task) {
+  if (!user || !task) return false;
+  if (user.role === "admin") return true;
+  if (user.role === "marketer") {
+    if (!user.marketerKey) return false;
+    return Array.isArray(task.marketers) && task.marketers.some((m) => m.confirmed && m.key === user.marketerKey);
+  }
+  if (user.role === "website_team") {
+    if (!user.teamMemberKey) return false;
+    const assignees = Array.isArray(task.website_assignees) ? task.website_assignees : [];
+    if (!assignees.length) return true;
+    const wanted = String(user.teamMemberKey).toLowerCase();
+    return assignees.some((a) => [a.id, a.username, a.name].filter(Boolean).some((value) => String(value).toLowerCase() === wanted));
+  }
+  return false;
+}
+function viewKeyFor(user) {
+  if (user.role === "admin") return "admin";
+  const clean = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9_-]/g, "_").slice(0, 60);
+  if (user.role === "marketer") return "m-" + clean(user.marketerKey);
+  return "w-" + clean(user.teamMemberKey);
+}
+function viewUsers(env) {
+  const profiles = getRoleProfiles(env) || {};
+  const users = new Map([["admin", { role: "admin" }]]);
+  Object.values(profiles).forEach((p) => {
+    if (p.role === "marketer" && p.marketerKey) users.set(viewKeyFor(p), { role: "marketer", marketerKey: p.marketerKey });
+    if (p.role === "website_team" && p.teamMemberKey) users.set(viewKeyFor(p), { role: "website_team", teamMemberKey: p.teamMemberKey });
+  });
+  return users;
+}
+
+/* ---------------- R2 JSON helpers ---------------- */
+function assetBucket(env) { return env.FLIPHUB_ASSETS || env.HERO_BUCKET || null; }
+const JSON_META = { contentType: "application/json; charset=utf-8", cacheControl: "no-store" };
+async function readJson(bucket, key) {
+  const obj = await bucket.get(key);
+  if (!obj) return { data: null, etag: null, kb: 0 };
+  const text = await obj.text();
+  const kb = text.length / 1024;
+  try { return { data: JSON.parse(text), etag: obj.etag, kb }; } catch (err) { return { data: null, etag: obj.etag, kb }; }
+}
+async function writeJson(bucket, key, data, onlyIf) {
+  return bucket.put(key, typeof data === "string" ? data : JSON.stringify(data), Object.assign({ httpMetadata: JSON_META }, onlyIf ? { onlyIf } : {}));
+}
+async function updateJson(bucket, key, fallback, mutator) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const current = await readJson(bucket, key);
+    const data = current.data || fallback();
+    const changed = await mutator(data);
+    if (changed === false) return data;
+    const res = current.etag ? await writeJson(bucket, key, data, { etagMatches: current.etag }) : await writeJson(bucket, key, data);
+    if (res) return data;
+    await sleep(40 + Math.random() * 120);
+  }
+  throw new WorkerError(409, "STORAGE_CONFLICT", "Concurrent update conflict. Retry shortly.");
+}
+function shardOf(id) { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return String(h % SHARDS).padStart(2, "0"); }
+async function readMeta(bucket) { return (await readJson(bucket, KEYS.meta)).data || null; }
+async function patchMeta(bucket, patch) {
+  return updateJson(bucket, KEYS.meta, () => ({ schema: 2 }), (meta) => { (typeof patch === "function" ? patch(meta) : Object.assign(meta, patch)); return true; });
+}
+async function getMetaCached(env) {
+  const bucket = assetBucket(env);
+  if (!bucket) return null;
+  return memoGet("meta", 3000, () => readMeta(bucket));
+}
+
+/* ---------------- background job lock (best-effort, etag-guarded) ---------------- */
+async function acquireLock(bucket, owner) {
+  let current = await bucket.get(KEYS.lock);
+  if (!current) {
+    await writeJson(bucket, KEYS.lock, { owner: "", expiresAt: 0 });
+    current = await bucket.get(KEYS.lock);
+    if (!current) return null;
+  }
+  let state = {};
+  try { state = JSON.parse(await current.text()); } catch (err) { state = {}; }
+  if (state.expiresAt && state.expiresAt > Date.now()) return null;
+  const claimed = await writeJson(bucket, KEYS.lock, { owner, expiresAt: Date.now() + LOCK_TTL_MS, at: new Date().toISOString() }, { etagMatches: current.etag });
+  return claimed ? { owner, etag: claimed.etag } : null;
+}
+async function renewLock(bucket, lock) {
+  if (!lock) return false;
+  const res = await writeJson(bucket, KEYS.lock, { owner: lock.owner, expiresAt: Date.now() + LOCK_TTL_MS, at: new Date().toISOString() }, { etagMatches: lock.etag });
+  if (res) { lock.etag = res.etag; return true; }
+  lock.lost = true;
+  return false;
+}
+async function releaseLock(bucket, lock) {
+  if (!lock || lock.lost) return;
+  try { await writeJson(bucket, KEYS.lock, { owner: "", expiresAt: 0, releasedAt: new Date().toISOString() }, { etagMatches: lock.etag }); } catch (err) {}
+}
+
+/* ---------------- sync engine: incremental updates + periodic full reconciliation ---------------- */
+function taskQuery(params) {
+  return new URLSearchParams(Object.assign({ include_closed: "true", subtasks: "false", archived: "false" }, params)).toString();
+}
+/* Change journal: incremental commits write only the changed detail shards plus snapshot/delta.json (changed tasks)
+   and snapshot/changes.json; the full dataset (snapshot/data.json) is rewritten only by a reconciliation or a
+   compaction. Readers that need every task apply the journal on load. */
+async function loadData(tick) {
+  if (tick.data !== undefined) return tick.data;
+  const read = await readJson(tick.bucket, KEYS.data);
+  spend(tick, read.kb * COST.parsePerKB);
+  let data = read.data || null;
+  const m = Object.assign({}, tick.meta || {}, tick.metaPatch || {});
+  if (data && m.deltaCount) {
+    const d = await readJson(tick.bucket, KEYS.delta);
+    const c = await readJson(tick.bucket, KEYS.changes);
+    spend(tick, (d.kb + c.kb) * COST.parsePerKB);
+    if (d.data && d.data.base === data.dataVersion) data = applyDelta(data, d.data, c.data);
+  }
+  tick.data = data;
+  return tick.data;
+}
+function applyDelta(data, delta, changes) {
+  const map = new Map(data.tasks.map((t) => [t.id, t]));
+  for (const id in (delta.tasks || {})) map.set(id, delta.tasks[id]);
+  const tasks = [...map.values()].sort((a, b) => (b.updated_ms || 0) - (a.updated_ms || 0));
+  return Object.assign({}, data, { tasks, dataVersion: delta.dataVersion || data.dataVersion, watermark: Math.max(data.watermark || 0, delta.watermark || 0), changes: changes && Array.isArray(changes.changes) ? changes.changes : data.changes });
+}
+function rememberRecent(prev, tasks) {
+  const recent = Object.assign({}, prev || {});
+  tasks.forEach((t) => { const ms = Number(t.updated_ms || t.date_updated) || 0; if (!recent[t.id] || recent[t.id] < ms) recent[t.id] = ms; });
+  const keys = Object.keys(recent).sort((a, b) => recent[b] - recent[a]).slice(0, 400);
+  const out = {}; keys.forEach((k) => { out[k] = recent[k]; });
+  return out;
+}
+async function incrementalCommit(tick, updates) {
+  const bucket = tick.bucket, at = new Date().toISOString();
+  const meta = Object.assign({}, tick.meta || {}, tick.metaPatch || {});
+  tick.metaPatch.recent = rememberRecent(meta.recent, updates);
+  const byShard = {};
+  updates.forEach((t) => { const sh = shardOf(t.id); (byShard[sh] = byShard[sh] || []).push(t); });
+  const shardTasks = {}, prevMap = new Map(), fresh = [];
+  for (const sh of Object.keys(byShard)) {
+    const read = await readJson(bucket, `snapshot/details/${sh}.json`);
+    spend(tick, read.kb * COST.parsePerKB);
+    shardTasks[sh] = (read.data && read.data.tasks) || {};
+    byShard[sh].forEach((t) => { const p = shardTasks[sh][t.id]; if (!p || (t.updated_ms || 0) > (p.updated_ms || 0)) { fresh.push(t); if (p) prevMap.set(t.id, p); } });
+  }
+  if (!fresh.length) return 0;
+  const diff = diffTasks(prevMap, fresh, at);
+  const shardHashes = Object.assign({}, meta.shardHashes || {});
+  for (const sh of [...new Set(fresh.map((t) => shardOf(t.id)))]) {
+    fresh.filter((t) => shardOf(t.id) === sh).forEach((t) => { shardTasks[sh][t.id] = t; });
+    const text = JSON.stringify({ tasks: shardTasks[sh] });
+    spend(tick, (text.length / 1024) * (COST.stringifyPerKB + COST.hashPerKB));
+    await bucket.put(`snapshot/details/${sh}.json`, text, { httpMetadata: JSON_META });
+    shardHashes[sh] = await sha(text);
+  }
+  const dataVersion = await sha(Object.keys(shardHashes).sort().map((k) => shardHashes[k]).join("|") + "|" + (meta.statusesHash || ""));
+  // A snapshot written by 2.2 has no baseVersion: with an empty journal the current version is the dataset file's.
+  const base = meta.baseVersion || (meta.deltaCount ? null : meta.dataVersion);
+  const d = await readJson(bucket, KEYS.delta);
+  const delta = d.data && d.data.base === base ? d.data : { base, tasks: {} };
+  fresh.forEach((t) => { delta.tasks[t.id] = t; });
+  delta.watermark = Math.max(delta.watermark || 0, meta.watermark || 0, ...fresh.map((t) => t.updated_ms || 0));
+  delta.dataVersion = dataVersion;
+  const deltaText = JSON.stringify(delta);
+  spend(tick, ((d.kb || 0) * COST.parsePerKB) + (deltaText.length / 1024) * COST.stringifyPerKB);
+  await writeJson(bucket, KEYS.delta, deltaText);
+  if (diff.changes.length) {
+    const c = await readJson(bucket, KEYS.changes);
+    const list = diff.changes.concat((c.data && c.data.changes) || []).slice(0, 150);
+    await writeJson(bucket, KEYS.changes, { changes: list });
+    spend(tick, (c.kb || 0) * (COST.parsePerKB + COST.stringifyPerKB));
+  }
+  const links = await loadLinks(tick);
+  if (links) {
+    const byId = new Map(links.items.map((r) => [r[0], r]));
+    fresh.forEach((t) => { if (t.my_link || t.sg_link) byId.set(t.id, [t.id, t.status, t.updated_ms || 0, t.my_link || null, t.sg_link || null]); else byId.delete(t.id); });
+    tick.links = { dataVersion, items: [...byId.values()] };
+    await writeJson(bucket, KEYS.links, tick.links);
+    spend(tick, 83 * (COST.stringifyPerKB));
+  }
+  const newCount = fresh.filter((t) => !prevMap.has(t.id)).length;
+  const deltaCount = Object.keys(delta.tasks).length;
+  Object.assign(tick.metaPatch, { baseVersion: base, dataVersion, shardHashes, watermark: delta.watermark, taskCount: (meta.taskCount || 0) + newCount, deltaCount, compactDue: deltaCount > 150 });
+  tick.data = undefined;
+  tick.result.changes = diff.changes.length;
+  memoClear("shard:");
+  return fresh.length;
+}
+/* Compact work list for the HTTPS and hero queues, so queue runs do not parse the full dataset. */
+function linksFromTasks(tasks, dataVersion) {
+  return { dataVersion, items: tasks.filter((t) => t.my_link || t.sg_link).map((t) => [t.id, t.status, t.updated_ms || 0, t.my_link || null, t.sg_link || null]) };
+}
+async function loadLinks(tick) {
+  if (tick.links) return tick.links;
+  const read = await readJson(tick.bucket, KEYS.links);
+  spend(tick, read.kb * COST.parsePerKB);
+  const want = (tick.metaPatch && tick.metaPatch.dataVersion) || (tick.meta && tick.meta.dataVersion);
+  if (read.data && Array.isArray(read.data.items) && (!want || read.data.dataVersion === want)) { tick.links = read.data; return tick.links; }
+  const data = await loadData(tick);
+  if (!data || !Array.isArray(data.tasks)) return null;
+  tick.links = linksFromTasks(data.tasks, data.dataVersion);
+  await writeJson(tick.bucket, KEYS.links, tick.links);
+  return tick.links;
+}
+function linkTasks(links) { return (links && links.items || []).map((r) => ({ id: r[0], status: r[1], updated_ms: r[2], my_link: r[3], sg_link: r[4] })); }
+function diffTasks(prevMap, nextTasks, at) {
+  const changes = [];
+  const key = (t, f) => JSON.stringify(t[f] === undefined ? null : t[f]);
+  const marketerKeys = (t) => (t.marketers || []).map((m) => m.name).join(", ") || "—";
+  const webNames = (t) => (t.website_assignees || []).map((u) => u.name || u.username).join(", ") || "—";
+  const scope = (t) => ({ _m: (t.marketers || []).map((m) => m.key), _w: (t.website_assignees || []).map((u) => [u.id, u.username, u.name].filter(Boolean).map((v) => String(v).toLowerCase())).flat(), _open: !(t.website_assignees || []).length });
+  const seen = new Set();
+  for (const t of nextTasks) {
+    seen.add(t.id);
+    const p = prevMap.get(t.id);
+    if (!p) { changes.push(Object.assign({ at, id: t.id, name: t.name, kind: "created", from: "", to: t.status }, scope(t))); continue; }
+    if (p.status !== t.status) changes.push(Object.assign({ at, id: t.id, name: t.name, kind: "status", from: p.status, to: t.status }, scope(t)));
+    if (marketerKeys(p) !== marketerKeys(t)) changes.push(Object.assign({ at, id: t.id, name: t.name, kind: "marketer", from: marketerKeys(p), to: marketerKeys(t) }, scope(t)));
+    if (webNames(p) !== webNames(t)) changes.push(Object.assign({ at, id: t.id, name: t.name, kind: "website_assignee", from: webNames(p), to: webNames(t) }, scope(t)));
+    if (p.name !== t.name) changes.push(Object.assign({ at, id: t.id, name: t.name, kind: "name", from: p.name, to: t.name }, scope(t)));
+    if (key(p, "my_link") !== key(t, "my_link") || key(p, "sg_link") !== key(t, "sg_link")) changes.push(Object.assign({ at, id: t.id, name: t.name, kind: "link", from: "", to: [t.my_link ? "MY" : "", t.sg_link ? "SG" : ""].filter(Boolean).join(" + ") || "—" }, scope(t)));
+    if (key(p, "sku") !== key(t, "sku")) changes.push(Object.assign({ at, id: t.id, name: t.name, kind: "sku", from: p.sku || "—", to: t.sku || "—" }, scope(t)));
+  }
+  return { changes, seen };
+}
+async function commitData(tick, nextTasks, extra) {
+  const bucket = tick.bucket;
+  // extra.lightPrev: header facts of the previous snapshot (no task list), used when the diff was computed earlier.
+  const prev = extra.lightPrev || await loadData(tick);
+  const prevTasks = !extra.lightPrev && prev && Array.isArray(prev.tasks) ? prev.tasks : [];
+  const prevMap = new Map(prevTasks.map((t) => [t.id, t]));
+  const at = new Date().toISOString();
+  const sorted = nextTasks.slice().sort((a, b) => (b.updated_ms || 0) - (a.updated_ms || 0));
+  const diff = extra.changes ? { changes: extra.changes.slice(), seen: null } : prev ? diffTasks(prevMap, sorted, at) : { changes: [], seen: new Set(sorted.map((t) => t.id)) };
+  const changes = diff.changes, seen = diff.seen;
+  if (extra.full && prev && !extra.changes) {
+    prevTasks.forEach((t) => { if (!seen.has(t.id)) changes.push({ at, id: t.id, name: t.name, kind: "removed", from: t.status, to: "", _m: (t.marketers || []).map((m) => m.key), _w: [], _open: false }); });
+  }
+  return writeSnapshot(tick, sorted.map(taskRecord), changes, prev, extra, sorted);
+}
+/* A record is one task in serialized form plus the few fields the snapshot files need, so a snapshot can be written
+   from staged lines without parsing or re-serializing the tasks. */
+function taskRecord(t) { return { id: t.id, updated: t.updated_ms || 0, status: t.status, my: t.my_link || null, sg: t.sg_link || null, json: JSON.stringify(t) }; }
+function recordLine(r) { return JSON.stringify([r.id, r.updated, r.status, r.my, r.sg]) + "\t" + r.json; }
+function parseRecordLines(text) {
+  const out = [];
+  for (const line of text.split("\n")) {
+    const tab = line.indexOf("\t");
+    if (tab < 0) continue;
+    const h = JSON.parse(line.slice(0, tab));
+    out.push({ id: h[0], updated: h[1] || 0, status: h[2], my: h[3], sg: h[4], json: line.slice(tab + 1) });
+  }
+  return out;
+}
+async function writeSnapshot(tick, records, changes, prev, extra, objects) {
+  const bucket = tick.bucket;
+  const at = new Date().toISOString();
+  records.sort((a, b) => b.updated - a.updated);
+  let totalChars = 0;
+  const shardParts = {};
+  for (const r of records) { totalChars += r.json.length; const sh = shardOf(r.id); (shardParts[sh] = shardParts[sh] || []).push(JSON.stringify(r.id) + ":" + r.json); }
+  spend(tick, (totalChars / 1024) * COST.hashPerKB + records.length * 0.0015);
+  const shardTexts = {}, shardHashes = {};
+  for (let i = 0; i < SHARDS; i += 1) {
+    const sh = String(i).padStart(2, "0");
+    shardTexts[sh] = `{"tasks":{${(shardParts[sh] || []).join(",")}}}`;
+    shardHashes[sh] = await sha(shardTexts[sh]);
+  }
+  const statusesText = JSON.stringify(extra.statuses || (prev && prev.statuses) || []);
+  const statusesHash = await sha(statusesText);
+  const dataVersion = await sha(Object.keys(shardHashes).sort().map((k) => shardHashes[k]).join("|") + "|" + statusesHash);
+  const watermark = records.reduce((max, r) => Math.max(max, r.updated || 0), 0);
+  const unchanged = prev && prev.dataVersion === dataVersion;
+  const data = {
+    schema: 2, dataVersion, syncedAt: at,
+    fullAt: extra.full ? at : (prev && prev.fullAt) || null,
+    watermark: Math.max(watermark, (prev && prev.watermark) || 0),
+    statuses: extra.statuses || (prev && prev.statuses) || [],
+    defs: extra.defs || (prev && prev.defs) || {},
+    htmlOrderFormId: extra.htmlOrderFormId !== undefined ? extra.htmlOrderFormId : (prev && prev.htmlOrderFormId) || null,
+    changes: changes.concat((prev && prev.changes) || []).slice(0, 150)
+  };
+  if (!unchanged || extra.full) {
+    const head = JSON.stringify(data);
+    await writeJson(tick.bucket, KEYS.data, head.slice(0, -1) + (head.length > 2 ? "," : "") + `"tasks":[${records.map((r) => r.json).join(",")}]}`);
+    const previous = (tick.meta && tick.meta.shardHashes) || {};
+    for (const sh of Object.keys(shardTexts)) {
+      if (previous[sh] === shardHashes[sh]) continue;
+      await bucket.put(`snapshot/details/${sh}.json`, shardTexts[sh], { httpMetadata: JSON_META });
+    }
+    tick.metaPatch.shardHashes = shardHashes;
+    tick.links = { dataVersion, items: records.filter((r) => r.my || r.sg).map((r) => [r.id, r.status, r.updated, r.my, r.sg]) };
+    await writeJson(bucket, KEYS.links, tick.links);
+    await writeJson(bucket, KEYS.head, { defs: data.defs, htmlOrderFormId: data.htmlOrderFormId, statuses: data.statuses, fullAt: data.fullAt });
+    await writeJson(bucket, KEYS.changes, { changes: data.changes });
+  }
+  // The dataset file now contains everything: the journal starts again from this base.
+  if ((tick.meta && tick.meta.deltaCount) || (tick.metaPatch && tick.metaPatch.deltaCount)) await bucket.delete(KEYS.delta);
+  Object.assign(tick.metaPatch, { baseVersion: dataVersion, statusesHash, deltaCount: 0, compactDue: false });
+  if (extra.full) tick.metaPatch.incrementalOverflow = false;
+  tick.data = objects ? Object.assign(data, { tasks: objects }) : undefined;
+  tick.metaPatch.dataVersion = dataVersion;
+  tick.metaPatch.taskCount = records.length;
+  tick.metaPatch.watermark = data.watermark;
+  // Every task inside the incremental overlap window (2 minutes) plus recent others, at most 400 entries: lets
+  // incremental runs skip tasks they have already seen without loading the dataset.
+  const recent = {};
+  let n = 0;
+  for (const r of records) { const ms = r.updated || 0; if (n >= 400 || (ms < data.watermark - 180000 && (n >= 80 || ms < data.watermark - 600000))) break; recent[r.id] = ms; n += 1; }
+  tick.metaPatch.recent = recent;
+  tick.result.changes = changes.length;
+  memoClear("shard:");
+  return data;
+}
+function mergeIncremental(baseTasks, updates) {
+  const map = new Map(baseTasks.map((t) => [t.id, t]));
+  updates.forEach((t) => { const cur = map.get(t.id); if (!cur || (t.updated_ms || 0) >= (cur.updated_ms || 0)) map.set(t.id, t); });
+  return [...map.values()];
+}
+async function normalizeContext(tick, defsInfo) {
+  if (!tick.marketers) tick.marketers = await loadMarketerConfig(tick.env, tick.bucket);
+  // Field definitions live in the small head file, so normalizing a changed task never parses the dataset.
+  let data = tick.data;
+  if (!defsInfo && !data) { const head = (await readJson(tick.bucket, KEYS.head)).data; data = head || await loadData(tick); }
+  const defs = defsInfo ? defsInfo.defs : (data && data.defs) || {};
+  const htmlOrderFormId = defsInfo ? defsInfo.htmlOrderFormId : (data && data.htmlOrderFormId) || null;
+  return { env: tick.env, defs, htmlOrderFormId, marketers: tick.marketers };
+}
+async function incrementalSync(tick) {
+  const env = tick.env;
+  // The watermark is kept in meta, so a run with no ClickUp changes never parses the dataset.
+  const watermark = tick.meta && tick.meta.watermark ? tick.meta.watermark : ((await loadData(tick)) || {}).watermark;
+  const since = Math.max(0, (watermark || 0) - 120000);
+  let ctx = null;
+  const updates = [];
+  let complete = false;
+  for (let page = 0; page < tick.limits.incrementalPages; page += 1) {
+    const body = await clickupFetch(env, `/list/${encodeURIComponent(String(env.CLICKUP_LIST_ID))}/task?${taskQuery({ page: String(page), date_updated_gt: String(since), order_by: "updated", reverse: "true" })}`);
+    const raw = Array.isArray(body.tasks) ? body.tasks : [];
+    const lastPage = body.last_page === true || raw.length === 0;
+    // Tasks re-seen through the overlap window are recognized from meta.recent without loading the dataset.
+    const recent = (tick.meta && tick.meta.recent) || {};
+    const unseen = raw.filter((task) => { const ms = Number(task.date_updated) || 0; return !(recent[task.id] && recent[task.id] >= ms); });
+    if (!lastPage && page === tick.limits.incrementalPages - 1) {
+      // Newest page entirely already seen: everything older in the window was seen too.
+      if (!unseen.length) { spend(tick, 0.3); complete = true; break; }
+      // More changes than this run may fetch: a reconciliation takes over; do not spend CPU normalizing them.
+      spend(tick, 0.3); break;
+    }
+    spend(tick, 0.05 + COST.clickupPage * unseen.length / 100);
+    if (unseen.length && !ctx) ctx = await normalizeContext(tick, null);
+    unseen.forEach((task) => { const n = normalizeTask(task, ctx); if (n) updates.push(n); });
+    if (body.last_page === true || raw.length === 0) { complete = true; break; }
+  }
+  if (!complete) { tick.result.fullDue = true; tick.metaPatch.incrementalOverflow = true; return { mode: "incremental", complete: false }; }
+  // The query window overlaps the watermark by two minutes, so recently seen tasks come back: only tasks that are
+  // new or newer than the stored copy are real updates.
+  if (!updates.length) { tick.result.updated = 0; return { mode: "incremental", complete: true, updated: 0 }; }
+  const updated = await incrementalCommit(tick, updates);
+  tick.result.updated = updated;
+  return { mode: "incremental", complete: true, updated };
+}
+async function fullSyncStep(tick) {
+  const env = tick.env, bucket = tick.bucket;
+  const maxPages = tick.limits.fullPagesPerRun;
+  let job = (await readJson(bucket, KEYS.job)).data;
+  const maxAge = tick.limits.mode === "free" ? numEnv(env, "FREE_JOB_MAX_AGE_MINUTES", 240, 60, 1440) * 60000 : JOB_MAX_AGE_MS;
+  if (job && Date.now() - job.startedAt > maxAge) { await cleanupJob(bucket, job); job = null; }
+  if (!job) {
+    const defsInfo = await fetchFieldDefs(env);
+    const statuses = await fetchStatuses(env);
+    job = { runId: "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), startedAt: Date.now(), nextPage: 0, defs: defsInfo.defs, htmlOrderFormId: defsInfo.htmlOrderFormId, statuses, done: false };
+    await writeJson(bucket, KEYS.job, job);
+  }
+  const ctx = await normalizeContext(tick, { defs: job.defs, htmlOrderFormId: job.htmlOrderFormId });
+  let pagesThisRun = 0;
+  while (!job.done && pagesThisRun < maxPages) {
+    if (Date.now() > tick.deadline - 3000) break;
+    if (!(pagesThisRun === 0 ? allowHeavy(tick, COST.clickupPage) : canSpend(tick, COST.clickupPage)) || fetchesLeft(tick) < 2 || storageLeft(tick) < 10) break;
+    tick.heavyDone = true;
+    const page = job.nextPage;
+    const body = await clickupFetch(env, `/list/${encodeURIComponent(String(env.CLICKUP_LIST_ID))}/task?${taskQuery({ page: String(page), order_by: "created", reverse: "true" })}`);
+    const raw = Array.isArray(body.tasks) ? body.tasks : [];
+    const tasks = raw.map((task) => normalizeTask(task, ctx)).filter(Boolean);
+    spend(tick, COST.clickupPage * Math.max(raw.length, 10) / 100);
+    const last = body.last_page === true || (body.last_page === undefined && raw.length === 0);
+    await writeJson(bucket, `sync/staging/${job.runId}/${String(page).padStart(4, "0")}.json`, { page, last, count: raw.length, tasks });
+    job.nextPage = page + 1;
+    job.done = last;
+    pagesThisRun += 1;
+    await writeJson(bucket, KEYS.job, job);
+    await renewLock(bucket, tick.lock);
+    if (page > 300) throw new WorkerError(502, "INVALID_PAGINATION", "ClickUp pagination did not terminate.");
+  }
+  tick.result.pages = pagesThisRun;
+  if (!job.done) { tick.result.resumable = true; return { mode: "full", complete: false, nextPage: job.nextPage }; }
+  // Assembly happens in two runs on the free profile: (a) validate and merge the staged pages, (b) diff and commit.
+  const assembledKey = `sync/staging/${job.runId}/assembled.ndjson`;
+  const prevCount = (tick.meta && tick.meta.taskCount) || 0;
+  let collected = null;
+  if (!job.assembled) {
+    const mergeEstimate = Math.max(job.nextPage, 1) * 75 * (COST.parsePerKB + COST.stringifyPerKB) + 0.5;
+    if ((tick.limits.separateAssembly && pagesThisRun > 0) || !allowHeavy(tick, mergeEstimate)) {
+      tick.result.resumable = true; tick.result.assemblyPending = true;
+      return { mode: "full", complete: false, nextPage: job.nextPage };
+    }
+    tick.heavyDone = true;
+    // Assemble only a verifiably complete page sequence 0..N with the final page flagged last_page.
+    collected = [];
+    const seen = new Set();
+    for (let page = 0; page < job.nextPage; page += 1) {
+      const read = await readJson(bucket, `sync/staging/${job.runId}/${String(page).padStart(4, "0")}.json`);
+      spend(tick, read.kb * COST.parsePerKB);
+      const part = read.data;
+      if (!part || part.page !== page || (page === job.nextPage - 1 && !part.last)) {
+        await cleanupJob(bucket, job);
+        throw new WorkerError(502, "INCOMPLETE_PAGINATION", "The page sequence could not be confirmed as complete; the previous snapshot is kept.");
+      }
+      part.tasks.forEach((t) => { if (!seen.has(t.id)) { seen.add(t.id); collected.push(t); } });
+    }
+    if (prevCount >= 50 && collected.length < prevCount * 0.5) {
+      const pending = tick.meta && tick.meta.pendingDrop;
+      if (!pending || Math.abs(pending.count - collected.length) > 5) {
+        tick.metaPatch.pendingDrop = { count: collected.length, previous: prevCount, at: new Date().toISOString() };
+        await cleanupJob(bucket, job);
+        throw new WorkerError(409, "LARGE_DROP_UNCONFIRMED", `Full sync returned ${collected.length} tasks (previously ${prevCount}). Keeping the previous snapshot until a second full sync confirms.`);
+      }
+    }
+    if (tick.limits.separateAssembly) {
+      // Stored as record lines, so the write run can build every snapshot file without parsing the tasks again.
+      const text = JSON.stringify({ count: collected.length }) + "\n" + collected.map((t) => recordLine(taskRecord(t))).join("\n");
+      spend(tick, (text.length / 1024) * COST.stringifyPerKB);
+      await bucket.put(assembledKey, text, { httpMetadata: { contentType: "application/x-ndjson; charset=utf-8" } });
+      job.assembled = true;
+      await writeJson(bucket, KEYS.job, job);
+      tick.result.resumable = true; tick.result.assemblyPending = true; tick.result.merged = collected.length;
+      return { mode: "full", complete: false, nextPage: job.nextPage };
+    }
+  } else {
+    const writeRun = job.diffed || !(tick.meta && tick.meta.dataVersion);
+    const commitEstimate = (prevCount || 900) * (writeRun ? 0.004 : 0.75 * 3 * COST.parsePerKB);
+    if (!allowHeavy(tick, commitEstimate)) { tick.result.resumable = true; tick.result.assemblyPending = true; return { mode: "full", complete: false, nextPage: job.nextPage }; }
+    tick.heavyDone = true;
+    const obj = await bucket.get(assembledKey);
+    const text = obj ? await obj.text() : "";
+    const nl = text.indexOf("\n");
+    let headLine = null;
+    try { headLine = nl > 0 ? JSON.parse(text.slice(0, nl)) : null; } catch (err) { headLine = null; }
+    const records = headLine ? parseRecordLines(text.slice(nl + 1)) : [];
+    if (!headLine || headLine.count !== records.length) {
+      await cleanupJob(bucket, job);
+      throw new WorkerError(502, "INCOMPLETE_PAGINATION", "The assembled page sequence could not be read; the previous snapshot is kept.");
+    }
+    spend(tick, (text.length / 1024) * 0.0006 + records.length * 0.0008);
+    if (writeRun) {
+      // (b) write run: snapshot files are built from the record lines (no task parsing or re-serialization).
+      tick.metaPatch.pendingDrop = null;
+      const extra = { full: true, statuses: job.statuses, defs: job.defs, htmlOrderFormId: job.htmlOrderFormId };
+      let changes = [], lightPrev = null;
+      if (job.diffed) {
+        const staged = (await readJson(bucket, `sync/staging/${job.runId}/diff.json`)).data || { changes: [], keep: [] };
+        if (staged.keep && staged.keep.length) { const byId = new Map(records.map((r) => [r.id, r])); staged.keep.forEach((t) => byId.set(t.id, taskRecord(t))); records.length = 0; byId.forEach((r) => records.push(r)); }
+        const head = (await readJson(bucket, KEYS.head)).data || {};
+        const log = (await readJson(bucket, KEYS.changes)).data || {};
+        const m = tick.meta || {};
+        changes = staged.changes || [];
+        lightPrev = { dataVersion: m.dataVersion, fullAt: m.lastFullAt || null, watermark: m.watermark || 0, statuses: head.statuses, defs: head.defs, htmlOrderFormId: head.htmlOrderFormId, changes: log.changes || [] };
+      }
+      await writeSnapshot(tick, records, changes, lightPrev, extra, null);
+      tick.metaPatch.lastFullAt = new Date().toISOString();
+      await cleanupJob(bucket, job);
+      return { mode: "full", complete: true, count: records.length };
+    }
+    collected = records.map((r) => JSON.parse(r.json));
+    spend(tick, (text.length / 1024) * COST.parsePerKB);
+  }
+  tick.metaPatch.pendingDrop = null;
+  const extra = { full: true, statuses: job.statuses, defs: job.defs, htmlOrderFormId: job.htmlOrderFormId };
+  const diffKey = `sync/staging/${job.runId}/diff.json`;
+  let merged = collected;
+  if (job.diffed) {
+    // (b) write run: the diff was computed in the previous run; apply the kept tasks and write the snapshot.
+    const staged = (await readJson(bucket, diffKey)).data || { changes: [], keep: [] };
+    if (staged.keep && staged.keep.length) { const byId = new Map(collected.map((t) => [t.id, t])); staged.keep.forEach((t) => byId.set(t.id, t)); merged = [...byId.values()]; }
+    const head = (await readJson(bucket, KEYS.head)).data || {};
+    const log = (await readJson(bucket, KEYS.changes)).data || {};
+    const m = tick.meta || {};
+    extra.changes = staged.changes || [];
+    extra.lightPrev = m.dataVersion ? { dataVersion: m.dataVersion, fullAt: m.lastFullAt || null, watermark: m.watermark || 0, statuses: head.statuses, defs: head.defs, htmlOrderFormId: head.htmlOrderFormId, changes: log.changes || [] } : null;
+    if (!extra.lightPrev) delete extra.changes;
+  } else {
+    const prev = await loadData(tick);
+    // Keep tasks created or updated after this job started (seen by incremental runs while the job was resuming).
+    const keep = [];
+    if (prev && Array.isArray(prev.tasks)) {
+      const byId = new Map(collected.map((t) => [t.id, t]));
+      prev.tasks.forEach((t) => {
+        const cur = byId.get(t.id);
+        if ((cur && (t.updated_ms || 0) > (cur.updated_ms || 0)) || (!cur && t.date_created && Date.parse(t.date_created) > job.startedAt)) { byId.set(t.id, t); keep.push(t); }
+      });
+      merged = [...byId.values()];
+    }
+    if (tick.limits.separateAssembly && prev) {
+      // (a) diff run (free profile): compute what changed against the current snapshot, save it, write next run.
+      const at = new Date().toISOString();
+      const prevMap = new Map(prev.tasks.map((t) => [t.id, t]));
+      const diff = diffTasks(prevMap, merged, at);
+      prev.tasks.forEach((t) => { if (!diff.seen.has(t.id)) diff.changes.push({ at, id: t.id, name: t.name, kind: "removed", from: t.status, to: "", _m: (t.marketers || []).map((x) => x.key), _w: [], _open: false }); });
+      spend(tick, merged.length * 0.75 * COST.parsePerKB);
+      await writeJson(bucket, diffKey, { changes: diff.changes, keep });
+      job.diffed = true;
+      await writeJson(bucket, KEYS.job, job);
+      tick.result.resumable = true; tick.result.assemblyPending = true; tick.result.diffed = diff.changes.length;
+      return { mode: "full", complete: false, nextPage: job.nextPage };
+    }
+  }
+  await commitData(tick, merged, extra);
+  tick.metaPatch.lastFullAt = new Date().toISOString();
+  await cleanupJob(bucket, job);
+  return { mode: "full", complete: true, count: merged.length };
+}
+async function cleanupJob(bucket, job) {
+  try {
+    const listed = await bucket.list({ prefix: `sync/staging/${job.runId}/`, limit: 1000 });
+    const keys = (listed.objects || []).map((o) => o.key);
+    if (keys.length) await bucket.delete(keys);
+  } catch (err) {}
+  try { await bucket.delete(KEYS.job); } catch (err) {}
+}
+async function syncPhase(tick, opts) {
+  const env = tick.env, meta = tick.meta || {};
+  const now = Date.now();
+  if (!env.CLICKUP_API_TOKEN || !env.CLICKUP_LIST_ID) throw new WorkerError(503, env.CLICKUP_API_TOKEN ? "LIST_NOT_CONFIGURED" : "TOKEN_NOT_CONFIGURED", "ClickUp is not configured on the Worker.");
+  if (!opts.force && meta.nextRetryAt && Date.parse(meta.nextRetryAt) > now) { tick.result.sync = "backoff"; return; }
+  // Decide from meta (small) whenever possible; the dataset itself is only parsed when work needs it.
+  const data = meta.dataVersion ? { fullAt: meta.lastFullAt || (await loadData(tick) || {}).fullAt } : await loadData(tick);
+  const jobExists = Boolean((await readJson(tick.bucket, KEYS.job)).data);
+  const fullEvery = tick.limits.fullReconcileMs;
+  const fullDue = !data || !data.fullAt || now - Date.parse(data.fullAt) > fullEvery || meta.fullDue;
+  tick.metaPatch.lastAttemptAt = new Date(now).toISOString();
+  const started = Date.now();
+  let outcome;
+  // Compaction folds a long journal back into the dataset, in a run of its own.
+  if (data && meta.compactDue && !jobExists && !tick.heavyDone && allowHeavy(tick, (meta.taskCount || 900) * 0.75 * (2 * COST.parsePerKB + COST.stringifyPerKB + COST.hashPerKB))) {
+    tick.heavyDone = true;
+    const full = await loadData(tick);
+    if (full) { await commitData(tick, full.tasks, { full: false }); tick.result.compacted = true; }
+  }
+  if (data && (jobExists || fullDue || opts.force === "full") && opts.force !== "incremental") {
+    // Always run the cheap incremental pass first when a reconciliation is due or in progress, so the dataset
+    // becomes fresh (and failures clear) even if this run's budget only allows part of the full reconciliation.
+    if (data.fullAt && !meta.incrementalOverflow) { try { const inc = await incrementalSync(tick); if (inc.complete) tick.freshAt = new Date().toISOString(); } catch (err) { tick.incrementalError = err; } }
+    outcome = await fullSyncStep(tick);
+  } else if (!data) {
+    outcome = await fullSyncStep(tick);
+  } else {
+    outcome = await incrementalSync(tick);
+    if (tick.result.fullDue) outcome = await fullSyncStep(tick);
+  }
+  tick.result.sync = outcome.mode + (outcome.complete ? "" : "-partial");
+  tick.metaPatch.lastMode = outcome.mode;
+  tick.metaPatch.lastDurationMs = Date.now() - started;
+  tick.metaPatch.fullDue = outcome.mode === "full" && !outcome.complete;
+  if (outcome.complete || tick.freshAt) tick.metaPatch.syncedAt = outcome.complete ? new Date().toISOString() : tick.freshAt;
+  // Every ClickUp request in this run succeeded (a failure would have thrown): the outage is over, even if a
+  // multi-run reconciliation is still in progress. "Last successful sync" moves only when data is current.
+  if (!tick.incrementalError) {
+    tick.metaPatch.consecutiveFailures = 0;
+    tick.metaPatch.lastError = null;
+    tick.metaPatch.nextRetryAt = null;
+  }
+}
+
+/* ---------------- controlled external fetches (approved hosts only) ---------------- */
+async function fetchManual(startUrl, options, validateUrl) {
+  let url = startUrl;
+  const method = (options && options.method) || "GET";
+  const chain = [];
+  for (let hop = 0; hop < 5; hop += 1) {
+    if (!validateUrl(url)) throw new WorkerError(400, "REDIRECT_NOT_ALLOWED", "URL is not an approved destination.");
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), (options && options.timeoutMs) || 10000);
+    if (tickStats) tickStats.external += 1;
+    try {
+      const res = await fetch(url, { method, redirect: "manual", headers: (options && options.headers) || { Accept: "text/html,application/json;q=0.8,*/*;q=0.5" }, signal: ctrl.signal });
+      clearTimeout(timer);
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("Location");
+        if (!loc) throw new WorkerError(502, "REDIRECT_INVALID", "Redirect without location.");
+        let next;
+        try { next = new URL(loc, url).toString(); } catch (err) { throw new WorkerError(502, "REDIRECT_INVALID", "Invalid redirect."); }
+        chain.push(next);
+        if (!validateUrl(next)) throw new WorkerError(502, "REDIRECT_NOT_ALLOWED", "Redirect left approved destinations.");
+        url = next; continue;
+      }
+      return { res, url, chain };
+    } catch (err) {
+      clearTimeout(timer);
+      if (err instanceof WorkerError) throw err;
+      throw new WorkerError(504, ctrl.signal.aborted ? "TIMEOUT" : "UNREACHABLE", "External request failed.");
+    }
+  }
+  throw new WorkerError(502, "TOO_MANY_REDIRECTS", "Too many redirects.");
+}
+async function readLimitedText(res, maxBytes) {
+  if (!res.body) { const text = await res.text(); return text.slice(0, maxBytes); }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0, out = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) { try { await reader.cancel(); } catch (err) {} throw new WorkerError(413, "CONTENT_TOO_LARGE", "External response is too large."); }
+    out += decoder.decode(value, { stream: true });
+  }
+  out += decoder.decode();
+  return out;
+}
+async function readLimitedBytes(res, maxBytes) {
+  const len = Number(res.headers.get("Content-Length"));
+  if (Number.isFinite(len) && len > maxBytes) throw new WorkerError(413, "CONTENT_TOO_LARGE", "Image is too large.");
+  const buffer = await res.arrayBuffer();
+  if (buffer.byteLength > maxBytes) throw new WorkerError(413, "CONTENT_TOO_LARGE", "Image is too large.");
+  return buffer;
+}
+async function verifyHttpsLanding(startUrl, env) {
+  const candidate = httpsCandidateFrom(startUrl, env);
+  if (!candidate || !isEmbeddableUrl(candidate, env)) return { verified: false, url: null, reason: "NOT_APPROVED", responseStatus: null, responseMs: null };
+  const started = Date.now();
+  let lastReason = "UNREACHABLE", lastStatus = null;
+  for (const method of ["HEAD", "GET"]) {
+    try {
+      const { res, url } = await fetchManual(candidate, { method, timeoutMs: 8000, headers: { Accept: "text/html,application/xhtml+xml", "User-Agent": "PLNT-FlipHub/2.2 (HTTPS verification)" } }, (u) => isEmbeddableUrl(u, env));
+      const responseMs = Date.now() - started;
+      try { if (res.body) await res.body.cancel(); } catch (err) {}
+      if (method === "HEAD" && res.status >= 400) { lastStatus = res.status; continue; }
+      if (res.status >= 200 && res.status < 300) {
+        const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+        if (ct && ct.indexOf("text/html") < 0 && ct.indexOf("application/xhtml") < 0) return { verified: false, url: null, reason: "NOT_HTML", responseStatus: res.status, responseMs };
+        return { verified: true, url, responseStatus: res.status, responseMs };
+      }
+      return { verified: false, url: null, reason: "HTTP_" + res.status, responseStatus: res.status, responseMs };
+    } catch (err) {
+      lastReason = err instanceof WorkerError ? err.code : "UNREACHABLE";
+      if (lastReason === "REDIRECT_NOT_ALLOWED") return { verified: false, url: null, reason: lastReason, responseStatus: lastStatus, responseMs: Date.now() - started };
+    }
+  }
+  return { verified: false, url: null, reason: lastReason, responseStatus: lastStatus, responseMs: Date.now() - started };
+}
+/* ---------------- hero discovery on real landing pages ----------------
+   PLNT landing pages on kedaisini.com / grabsini.com / ordersini.co are Luxana order forms: the HTML the server sends
+   is an empty application shell (<title>Luxana</title>, no body markup); the landing page HTML built in BCL is loaded by
+   the browser from Luxana's public page-data endpoint (form.luxana.app/api/order-forms/slug/<host>, field
+   data.html_preset_content). Images in that HTML are builder slots: <img data-lmnslot="img"
+   data-lmnraw="%3Clmnimg%20file%3D%22hero.png%22..." src="https://cdn.luxana.app/builder/...webp">. The slot named
+   hero.* is the product hero poster; popup slots (pakej-*, alert-set-*) come first in the document and are excluded. */
+const DEFAULT_PAGE_DATA_API = "https://form.luxana.app/api/order-forms/slug/";
+function pageDataApiBase(env) { return String(env.LUXANA_PAGE_DATA_API || DEFAULT_PAGE_DATA_API); }
+function isApprovedApiUrl(raw, env) {
+  const u = parseUrl(raw); if (!u || u.protocol !== "https:" || (u.port && u.port !== "443")) return false;
+  const hosts = String(env.LUXANA_API_HOSTS || "form.luxana.app").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  return hosts.indexOf(u.hostname.toLowerCase()) >= 0;
+}
+async function fetchPageData(landingUrl, env) {
+  let host;
+  try { host = new URL(landingUrl).hostname.toLowerCase(); } catch (err) { return { found: false, reason: "INVALID_URL" }; }
+  const apiUrl = pageDataApiBase(env) + encodeURIComponent(host);
+  if (!isApprovedApiUrl(apiUrl, env)) return { found: false, reason: "PAGE_DATA_API_NOT_APPROVED" };
+  const { res } = await fetchManual(apiUrl, { method: "GET", timeoutMs: 10000, headers: { Accept: "application/json", "User-Agent": "PLNT-FlipHub/2.2 (hero discovery)" } }, (u) => isApprovedApiUrl(u, env));
+  if (res.status === 404) { try { if (res.body) await res.body.cancel(); } catch (err) {} return { found: false, reason: "PAGE_DATA_NOT_FOUND" }; }
+  if (!res.ok) { try { if (res.body) await res.body.cancel(); } catch (err) {} throw new WorkerError(502, "PAGE_DATA_HTTP_" + res.status, "Landing page data request failed."); }
+  const text = await readLimitedText(res, 3000000);
+  let body = null;
+  try { body = JSON.parse(text); } catch (err) { throw new WorkerError(502, "PAGE_DATA_INVALID", "Landing page data was not valid JSON."); }
+  // Only the landing page HTML is used; nothing else from the response is stored.
+  const html = body && body.data && typeof body.data.html_preset_content === "string" ? body.data.html_preset_content : "";
+  return { found: Boolean(body && body.data), html, kb: text.length / 1024 };
+}
+function looksClientRendered(html) {
+  const body = (String(html).match(/<body[^>]*>([\s\S]*)<\/body>/i) || [null, ""])[1].replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<[^>]+>/g, "").trim();
+  return !/<img\b/i.test(html) && body.length < 200;
+}
+/* Returns the markup to search for the hero and where it came from. */
+async function loadLandingMarkup(landingUrl, env, tick) {
+  let pageData = null, pageDataError = null;
+  try { pageData = await fetchPageData(landingUrl, env); } catch (err) { pageDataError = err instanceof WorkerError ? err.code : "PAGE_DATA_FAILED"; }
+  if (pageData && pageData.kb) spend(tick, pageData.kb * COST.parsePerKB);
+  if (pageData && pageData.found && /<img\b|url\(/i.test(pageData.html)) return { html: pageData.html, baseUrl: landingUrl, source: "luxana-page-data" };
+  const page = await fetchLandingHtml(landingUrl, env);
+  if (/<img\b|url\(|og:image/i.test(page.html) && !looksClientRendered(page.html)) return { html: page.html, baseUrl: page.finalUrl, source: "static-html" };
+  if (pageData && pageData.found) return { html: pageData.html || "", baseUrl: landingUrl, source: "luxana-page-data", empty: true };
+  throw new WorkerError(422, pageDataError || "CLIENT_RENDERED_NO_DATA", pageDataError ? "The landing page is rendered in the browser and its page data could not be loaded." : "The landing page is rendered in the browser and no page data was found for it.");
+}
+function decodeEntities(v) { return String(v || "").replace(/&quot;|&#34;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); }
+function builderSlotName(attrs) {
+  let raw = attrs["data-lmnraw"] || "";
+  if (!raw) return "";
+  try { raw = decodeURIComponent(raw); } catch (err) {}
+  raw = decodeEntities(raw);
+  const m = raw.match(/\bfile\s*=\s*["']([^"']+)["']/i);
+  return m ? m[1].split("/").pop().toLowerCase() : "";
+}
+const EXCLUDE_ANY = /(^|[\W_])(logo|icon|favicon|sprite|pixel|tracking|avatar|whatsapp|flag|badge|payment|courier|duitnow|fpx|qr|stripe)([\W_]|$)/i;
+const EXCLUDE_CONTEXT = /(^|[\W_])(alert|notif|notification|popup|pop|modal|toast|pakej|package|bundle|cart|testimoni|testimonial|review|ulasan|avatar|logo|icon|badge|payment)([\W_]|$)/i;
+function pickSrcset(raw) {
+  if (!raw) return "";
+  let best = "", bestW = -1;
+  String(raw).split(",").map((x) => x.trim()).filter(Boolean).forEach((part, i) => {
+    const [u, d] = part.split(/\s+/);
+    const w = d && /w$/i.test(d) ? parseFloat(d) : d && /x$/i.test(d) ? parseFloat(d) * 1000 : i;
+    if (u && w >= bestW) { best = u; bestW = w; }
+  });
+  return best;
+}
+function extractHeroCandidates(html, baseUrl, env) {
+  const candidates = new Map();
+  let order = 0, eligibleImages = 0;
+  const excluded = [];
+  function addCandidate(rawUrl, info) {
+    if (!rawUrl) return;
+    let resolved;
+    try { resolved = new URL(decodeEntities(rawUrl).trim(), baseUrl).toString(); } catch (err) { return; }
+    if (/^data:/i.test(resolved) || /\.(svg|gif)(\?|#|$)/i.test(resolved)) { excluded.push("vector-or-animated"); return; }
+    if (!isApprovedImageUrl(resolved, env)) { excluded.push("host-not-approved"); return; }
+    const existing = candidates.get(resolved);
+    if (!existing) candidates.set(resolved, Object.assign({ url: resolved, order: order++ }, info));
+    else if (existing.score < info.score) Object.assign(existing, info);
+  }
+  let ogUrl = "";
+  for (const m of html.matchAll(/<meta\b[^>]*(property|name)\s*=\s*["'](og:image|og:image:secure_url|twitter:image)["'][^>]*>/gi)) {
+    const content = (m[0].match(/content\s*=\s*["']([^"']+)["']/i) || [])[1];
+    if (content && !ogUrl) { try { ogUrl = new URL(decodeEntities(content), baseUrl).toString(); } catch (err) {} }
+  }
+  for (const m of [...html.matchAll(/<img\b[^>]*>/gi)].slice(0, 120)) {
+    const tag = m[0];
+    const attrs = {};
+    for (const am of tag.matchAll(/([a-zA-Z0-9_:-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/g)) attrs[am[1].toLowerCase()] = (am[3] !== undefined ? am[3] : am[4] !== undefined ? am[4] : am[5] || "");
+    const slot = builderSlotName(attrs);
+    const src = attrs["data-orig-file"] || attrs["data-large-file"] || attrs["data-lazy-src"] || attrs["data-src"] || attrs["data-original"] || pickSrcset(attrs["data-srcset"] || attrs["data-lazy-srcset"]) || pickSrcset(attrs.srcset) || attrs.src;
+    if (!src || /^data:/i.test(src)) continue;
+    const w = safeNumber(attrs.width), h = safeNumber(attrs.height);
+    if ((w && w <= 2) || (h && h <= 2)) { excluded.push("tracking-pixel"); continue; }
+    const fileName = String(src).split("?")[0].split("/").pop();
+    const context = [slot, attrs.alt, attrs.class, attrs.id, attrs.title].join(" ").toLowerCase();
+    if (EXCLUDE_ANY.test(fileName) || EXCLUDE_ANY.test(context)) { excluded.push("logo-icon-or-badge"); continue; }
+    if (EXCLUDE_CONTEXT.test(slot) || EXCLUDE_CONTEXT.test([attrs.alt, attrs.class, attrs.id].join(" "))) { excluded.push("popup-package-or-review"); continue; }
+    // Images inside a popup/notification container (e.g. the sales alert) are never the hero.
+    const before = html.slice(Math.max(0, m.index - 700), m.index);
+    // (Luxana toast alerts use <span class="tsm-al-ic"><span class="tsm-al-img" data-set="Set Jimat"><img ...>.)
+    const openers = [...before.matchAll(/<(div|section|aside|span)\b[^>]*class\s*=\s*["']([^"']*)["'][^>]*>/gi)];
+    const lastOpener = openers.length ? openers[openers.length - 1][2] : "";
+    const inPopup = /(^|[\s_-])(pop|popup|modal|toast|notif|alert|al|overlay|drawer)([\s_-]|$)/i.test(lastOpener) && !/<\/(div|section|aside|span)>[\s\S]*$/i.test(before.slice(before.lastIndexOf(lastOpener)));
+    if (inPopup) { excluded.push("inside-popup"); continue; }
+    eligibleImages += 1;
+    const heroSlot = /^hero([\W_]|\d|$)/i.test(slot);
+    let score = 1;
+    if (heroSlot) score += 40;
+    else if (/(^|[\W_])hero([\W_]|$)/i.test(context + " " + fileName)) score += 12;
+    if (/(banner|poster|utama|main|wp-post-image|featured)/i.test(context)) score += 6;
+    if (eligibleImages === 1) score += 5; else if (eligibleImages === 2) score += 2;
+    if (w && w >= 600) score += 3;
+    if (h && h >= 600) score += 2;
+    if (w && w < 300) score -= 4;
+    let resolved = "";
+    try { resolved = new URL(decodeEntities(src), baseUrl).toString(); } catch (err) {}
+    if (ogUrl && resolved === ogUrl) score += 6;
+    addCandidate(src, { label: slot ? `slot ${slot}` : `${safeText(attrs.alt || attrs.class, 60) || "img"} · image`, score, kind: "img", width: w && w > 2 ? w : null, height: h && h > 2 ? h : null, heroSlot, slot: slot || null });
+  }
+  for (const m of [...html.matchAll(/<source\b[^>]*>/gi)].slice(0, 30)) {
+    const tag = m[0];
+    const sm = tag.match(/srcset\s*=\s*("([^"]*)"|'([^']*)')/i) || [];
+    const url = pickSrcset(sm[2] || sm[3] || "");
+    if (url && !EXCLUDE_ANY.test(url.split("/").pop())) addCandidate(url, { label: "picture source", score: /hero|banner|poster/i.test(tag) ? 10 : 3, kind: "picture" });
+  }
+  let bgCount = 0;
+  for (const m of html.matchAll(/background(?:-image)?\s*:[^;"'{}]*url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi)) {
+    if (bgCount >= 12) break;
+    const around = html.slice(Math.max(0, m.index - 200), m.index);
+    if (/hero|banner|masthead/i.test(around)) { bgCount += 1; addCandidate(m[2], { label: "hero background image", score: 9, kind: "background" }); continue; }
+    if (EXCLUDE_ANY.test(m[2]) || EXCLUDE_CONTEXT.test(around.slice(-80))) continue;
+    bgCount += 1; addCandidate(m[2], { label: "CSS background image", score: 3, kind: "background" });
+  }
+  if (ogUrl) addCandidate(ogUrl, { label: "Open Graph image", score: 2, kind: "og" });
+  const list = [...candidates.values()].sort((a, b) => b.score - a.score || a.order - b.order).slice(0, 8)
+    .map((c) => ({ url: c.url, label: c.label, score: c.score, width: c.width || null, height: c.height || null, kind: c.kind, order: c.order, heroSlot: Boolean(c.heroSlot), slot: c.slot || null }));
+  list.excluded = excluded.length;
+  return list;
+}
+function chooseHero(candidates) {
+  const slots = candidates.filter((c) => c.heroSlot).sort((a, b) => a.order - b.order);
+  if (slots.length) return { decision: "auto", pick: slots[0], rule: "builder-hero-slot" };
+  const primary = candidates.filter((c) => c.kind !== "og");
+  const pool = primary.length ? primary : candidates;
+  if (!pool.length) return { decision: "none" };
+  const top = pool[0], second = pool[1];
+  if (pool.length === 1) return { decision: "auto", pick: top, rule: primary.length ? "single-candidate" : "open-graph-only" };
+  if (top.score >= 10 && top.score - second.score >= 4) return { decision: "auto", pick: top, rule: "dominant-hero" };
+  const earliest = pool.slice().sort((a, b) => a.order - b.order)[0];
+  if (earliest === top && top.score >= 8 && top.score > second.score) return { decision: "auto", pick: top, rule: "first-large-image" };
+  return { decision: "ambiguous", candidates: pool.slice(0, 6) };
+}
+async function fetchLandingHtml(url, env) {
+  const { res, url: finalUrl } = await fetchManual(url, { method: "GET", timeoutMs: 10000, headers: { Accept: "text/html,application/xhtml+xml", "User-Agent": "PLNT-FlipHub/2.2 (approved worker asset discovery)" } }, (u) => isEmbeddableUrl(u, env));
+  if (!res.ok) { try { if (res.body) await res.body.cancel(); } catch (err) {} throw new WorkerError(502, "LANDING_HTTP_" + res.status, "Landing page request failed."); }
+  const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+  if (ct && ct.indexOf("text/html") < 0) { try { if (res.body) await res.body.cancel(); } catch (err) {} throw new WorkerError(502, "NOT_HTML", "Landing page did not return HTML."); }
+  const html = await readLimitedText(res, 1500000);
+  return { html, finalUrl };
+}
+function detectImageFormat(buffer, contentType) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length > 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return { ext: "webp", mime: "image/webp" };
+  if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { ext: "jpg", mime: "image/jpeg" };
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return { ext: "png", mime: "image/png" };
+  if (bytes.length > 12) {
+    const brand = new TextDecoder().decode(bytes.slice(4, 12));
+    if (brand.indexOf("ftyp") === 0 && (brand.indexOf("avif") >= 0 || brand.indexOf("avis") >= 0)) return { ext: "avif", mime: "image/avif" };
+  }
+  const mime = String(contentType || "").toLowerCase().split(";")[0].trim();
+  if (mime === "image/webp" || mime === "image/jpeg" || mime === "image/png" || mime === "image/avif") return { ext: mime.split("/")[1] === "jpeg" ? "jpg" : mime.split("/")[1], mime };
+  return null;
+}
+
+/* ---------------- website states: eligibility rules ---------------- */
+const statusSetCache = new Map();
+function statusSet(env, name, fallback) {
+  const raw = name + "|" + String(env[name] || fallback);
+  let v = statusSetCache.get(raw);
+  if (!v) { v = new Set(String(env[name] || fallback).split(",").map((s) => s.trim().toUpperCase()).filter(Boolean)); statusSetCache.set(raw, v); }
+  return v;
+}
+function verifySkip(env) { return statusSet(env, "VERIFY_SKIP_STATUSES", "KILL"); }
+function heroEligible(env) { return statusSet(env, "HERO_ELIGIBLE_STATUSES", "RUNNING,READY,PAUSE,COMPLETE"); }
+const PRIORITY = { RUNNING: 0, READY: 1, PAUSE: 2 };
+function priorityOf(status) { const p = PRIORITY[String(status || "").toUpperCase()]; return p === undefined ? 5 : p; }
+function marketUrl(task, market) { return market === "SG" ? task.sg_link : task.my_link; }
+function verificationView(task, market, vIndex, env) {
+  const url = marketUrl(task, market);
+  if (!url) return { status: "missing", https_url: null };
+  if (isEmbeddableUrl(url, env)) return { status: "https_original", https_url: url };
+  const rec = vIndex && vIndex.entries ? vIndex.entries[`${task.id}::${market}`] : null;
+  if (rec && rec.original_url === url) {
+    const base = { checked_at: rec.checked_at || null, http_status: rec.http_status || null, response_ms: rec.response_ms === undefined ? null : rec.response_ms, reason: rec.reason || null, attempts: rec.attempts || 0 };
+    if (rec.status === "verified" && isEmbeddableUrl(rec.verified_url, env)) return Object.assign({ status: "verified", https_url: rec.verified_url }, base);
+    if (rec.status === "failed") return Object.assign({ status: "failed", https_url: null }, base);
+    return Object.assign({ status: "pending", https_url: null }, base);
+  }
+  return { status: verifySkip(env).has(String(task.status).toUpperCase()) ? "not_checked" : "pending", https_url: null };
+}
+function heroView(task, market, hIndex, verify, env) {
+  const url = marketUrl(task, market);
+  if (!url || !heroEligible(env).has(String(task.status).toUpperCase())) return { state: "not_applicable" };
+  const entry = hIndex && hIndex.entries ? hIndex.entries[`${task.id}::${market}`] : null;
+  if (entry && entry.state === "available" && entry.key) {
+    const v = entry.updated_at ? Date.parse(entry.updated_at) || 0 : 0;
+    const base = `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}`;
+    return { state: "available", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, source_url: entry.source_url || null };
+  }
+  if (entry && entry.state === "review") return { state: "review", reason: entry.reason || "AMBIGUOUS" };
+  if (entry && entry.state === "unavailable" && entry.website_url === url) return { state: "unavailable", reason: entry.reason || null };
+  if (entry && entry.state === "importing" && entry.claimed_at && Date.now() - Date.parse(entry.claimed_at) < 10 * 60000) return { state: "importing" };
+  if (verify.status === "failed") return { state: "unavailable", reason: "HTTPS_UNAVAILABLE" };
+  return { state: "pending" };
+}
+function marketView(task, market, vIndex, hIndex, env) {
+  const url = marketUrl(task, market);
+  const verify = verificationView(task, market, vIndex, env);
+  let domain = "";
+  try { domain = url ? new URL(url).hostname.toLowerCase() : ""; } catch (err) {}
+  return { url: url || null, domain, verify, hero: heroView(task, market, hIndex, verify, env) };
+}
+
+/* ---------------- HTTPS verification queue ---------------- */
+/* ---- compact index storage (schema 3) ----
+   The two state indexes are parsed and rewritten by every queue run, so their size is most of a run's CPU on the free
+   profile. Entries are stored with short keys and epoch-second times, without values that can be derived (the verified
+   URL when it is just the HTTPS form of the link, object keys, content types); review candidates live in their own
+   files. In memory the indexes are expanded to the verbose entries the rest of the Worker uses. */
+const sec = (iso) => (iso ? Math.round(Date.parse(iso) / 1000) || undefined : undefined);
+const iso = (s) => (s ? new Date(s * 1000).toISOString() : null);
+const V_CODE = { verified: "v", failed: "f", retry: "r" }, V_NAME = { v: "verified", f: "failed", r: "retry" };
+const H_CODE = { available: "a", pending: "p", importing: "i", review: "r", unavailable: "u" }, H_NAME = { a: "available", p: "pending", i: "importing", r: "review", u: "unavailable" };
+function encodeV(e, env) {
+  if (!e) return e;
+  const cand = e.original_url ? httpsCandidateFrom(e.original_url, env) : null;
+  return { o: e.original_url, s: V_CODE[e.status] || e.status, u: e.verified_url && e.verified_url !== cand ? e.verified_url : undefined, h: e.http_status || undefined, m: e.response_ms === null || e.response_ms === undefined ? undefined : e.response_ms, r: e.reason || undefined, c: sec(e.checked_at), a: e.attempts || undefined, n: sec(e.next_attempt_at), x: e.retry_requested ? 1 : undefined };
+}
+function decodeV(c, env) {
+  if (!c || c.original_url !== undefined) return c;     // already verbose (2.2 index)
+  const status = V_NAME[c.s] || c.s;
+  return { original_url: c.o, status, verified_url: status === "verified" ? (c.u || httpsCandidateFrom(c.o, env)) : null, http_status: c.h || null, response_ms: c.m === undefined ? null : c.m, reason: c.r || null, checked_at: iso(c.c), attempts: c.a || 0, next_attempt_at: iso(c.n), retry_requested: Boolean(c.x) };
+}
+function encodeH(e, taskKey) {
+  if (!e) return e;
+  const [id, market] = String(taskKey).split("::");
+  const stdKey = e.format ? `heroes/${id}/${market}/original.${e.format}` : null;
+  return { s: H_CODE[e.state] || e.state, k: e.key && e.key !== stdKey ? e.key : undefined, f: e.format || undefined, z: e.size || undefined, t: e.thumb_key ? (e.thumb_key === `thumbnails/${id}/${market}/thumbnail.webp` ? 1 : e.thumb_key) : undefined, u: e.source_url || undefined, w: e.website_url || undefined, d: sec(e.updated_at), c: sec(e.checked_at), me: e.method || undefined, mk: e.markup_source || undefined, sl: e.slot || undefined, a: e.attempts || undefined, n: sec(e.next_attempt_at), r: e.reason || undefined, ca: sec(e.claimed_at), e: e.excluded || undefined, x: e.retry_requested ? 1 : undefined };
+}
+function decodeH(c, taskKey) {
+  if (!c || c.state !== undefined) return c;
+  const [id, market] = String(taskKey).split("::");
+  const state = H_NAME[c.s] || c.s;
+  const format = c.f || null;
+  const key = c.k || (state === "available" && format ? `heroes/${id}/${market}/original.${format}` : null);
+  return { state, key, format, content_type: format ? `image/${format === "jpg" ? "jpeg" : format}` : null, size: c.z || null, thumb_key: c.t === 1 ? `thumbnails/${id}/${market}/thumbnail.webp` : (c.t || null), source_url: c.u || null, website_url: c.w || null, updated_at: iso(c.d), checked_at: iso(c.c), method: c.me || null, markup_source: c.mk || null, slot: c.sl || null, attempts: c.a || 0, next_attempt_at: iso(c.n), reason: c.r || null, claimed_at: iso(c.ca), excluded: c.e || 0, retry_requested: Boolean(c.x) };
+}
+function decodeIndex(data, kind, env) {
+  if (!data || !data.entries) return { version: "0", entries: {} };
+  const entries = {};
+  for (const k in data.entries) entries[k] = kind === "hero" ? decodeH(data.entries[k], k) : decodeV(data.entries[k], env);
+  return Object.assign({}, data, { entries });
+}
+async function loadIndex(bucket, key, tick, env) {
+  const read = await readJson(bucket, key);
+  spend(tick, read.kb * COST.parsePerKB);
+  if (tick) tick.indexKb = Object.assign(tick.indexKb || {}, { [key]: read.kb });
+  return decodeIndex(read.data, key === KEYS.heroIndex ? "hero" : "verify", env || (tick && tick.env) || {});
+}
+function indexCommitCost(tick, key) { return ((tick && tick.indexKb && tick.indexKb[key]) || 20) * (COST.parsePerKB + COST.stringifyPerKB) + 0.1; }
+async function commitIndex(bucket, key, changes, env, memIndex) {
+  const keys = Object.keys(changes);
+  if (!keys.length) return null;
+  const hero = key === KEYS.heroIndex;
+  const enc = (k, e) => (hero ? encodeH(e, k) : encodeV(e, env || {}));
+  const stored = await updateJson(bucket, key, () => ({ version: "0", entries: {} }), (idx) => {
+    idx.entries = idx.entries || {};
+    if (idx.schema !== 3) { for (const k in idx.entries) idx.entries[k] = enc(k, idx.entries[k]); idx.schema = 3; }  // upgrade a 2.2 index
+    keys.forEach((k) => { if (changes[k] === null) delete idx.entries[k]; else idx.entries[k] = enc(k, changes[k]); });
+    idx.version = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    idx.updatedAt = new Date().toISOString();
+    return true;
+  });
+  // Keep the expanded in-memory copy current without decoding the whole index again.
+  const mem = memIndex || { entries: {} };
+  keys.forEach((k) => { if (changes[k] === null) delete mem.entries[k]; else mem.entries[k] = hero ? decodeH(stored.entries[k], k) : decodeV(stored.entries[k], env || {}); });
+  mem.version = stored.version; mem.updatedAt = stored.updatedAt;
+  return mem;
+}
+async function runPool(items, concurrency, fn) {
+  let i = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (i < items.length) { const item = items[i++]; await fn(item); }
+  });
+  await Promise.all(workers);
+}
+const VERIFY_BACKOFF_MS = [60 * 60000, 6 * 3600000, 24 * 3600000];
+function verificationDue(task, market, url, rec, env, now) {
+  if (!rec || rec.original_url !== url) return true;
+  if (rec.retry_requested) return true;
+  if (rec.status === "verified") return now - Date.parse(rec.checked_at || 0) > numEnv(env, "VERIFY_TTL_HOURS", 168, 1, 2160) * 3600000;
+  if (rec.status === "failed") return now - Date.parse(rec.checked_at || 0) > 7 * 24 * 3600000;
+  return rec.next_attempt_at ? Date.parse(rec.next_attempt_at) <= now : true;
+}
+async function verificationPhase(tick) {
+  const env = tick.env, bucket = tick.bucket, links = await loadLinks(tick);
+  if (!links) return;
+  const data = { tasks: linkTasks(links) };
+  const index = tick.vIndex || await loadIndex(bucket, KEYS.verifyIndex, tick);
+  tick.vIndex = index;
+  spend(tick, data.tasks.length * 2 * COST.queueScan);
+  const skip = verifySkip(env), now = Date.now();
+  const due = [];
+  for (const task of data.tasks) {
+    if (skip.has(String(task.status).toUpperCase())) continue;
+    for (const market of ["MY", "SG"]) {
+      const url = marketUrl(task, market);
+      if (!url || isEmbeddableUrl(url, env)) continue;
+      const rec = index.entries[`${task.id}::${market}`];
+      if (verificationDue(task, market, url, rec, env, now)) due.push({ task, market, url, rec, priority: priorityOf(task.status) });
+    }
+  }
+  due.sort((a, b) => a.priority - b.priority || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
+  // Reserve part of the per-run fetch budget for hero imports so neither queue starves the other.
+  // Each verification may use two requests (HEAD, then GET) plus an approved redirect hop.
+  const available = Math.max(0, fetchesLeft(tick));
+  const heroReserve = Math.min(tick.limits.heroBatch * 4, Math.floor(available * 0.4));
+  const byFetch = Math.floor((available - heroReserve) / 2);
+  const byCpu = Number.isFinite(tick.limits.cpuBudgetMs) ? Math.floor(Math.max(0, tick.limits.cpuBudgetMs - tick.cpu - indexCommitCost(tick, KEYS.verifyIndex) - COST.heroItem * Math.min(1, tick.limits.heroBatch)) / COST.verifyLink) : Infinity;
+  const limit = Math.max(0, Math.min(tick.limits.verifyBatch, byFetch, byCpu, Math.floor(storageLeft(tick) / 2) - 20));
+  const batch = due.slice(0, limit);
+  tick.result.verifyBacklog = due.length;
+  if (!batch.length) return;
+  const changes = {};
+  await runPool(batch, 4, async (item) => {
+    if (Date.now() > tick.deadline - 4000) return;
+    const key = `${item.task.id}::${item.market}`;
+    const prevAttempts = item.rec && item.rec.original_url === item.url && !item.rec.retry_requested ? item.rec.attempts || 0 : 0;
+    const check = await verifyHttpsLanding(item.url, env);
+    spend(tick, COST.verifyLink);
+    const at = new Date().toISOString();
+    const record = {
+      task_id: item.task.id, market: item.market, original_url: item.url, https_candidate: httpsCandidateFrom(item.url, env),
+      status: check.verified ? "verified" : (prevAttempts + 1 >= VERIFY_BACKOFF_MS.length + 1 ? "failed" : "retry"),
+      verified_url: check.verified ? check.url : null, http_status: check.responseStatus || null, response_ms: check.responseMs === undefined ? null : check.responseMs,
+      reason: check.verified ? null : check.reason || "UNREACHABLE", checked_at: at, attempts: check.verified ? 0 : prevAttempts + 1,
+      next_attempt_at: check.verified ? null : new Date(Date.now() + VERIFY_BACKOFF_MS[Math.min(prevAttempts, VERIFY_BACKOFF_MS.length - 1)]).toISOString()
+    };
+    await writeJson(bucket, `verification/${item.task.id}/${item.market}.json`, record);
+    changes[key] = { original_url: record.original_url, status: record.status, verified_url: record.verified_url, http_status: record.http_status, response_ms: record.response_ms, reason: record.reason, checked_at: at, attempts: record.attempts, next_attempt_at: record.next_attempt_at };
+  });
+  tick.result.verified = Object.keys(changes).length;
+  if (Object.keys(changes).length) spend(tick, indexCommitCost(tick, KEYS.verifyIndex));
+  const committed = await commitIndex(bucket, KEYS.verifyIndex, changes, env, index);
+  if (committed) tick.vIndex = committed;
+  await renewLock(bucket, tick.lock);
+}
+
+/* ---------------- hero image import queue ---------------- */
+async function bootstrapHeroIndex(bucket) {
+  const entries = {};
+  for (const prefix of ["heroes/", "thumbnails/"]) {
+    let cursor;
+    for (let page = 0; page < 20; page += 1) {
+      let listed;
+      try { listed = await bucket.list({ prefix, limit: 1000, cursor, include: ["customMetadata", "httpMetadata"] }); } catch (err) { listed = await bucket.list({ prefix, limit: 1000, cursor }); }
+      for (const obj of listed.objects || []) {
+        const hero = String(obj.key).match(/^heroes\/([^/]+)\/(my|sg)\/(original-image|original)\.([a-z0-9]+)$/i);
+        const thumb = String(obj.key).match(/^thumbnails\/([^/]+)\/(my|sg)\/thumbnail\.([a-z0-9]+)$/i);
+        const m = hero || thumb;
+        if (!m) continue;
+        const k = `${m[1]}::${m[2].toUpperCase()}`;
+        const meta = obj.customMetadata || {};
+        const entry = entries[k] = entries[k] || { state: "available", attempts: 0 };
+        if (hero) Object.assign(entry, { key: obj.key, format: m[4].toLowerCase(), size: obj.size || null, source_url: safeText(meta.sourceUrl, 500) || null, website_url: safeText(meta.websiteUrl, 500) || null, updated_at: safeText(meta.updatedAt, 40) || (obj.uploaded ? new Date(obj.uploaded).toISOString() : null), checked_at: safeText(meta.updatedAt, 40) || null, method: "legacy-import" });
+        if (thumb) entry.thumb_key = obj.key;
+      }
+      if (!listed.truncated) break;
+      cursor = listed.cursor;
+    }
+  }
+  Object.keys(entries).forEach((k) => { if (!entries[k].key) delete entries[k]; });
+  const index = { version: Date.now().toString(36), bootstrapped: true, entries, updatedAt: new Date().toISOString() };
+  const compact = { schema: 3, version: index.version, bootstrapped: true, updatedAt: index.updatedAt, entries: {} };
+  for (const k in entries) compact.entries[k] = encodeH(entries[k], k);
+  await writeJson(bucket, KEYS.heroIndex, compact);
+  return index;
+}
+async function loadHeroIndex(bucket, tick) {
+  const read = await readJson(bucket, KEYS.heroIndex);
+  spend(tick, read.kb * COST.parsePerKB);
+  if (tick) tick.indexKb = Object.assign(tick.indexKb || {}, { [KEYS.heroIndex]: read.kb });
+  if (read.data && read.data.bootstrapped) return decodeIndex(read.data, "hero");
+  return bootstrapHeroIndex(bucket);
+}
+async function deleteHeroObjects(bucket, taskId, market) {
+  const keys = [];
+  for (const prefix of [`heroes/${taskId}/${market}/`, `heroes/${taskId}/${market.toLowerCase()}/`, `thumbnails/${taskId}/${market}/`, `thumbnails/${taskId}/${market.toLowerCase()}/`]) {
+    try { const listed = await bucket.list({ prefix, limit: 50 }); (listed.objects || []).forEach((o) => keys.push(o.key)); } catch (err) {}
+  }
+  if (keys.length) await bucket.delete([...new Set(keys)]);
+}
+async function storeHeroImage(env, bucket, taskId, market, imageUrl, websiteUrl, method) {
+  const { res, url: finalUrl } = await fetchManual(imageUrl, { method: "GET", timeoutMs: 12000, headers: { Accept: "image/avif,image/webp,image/png,image/jpeg" } }, (u) => isApprovedImageUrl(u, env));
+  if (!res.ok) throw new WorkerError(502, "IMAGE_HTTP_" + res.status, "Image download failed.");
+  const bytes = await readLimitedBytes(res, 8 * 1024 * 1024);
+  if (bytes.byteLength < 1024) throw new WorkerError(422, "INVALID_IMAGE", "Image is too small or invalid.");
+  const detected = detectImageFormat(bytes, res.headers.get("Content-Type"));
+  if (!detected) throw new WorkerError(415, "INVALID_IMAGE_TYPE", "Image bytes are not an approved WebP, JPEG, PNG or AVIF image.");
+  const originalKey = `heroes/${taskId}/${market}/original.${detected.ext}`;
+  const thumbnailKey = `thumbnails/${taskId}/${market}/thumbnail.webp`;
+  const updatedAt = new Date().toISOString();
+  await deleteHeroObjects(bucket, taskId, market);
+  let thumbKey = null, thumbBytes = null;
+  if (env.IMAGES) {
+    try {
+      const transformed = await env.IMAGES.input(bytes).transform({ width: 640, fit: "scale-down" }).output({ format: "image/webp", quality: 82 });
+      const derivative = await transformed.response().arrayBuffer();
+      if (derivative.byteLength > 0) {
+        await bucket.put(thumbnailKey, derivative, { httpMetadata: { contentType: "image/webp", cacheControl: "private, max-age=3600" }, customMetadata: { taskId, market, sourceUrl: finalUrl, thumbnailKind: "derivative", format: "webp", updatedAt } });
+        thumbKey = thumbnailKey; thumbBytes = derivative.byteLength;
+      }
+    } catch (err) { thumbKey = null; }
+  }
+  await bucket.put(originalKey, bytes, {
+    httpMetadata: { contentType: detected.mime, cacheControl: "private, max-age=3600" },
+    customMetadata: { taskId, market, sourceUrl: finalUrl, websiteUrl: websiteUrl || "", extractionStatus: "stored", format: detected.ext, contentType: detected.mime, thumbnailKind: thumbKey ? "derivative" : "original-fallback", updatedAt, method: method || "auto" }
+  });
+  return { state: "available", key: originalKey, format: detected.ext, content_type: detected.mime, size: bytes.byteLength, thumb_key: thumbKey, thumb_size: thumbBytes, source_url: finalUrl, website_url: websiteUrl || null, updated_at: updatedAt, checked_at: updatedAt, attempts: 0, reason: null, candidates: null, method: method || "auto" };
+}
+const HERO_RETRY_MS = [30 * 60000, 6 * 3600000, 24 * 3600000];
+function heroDue(entry, url, now) {
+  if (!entry) return true;
+  if (entry.retry_requested) return true;
+  if (entry.website_url && entry.website_url !== url) return true;
+  if (entry.state === "available") return now - Date.parse(entry.checked_at || entry.updated_at || 0) > 7 * 24 * 3600000;
+  if (entry.state === "review" || entry.state === "unavailable") return false;
+  if (entry.state === "importing") return !entry.claimed_at || now - Date.parse(entry.claimed_at) > 10 * 60000;
+  return entry.next_attempt_at ? Date.parse(entry.next_attempt_at) <= now : true;
+}
+async function heroPhase(tick) {
+  const env = tick.env, bucket = tick.bucket, links = await loadLinks(tick);
+  if (!links) return;
+  const data = { tasks: linkTasks(links) };
+  const index = tick.hIndex || await loadHeroIndex(bucket, tick);
+  tick.hIndex = index;
+  const vIndex = tick.vIndex || (tick.vIndex = await loadIndex(bucket, KEYS.verifyIndex, tick));
+  const eligible = heroEligible(env), now = Date.now();
+  spend(tick, data.tasks.length * 2 * COST.queueScan);
+  const due = [];
+  for (const task of data.tasks) {
+    if (!eligible.has(String(task.status).toUpperCase())) continue;
+    for (const market of ["MY", "SG"]) {
+      const url = marketUrl(task, market);
+      if (!url) continue;
+      const entry = index.entries[`${task.id}::${market}`];
+      if (!heroDue(entry, url, now)) continue;          // cheap check first; most links are settled
+      const verify = verificationView(task, market, vIndex, env);
+      if (verify.https_url) due.push({ task, market, url, landing: verify.https_url, entry, priority: priorityOf(task.status) });
+    }
+  }
+  due.sort((a, b) => a.priority - b.priority || (a.entry ? 1 : 0) - (b.entry ? 1 : 0) || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
+  // Each import: Luxana page data (1), landing HTML fallback (1), image (1), plus an approved redirect hop.
+  const byCpu = Number.isFinite(tick.limits.cpuBudgetMs) ? Math.floor(Math.max(0, tick.limits.cpuBudgetMs - tick.cpu - indexCommitCost(tick, KEYS.heroIndex)) / COST.heroItem) : Infinity;
+  const limit = Math.max(0, Math.min(tick.limits.heroBatch, Math.floor(fetchesLeft(tick) / 4), byCpu, Math.floor(storageLeft(tick) / 12)));
+  const batch = due.slice(0, limit);
+  tick.result.heroBacklog = due.length;
+  if (!batch.length) return;
+  const changes = {};
+  await runPool(batch, 2, async (item) => {
+    if (Date.now() > tick.deadline - 5000) return;
+    const key = `${item.task.id}::${item.market}`;
+    const prev = item.entry && !item.entry.retry_requested && (!item.entry.website_url || item.entry.website_url === item.url) ? item.entry : null;
+    const attempts = prev && prev.state !== "available" ? prev.attempts || 0 : 0;
+    try {
+      const page = await loadLandingMarkup(item.landing, env, tick);
+      page.finalUrl = page.baseUrl;
+      const candidates = extractHeroCandidates(page.html, page.baseUrl, env);
+      spend(tick, COST.heroItem);
+      const choice = chooseHero(candidates);
+      if (choice.decision === "auto") {
+        if (prev && prev.state === "available" && prev.source_url === choice.pick.url && prev.key) {
+          changes[key] = Object.assign({}, prev, { checked_at: new Date().toISOString(), website_url: item.url });
+          return;
+        }
+        const stored = await storeHeroImage(env, bucket, item.task.id, item.market, choice.pick.url, item.url, "auto:" + choice.rule);
+        stored.landing_url = page.finalUrl;
+        stored.markup_source = page.source;
+        stored.slot = choice.pick.slot || null;
+        changes[key] = stored;
+        return;
+      }
+      const nextAttempts = attempts + 1;
+      const reason = choice.decision === "none" ? (page.empty ? "PAGE_DATA_EMPTY" : "NO_CANDIDATES") : "AMBIGUOUS";
+      const exhausted = nextAttempts >= 2;
+      const keepImage = prev && prev.state === "available" ? prev : null;
+      changes[key] = keepImage ? Object.assign({}, keepImage, { checked_at: new Date().toISOString(), website_url: item.url }) : {
+        state: exhausted ? (reason === "AMBIGUOUS" ? "review" : "unavailable") : "pending", reason, attempts: nextAttempts, website_url: item.url, landing_url: page.finalUrl, markup_source: page.source, excluded: candidates.excluded || 0,
+        candidates: (choice.candidates || candidates).slice(0, 6).map((c) => ({ url: c.url, label: c.label, score: c.score, width: c.width, height: c.height, kind: c.kind })),
+        checked_at: new Date().toISOString(), next_attempt_at: exhausted ? null : new Date(Date.now() + HERO_RETRY_MS[Math.min(attempts, HERO_RETRY_MS.length - 1)]).toISOString()
+      };
+    } catch (err) {
+      const nextAttempts = attempts + 1;
+      const exhausted = nextAttempts >= 3;
+      const keepImage = prev && prev.state === "available" ? prev : null;
+      changes[key] = keepImage ? Object.assign({}, keepImage, { checked_at: new Date().toISOString() }) : {
+        state: exhausted ? "unavailable" : "pending", reason: err instanceof WorkerError ? err.code : "IMPORT_FAILED", attempts: nextAttempts, website_url: item.url,
+        checked_at: new Date().toISOString(), next_attempt_at: exhausted ? null : new Date(Date.now() + HERO_RETRY_MS[Math.min(attempts, HERO_RETRY_MS.length - 1)]).toISOString()
+      };
+    }
+  });
+  tick.result.heroes = Object.keys(changes).length;
+  if (Object.keys(changes).length) spend(tick, indexCommitCost(tick, KEYS.heroIndex));
+  // Review candidates are stored per item (admin review), not in the index.
+  for (const k of Object.keys(changes)) {
+    const c = changes[k];
+    if (c && c.candidates && c.candidates.length) { await writeJson(bucket, `state/hero-review/${k.replace("::", "-")}.json`, { candidates: c.candidates, checked_at: c.checked_at || null }); }
+    if (c) delete c.candidates;
+  }
+  const committed = await commitIndex(bucket, KEYS.heroIndex, changes, env, index);
+  if (committed) tick.hIndex = committed;
+  await renewLock(bucket, tick.lock);
+}
+
+/* ---------------- role-filtered list views ---------------- */
+function listItem(task, vIndex, hIndex, env) {
+  return {
+    id: task.id, name: task.name, status: task.status, status_color: task.status_color, status_type: task.status_type,
+    marketers: (task.marketers || []).map((m) => ({ key: m.key, name: m.name, id: m.id, confirmed: m.confirmed !== false })),
+    unmapped_assignees: task.unmapped_assignees || [],
+    website_assignees: (task.website_assignees || []).map((u) => ({ id: u.id, username: u.username, name: u.name })),
+    sku: task.sku, niche: task.niche, state_status: task.state_status, total_variants: task.total_variants,
+    html_order_form: task.html_order_form, pixel_order_form: task.pixel_order_form,
+    date_created: task.date_created, date_updated: task.date_updated, clickup_url: task.clickup_url,
+    markets: vIndex ? { MY: marketView(task, "MY", vIndex, hIndex, env), SG: marketView(task, "SG", vIndex, hIndex, env) } : { MY: marketData(task, "MY"), SG: marketData(task, "SG") }
+  };
+}
+function marketData(task, market) {
+  const url = marketUrl(task, market);
+  let domain = "";
+  try { domain = url ? new URL(url).hostname.toLowerCase() : ""; } catch (err) {}
+  return { url: url || null, domain };
+}
+/* Stored role views hold ClickUp data only. Current HTTPS-verification and hero states are merged in when a view is
+   served (cached per data and state version), so queue progress never forces the views to be rebuilt. */
+function applyStates(viewText, vIndex, hIndex, env, version) {
+  const view = JSON.parse(viewText);
+  (view.tasks || []).forEach((item) => {
+    const task = { id: item.id, status: item.status, my_link: item.markets && item.markets.MY ? item.markets.MY.url : null, sg_link: item.markets && item.markets.SG ? item.markets.SG.url : null };
+    item.markets = { MY: marketView(task, "MY", vIndex, hIndex, env), SG: marketView(task, "SG", vIndex, hIndex, env) };
+  });
+  view.version = version;
+  return JSON.stringify(view);
+}
+function stateVersionOf(meta) { return (meta && meta.stateVersion) || "0"; }
+function changeVisible(change, user) {
+  if (user.role === "admin") return true;
+  if (user.role === "marketer") return (change._m || []).indexOf(user.marketerKey) >= 0;
+  if (user.role === "website_team") return change._open || (change._w || []).indexOf(String(user.teamMemberKey).toLowerCase()) >= 0;
+  return false;
+}
+function buildView(key, user, data, vIndex, hIndex, env, version) {
+  const tasks = data.tasks.filter((t) => canReadTask(user, t)).map((t) => listItem(t, null, null, env));
+  const changes = (data.changes || []).filter((c) => changeVisible(c, user)).slice(0, 40).map((c) => ({ at: c.at, id: c.id, name: c.name, kind: c.kind, from: c.from, to: c.to }));
+  return { count: tasks.length, text: JSON.stringify({ schema: 2, view: key, version, generatedAt: new Date().toISOString(), statuses: data.statuses || [], tasks, changes }) };
+}
+function buildViewText(key, user, data, vIndex, hIndex, env, version) { return buildView(key, user, data, vIndex, hIndex, env, version).text; }
+const VIEWS_MAX_LAG_MS = 10 * 60000;
+/* One line of snapshot/views/items.ndjson: [confirmed marketer keys, website-assignee values, updated ms, id] TAB item */
+function itemLine(t, text) {
+  return JSON.stringify([(t.marketers || []).filter((x) => x.confirmed !== false).map((x) => x.key), (t.website_assignees || []).map((a) => [a.id, a.username, a.name].filter(Boolean).map((v) => String(v).toLowerCase())), t.updated_ms || 0, t.id]) + "\t" + text;
+}
+function itemFilter(f) { return { id: f[3], updated_ms: f[2] || 0, marketers: f[0].map((k) => ({ key: k, confirmed: true })), website_assignees: f[1].map((vals) => ({ id: vals[0], username: vals[1], name: vals[2] })) }; }
+/* Routine ClickUp edits: patch the stored item lines with the journal's changed tasks instead of re-parsing the dataset.
+   Returns null when a full rebuild is needed (no line file, or the dataset was rewritten since it was made). */
+async function patchedItems(tick, meta, env) {
+  if (!meta.deltaCount || !meta.baseVersion) return null;
+  const obj = await tick.bucket.get("snapshot/views/items.ndjson");
+  if (!obj) return null;
+  const text = await obj.text();
+  const nl = text.indexOf("\n");
+  let head = null;
+  try { head = JSON.parse(text.slice(0, nl)); } catch (err) { return null; }
+  if (!head || head.base !== meta.baseVersion) return null;
+  const d = await readJson(tick.bucket, KEYS.delta);
+  if (!d.data || d.data.base !== meta.baseVersion) return null;
+  const byId = new Map();
+  for (const line of text.slice(nl + 1).split("\n")) {
+    const tab = line.indexOf("\t");
+    if (tab < 0) continue;
+    const f = itemFilter(JSON.parse(line.slice(0, tab)));
+    byId.set(f.id, [f, line.slice(tab + 1)]);
+  }
+  for (const id in d.data.tasks) { const t = d.data.tasks[id]; byId.set(id, [t, JSON.stringify(listItem(t, null, null, env))]); }
+  const items = [...byId.values()].sort((a, b) => (b[0].updated_ms || 0) - (a[0].updated_ms || 0));
+  spend(tick, (text.length / 1024) * 0.0012 + items.length * 0.0009 + d.kb * COST.parsePerKB + Object.keys(d.data.tasks).length * COST.viewPerTask);
+  return { items, statuses: head.statuses || [] };
+}
+/* Each role view records the version it was built at (meta.viewVersions). Clients compare against their own view's
+   version, so a view that is rebuilt in a later run never makes other employees refetch. reason "data" rebuilds only
+   views whose ClickUp data is out of date (shown first); reason "state" also applies HTTPS/hero state changes. */
+async function viewsPhase(tick, opts) {
+  opts = opts || {};
+  const bucket = tick.bucket, env = tick.env;
+  const meta = Object.assign({}, tick.meta || {}, tick.metaPatch);
+  if (!meta.dataVersion) return;
+  const users = viewUsers(env);
+  // Plain comparison: localeCompare loads ICU collation data on first use (several ms of CPU per isolate).
+  const viewKeys = [...users.keys()].sort((a, b) => (a === "admin" ? -1 : b === "admin" ? 1 : a < b ? -1 : a > b ? 1 : 0));
+  const target = await sha([meta.dataVersion, viewKeys.slice().sort().join(","), VERSION, "data-view-2"].join("|"));
+  const built = Object.assign({}, meta.viewVersions || {});
+  const builtData = Object.assign({}, meta.viewDataVersions || {});
+  const sizes = Object.assign({}, meta.viewSizes || {});
+  let dirty = viewKeys.filter((k) => opts.force || built[k] !== target);
+  if (opts.reason === "data") dirty = dirty.filter((k) => opts.force || builtData[k] !== meta.dataVersion);
+  let rebuilt = 0;
+  const taskCount = meta.taskCount || 900;
+  const viewWriteCost = 0.25 + taskCount * 0.0007;
+  let items = null, changeLog = null;
+  const writeView = async (k) => {
+    const user = users.get(k);
+    const parts = [];
+    for (const [t, text] of items) if (canReadTask(user, t)) parts.push(text);
+    const changes = (changeLog || []).filter((c) => changeVisible(c, user)).slice(0, 40).map((c) => ({ at: c.at, id: c.id, name: c.name, kind: c.kind, from: c.from, to: c.to }));
+    const text = `{"schema":2,"view":${JSON.stringify(k)},"version":${JSON.stringify(target)},"generatedAt":${JSON.stringify(new Date().toISOString())},"statuses":${statusesText},"tasks":[${parts.join(",")}],"changes":${JSON.stringify(changes)}}`;
+    spend(tick, viewWriteCost);   // filtering every item for this role + joining (measured ~0.6 ms for 881 tasks)
+    await bucket.put(`snapshot/views/${k}.json`, text, { httpMetadata: JSON_META });
+    built[k] = target; builtData[k] = meta.dataVersion; sizes[k] = parts.length;
+    rebuilt += 1;
+  };
+  let statusesText = "[]";
+  // (1) The admin view is built from the dataset: every list item is built and serialized once.
+  if (dirty.indexOf("admin") >= 0 && Number.isFinite(tick.limits.cpuBudgetMs) && tick.data === undefined && allowHeavy(tick, taskCount * 0.003)) {
+    const patched = await patchedItems(tick, meta, env);
+    if (patched) {
+      tick.heavyDone = true;
+      items = patched.items;
+      statusesText = JSON.stringify(patched.statuses);
+      const log = await readJson(bucket, KEYS.changes);
+      changeLog = (log.data && log.data.changes) || [];
+      await writeView("admin");
+      await bucket.put("snapshot/views/items.ndjson", JSON.stringify({ version: target, base: meta.baseVersion, statuses: patched.statuses }) + "\n" + items.map(([t, text]) => itemLine(t, text)).join("\n"), { httpMetadata: { contentType: "application/x-ndjson; charset=utf-8" } });
+      tick.result.viewsPatched = true;
+    }
+  }
+  if (!items && (dirty.indexOf("admin") >= 0 || (dirty.length && !Number.isFinite(tick.limits.cpuBudgetMs)))) {
+    const est = (tick.data === undefined ? taskCount * 0.75 * COST.parsePerKB : 0) + taskCount * COST.viewPerTask + 0.5;
+    if (allowHeavy(tick, est) && storageLeft(tick) >= dirty.length + 5) {
+      const data = await loadData(tick);
+      if (!data || !Array.isArray(data.tasks)) return;
+      tick.heavyDone = true;
+      items = data.tasks.map((t) => [t, JSON.stringify(listItem(t, null, null, env))]);
+      changeLog = data.changes || [];
+      statusesText = JSON.stringify(data.statuses || []);
+      spend(tick, taskCount * COST.viewPerTask);
+      if (dirty.indexOf("admin") >= 0) await writeView("admin");
+      // Line file for the other role views: one line per task = tiny role filter, a tab, the serialized list item.
+      // Building role views from it needs no JSON parse of the items (string split and join only).
+      if (Number.isFinite(tick.limits.cpuBudgetMs)) {
+        const lines = items.map(([t, text]) => itemLine(t, text));
+        await bucket.put("snapshot/views/items.ndjson", JSON.stringify({ version: target, base: meta.baseVersion || null, statuses: data.statuses || [] }) + "\n" + lines.join("\n"), { httpMetadata: { contentType: "application/x-ndjson; charset=utf-8" } });
+      }
+    }
+  }
+  // (2) Other role views are filtered from the admin view's items (no dataset parse); on the free profile this is
+  //     normally the following run.
+  const others = dirty.filter((k) => k !== "admin" && built[k] !== target);
+  if (others.length && built.admin === target) {
+    if (!items) {
+      const est = taskCount * 0.75 * 0.0012 + taskCount * 0.0008 + viewWriteCost;
+      if (allowHeavy(tick, est) && storageLeft(tick) >= others.length + 5) {
+        tick.heavyDone = true;
+        const obj = await bucket.get("snapshot/views/items.ndjson");
+        const log = await readJson(bucket, KEYS.changes);
+        spend(tick, log.kb * COST.parsePerKB);
+        const text = obj ? await obj.text() : "";
+        const nl = text.indexOf("\n");
+        let head = null;
+        try { head = nl > 0 ? JSON.parse(text.slice(0, nl)) : null; } catch (err) { head = null; }
+        if (head && head.version === target) {
+          items = [];
+          for (const line of text.slice(nl + 1).split("\n")) {
+            const tab = line.indexOf("\t");
+            if (tab < 0) continue;
+            items.push([itemFilter(JSON.parse(line.slice(0, tab))), line.slice(tab + 1)]);
+          }
+          statusesText = JSON.stringify(head.statuses || []);
+          changeLog = (log.data && log.data.changes) || [];
+          spend(tick, (text.length / 1024) * 0.0012 + taskCount * 0.0008);
+        }
+      }
+    }
+    // On the free profile, role views continue in later runs once the budget is used (the admin view's run stops here).
+    let first = rebuilt === 0;
+    if (items) for (const k of others) { if (!first && !canSpend(tick, viewWriteCost)) break; first = false; await writeView(k); }
+  }
+  const pending = viewKeys.filter((k) => built[k] !== target);
+  Object.keys(built).forEach((k) => { if (viewKeys.indexOf(k) < 0) { delete built[k]; delete builtData[k]; delete sizes[k]; } });
+  Object.assign(tick.metaPatch, { viewVersions: built, viewDataVersions: builtData, viewSizes: sizes, viewKeys, viewsBuilt: !pending.length, viewsPending: pending.length });
+  if (meta.version !== target) tick.metaPatch.version = target;
+  tick.metaPatch.viewsStaleSince = pending.length ? (meta.viewsStaleSince || new Date().toISOString()) : null;
+  if (rebuilt) { tick.metaPatch.versionChangedAt = new Date().toISOString(); tick.result.viewsRebuilt = (tick.result.viewsRebuilt || 0) + rebuilt; memoClear("view:"); }
+}
+function dataViewVersionFor(meta, key) { return meta ? ((meta.viewVersions && meta.viewVersions[key]) || meta.version || null) : null; }
+/* What a client sees as its version: its data view plus the HTTPS/hero state version. */
+function viewVersionFor(meta, key) { const v = dataViewVersionFor(meta, key); return v ? v + "~" + stateVersionOf(meta).replace(/[^A-Za-z0-9.]/g, "") : null; }
+
+/* ---------------- tick orchestration ---------------- */
+/* A scheduled run must never be lost: if another tick (request fallback, admin action) is already running in this
+   isolate, wait for it and then run the cron's own tick; if another isolate holds the R2 lease, wait for the lease to
+   clear (waiting uses no CPU time) and try again. */
+async function waitForLease(bucket, maxMs) {
+  const until = Date.now() + maxMs;
+  const realStart = performanceNow();
+  while (performanceNow() - realStart < maxMs && Date.now() < until + maxMs) {
+    const lock = (await readJson(bucket, KEYS.lock)).data;
+    if (!lock || !lock.expiresAt || lock.expiresAt <= Date.now()) return true;
+    await sleep(1500);
+  }
+  return false;
+}
+function performanceNow() { return (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(); }
+async function runScheduledTick(env, opts) {
+  let last = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (activeTick) { try { await activeTick; } catch (err) {} continue; }
+    last = await runTick(env, opts);
+    if (!last || last.skipped !== "LOCKED") return last;
+    const bucket = assetBucket(env);
+    if (!bucket || !(await waitForLease(bucket, numEnv(env, "CRON_LOCK_WAIT_MS", 45000, 0, 120000)))) break;
+  }
+  return last || { skipped: "BUSY" };
+}
+function runTick(env, opts) {
+  opts = opts || {};
+  if (activeTick) return activeTick;
+  activeTick = (async () => {
+    const raw = assetBucket(env);
+    if (!raw) return { skipped: "R2_NOT_CONFIGURED" };
+    const started = Date.now();
+    tickStats = { clickup: 0, external: 0, storage: 0 };
+    const bucket = countingBucket(raw);
+    const limits = planLimits(env, opts.source);
+    let lock = null;
+    try {
+      lock = await acquireLock(bucket, `${opts.source || "tick"}-${started.toString(36)}`);
+      if (!lock) return { skipped: "LOCKED" };
+      const tick = { env, bucket, lock, limits, cpu: 0, deadline: started + (opts.budgetMs || numEnv(env, "TICK_BUDGET_MS", 25000, 5000, 600000)), metaPatch: {}, result: { source: opts.source || "tick", plan: limits.mode } };
+      spend(tick, COST.base);
+      tick.meta = (await readMeta(bucket)) || { schema: 2 };
+      // 1. ClickUp synchronization always comes first.
+      if (!opts.queuesOnly) {
+        try { await syncPhase(tick, opts); }
+        catch (err) {
+          const failures = (tick.meta.consecutiveFailures || 0) + 1;
+          tick.metaPatch.consecutiveFailures = failures;
+          tick.metaPatch.lastError = { code: err instanceof WorkerError ? err.code : "SYNC_FAILED", message: err instanceof WorkerError ? err.message : "Synchronization failed.", at: new Date().toISOString() };
+          tick.metaPatch.nextRetryAt = new Date(Date.now() + Math.min(60, 2.5 * Math.pow(2, failures - 1)) * 60000 - 15000).toISOString();
+          if (tick.freshAt) tick.metaPatch.syncedAt = tick.freshAt;  // incremental data is current; only the reconciliation failed
+          tick.result.error = tick.metaPatch.lastError.code;
+        }
+      }
+      // 2. Show ClickUp changes: rebuild role views whose data is out of date (views hold ClickUp data only).
+      await viewsPhase(tick, { reason: "data", force: opts.rebuildViews });
+      const merged = Object.assign({}, tick.meta, tick.metaPatch);
+      // 3. Background queues: HTTPS verification, then hero images.
+      if (!opts.syncOnly && merged.dataVersion && canSpend(tick, 1.0)) {
+        // On the free profile the two queues take turns going first, so neither starves the other.
+        const heroFirst = limits.mode === "free" && ((tick.meta.queueTurn || 0) % 2 === 1);
+        tick.metaPatch.queueTurn = (tick.meta.queueTurn || 0) + 1;
+        if (heroFirst) { try { await heroPhase(tick); } catch (err) { tick.result.heroError = err instanceof WorkerError ? err.code : String(err && err.message || err); } }
+        try { await verificationPhase(tick); } catch (err) { tick.result.verifyError = err instanceof WorkerError ? err.code : String(err && err.message || err); }
+        if (!heroFirst && canSpend(tick, COST.heroItem)) try { await heroPhase(tick); } catch (err) { tick.result.heroError = err instanceof WorkerError ? err.code : String(err && err.message || err); }
+      }
+      // 4. Views not finished in step 2 (budget) continue with whatever budget is left.
+      await viewsPhase(tick, { reason: "data" });
+      // HTTPS/hero states are merged when views are served; publish their version so open tabs pick changes up.
+      if (tick.vIndex && tick.hIndex) tick.metaPatch.stateVersion = tick.vIndex.version + "." + tick.hIndex.version;
+      else if (tick.vIndex || tick.hIndex) {
+        const prev = String((tick.meta && tick.meta.stateVersion) || "0.0").split(".");
+        tick.metaPatch.stateVersion = (tick.vIndex ? tick.vIndex.version : prev[0]) + "." + (tick.hIndex ? tick.hIndex.version : (prev[1] || "0"));
+      }
+      tick.metaPatch.lastTickAt = new Date().toISOString();
+      tick.metaPatch.lastTick = Object.assign({}, tick.result, { clickupCalls: tickStats.clickup, externalFetches: tickStats.external, storageOps: tickStats.storage + 2, cpuEstimateMs: Math.round(tick.cpu * 100) / 100, durationMs: Date.now() - started });
+      tick.metaPatch.schema = 2;
+      tick.metaPatch.plan = limits.mode;
+      await patchMeta(bucket, (meta) => Object.assign(meta, tick.metaPatch));
+      memoClear("meta");
+      return tick.metaPatch.lastTick;
+    } finally {
+      if (lock) await releaseLock(bucket, lock);
+      tickStats = null;
+    }
+  })().finally(() => { activeTick = null; });
+  return activeTick;
+}
+function publicMeta(meta, env, viewKey) {
+  const interval = syncIntervalMs(env);
+  const now = Date.now();
+  const synced = meta && meta.syncedAt ? Date.parse(meta.syncedAt) : 0;
+  const staleAfter = interval * 3;
+  let state = "ok";
+  if (!meta || !meta.version) state = "initializing";
+  else if (!synced || now - synced > staleAfter) state = "stale";
+  else if (meta.consecutiveFailures) state = "degraded";
+  return {
+    version: viewKey ? viewVersionFor(meta, viewKey) : (meta && meta.version || null), syncedAt: meta && meta.syncedAt || null, lastAttemptAt: meta && meta.lastAttemptAt || null,
+    nextSyncAt: new Date(Math.ceil((now + 1000) / interval) * interval).toISOString(), intervalMinutes: interval / 60000,
+    state, consecutiveFailures: meta && meta.consecutiveFailures || 0, lastError: meta && meta.lastError ? { code: meta.lastError.code, at: meta.lastError.at } : null,
+    taskCount: meta && meta.taskCount || 0, lastMode: meta && meta.lastMode || null, versionChangedAt: meta && meta.versionChangedAt || null, serverTime: new Date(now).toISOString()
+  };
+}
+function maybeBackgroundRefresh(env, ctx, meta) {
+  if (!ctx || !ctx.waitUntil) return;
+  const interval = syncIntervalMs(env);
+  const last = meta && (meta.lastTickAt || meta.syncedAt) ? Date.parse(meta.lastTickAt || meta.syncedAt) : 0;
+  if (Date.now() - last < interval * 2 + 60000) return;
+  if (Date.now() - lastBackgroundTrigger < 60000) return;
+  lastBackgroundTrigger = Date.now();
+  ctx.waitUntil(runTick(env, { source: "request-fallback", syncOnly: planMode(env) === "free" }).catch(() => {}));
+}
+async function ensureMeta(env, ctx) {
+  let meta = await getMetaCached(env);
+  if (meta && meta.version) { maybeBackgroundRefresh(env, ctx, meta); return meta; }
+  const first = runTick(env, { source: "first-request", budgetMs: 25000 }).catch(() => null);
+  await Promise.race([first, sleep(26000)]);
+  memoClear("meta");
+  meta = await getMetaCached(env);
+  return meta && meta.version ? meta : null;
+}
+async function getViewText(env, user, meta) {
+  const key = viewKeyFor(user);
+  const version = viewVersionFor(meta, key);
+  return memoGet(`served:${key}:${version}`, 30000, async () => {
+    const dataText = await getDataViewText(env, user, meta);
+    const { vIndex, hIndex } = await getIndexesCached(env, meta);
+    return applyStates(dataText, vIndex, hIndex, env, version);
+  });
+}
+async function getDataViewText(env, user, meta) {
+  const bucket = assetBucket(env);
+  const key = viewKeyFor(user);
+  const version = dataViewVersionFor(meta, key);
+  return memoGet(`view:${key}:${version}`, 30000, async () => {
+    // The stored view is always served as is (the background job keeps it current); a view is only built on
+    // request when it does not exist yet, e.g. for a newly added employee role.
+    const obj = await bucket.get(`snapshot/views/${key}.json`);
+    if (obj) return obj.text();
+    const data = (await readJson(bucket, KEYS.data)).data;
+    if (!data) throw new WorkerError(503, "SNAPSHOT_INITIALIZING", "The first snapshot is being prepared.");
+    const text = buildViewText(key, { role: user.role, marketerKey: user.marketerKey, teamMemberKey: user.teamMemberKey }, data, null, null, env, version);
+    await bucket.put(`snapshot/views/${key}.json`, text, { httpMetadata: JSON_META });
+    return text;
+  });
+}
+async function getTaskRecord(env, taskId) {
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(String(taskId || ""))) throw new WorkerError(400, "INVALID_TASK_ID", "Invalid task ID.");
+  const bucket = assetBucket(env);
+  if (!bucket) throw new WorkerError(503, "R2_NOT_CONFIGURED", "Connect the FLIPHUB_ASSETS R2 binding.");
+  const meta = await getMetaCached(env);
+  const shard = shardOf(taskId);
+  const data = await memoGet(`shard:${shard}:${meta && meta.dataVersion}`, 30000, async () => (await readJson(bucket, `snapshot/details/${shard}.json`)).data || { tasks: {} });
+  return data.tasks[taskId] || null;
+}
+async function getIndexesCached(env, meta) {
+  const bucket = assetBucket(env);
+  const v = stateVersionOf(meta);
+  return memoGet(`idx:${v}`, 15000, async () => ({ vIndex: await loadIndex(bucket, KEYS.verifyIndex, null, env), hIndex: decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero") }));
+}
+
+/* ---------------- handlers ---------------- */
+async function handleHealth(env) {
+  const access = getAccessConfig(env);
+  const meta = await getMetaCached(env).catch(() => null);
+  return json({ success: true, service: SERVICE, version: VERSION, mode: "connected", configured: { clickup: Boolean(env.CLICKUP_API_TOKEN && env.CLICKUP_LIST_ID), access: Boolean(access.teamDomain && access.aud), roles: Boolean(getRoleProfiles(env)), assets: Boolean(env.ASSETS), r2: Boolean(assetBucket(env)), images: Boolean(env.IMAGES) }, snapshot: { ready: Boolean(meta && meta.version), syncedAt: meta && meta.syncedAt || null }, time: new Date().toISOString() }, 200);
+}
+async function authed(request, env, roles) {
+  const auth = await authorize(request, env, roles || ALLOWED_ROLES);
+  if (!auth.ok) throw new WorkerError(auth.status, auth.code, auth.error);
+  return auth.user;
+}
+async function handleMe(request, env) {
+  const user = await authed(request, env);
+  return json({ success: true, user: { email: user.email, name: user.name, role: user.role, marketerKey: user.marketerKey, teamMemberKey: user.teamMemberKey, source: "cloudflare-access" } }, 200);
+}
+async function handleVersion(request, env, ctx) {
+  const user = await authed(request, env);
+  assertRecordRoleMapping(user);
+  const meta = await getMetaCached(env);
+  if (meta && meta.version) maybeBackgroundRefresh(env, ctx, meta);
+  else if (ctx && ctx.waitUntil && Date.now() - lastBackgroundTrigger > 30000) { lastBackgroundTrigger = Date.now(); ctx.waitUntil(runTick(env, { source: "first-request" }).catch(() => {})); }
+  return json({ success: true, meta: publicMeta(meta, env, viewKeyFor(user)) }, 200);
+}
+async function handleSnapshot(request, env, ctx, url) {
+  const user = await authed(request, env);
+  assertRecordRoleMapping(user);
+  const meta = await ensureMeta(env, ctx);
+  if (!meta) return jsonError(503, "SNAPSHOT_INITIALIZING", "The first ClickUp snapshot is being prepared. FlipHub will retry automatically.", { "Retry-After": "10" });
+  const pub = publicMeta(meta, env, viewKeyFor(user));
+  if (url.searchParams.get("since") && url.searchParams.get("since") === pub.version) return json({ success: true, unchanged: true, meta: pub }, 200);
+  const text = await getViewText(env, user, meta);
+  return new Response(`{"success":true,"meta":${JSON.stringify(pub)},"view":${text}}`, { status: 200, headers: securityHeaders({ "Content-Type": "application/json; charset=utf-8" }) });
+}
+async function handleTaskDetail(request, env, url) {
+  const user = await authed(request, env);
+  assertRecordRoleMapping(user);
+  const id = String(url.searchParams.get("id") || "");
+  const task = await getTaskRecord(env, id);
+  if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted for this employee role.");
+  const meta = await getMetaCached(env);
+  const { vIndex, hIndex } = await getIndexesCached(env, meta);
+  const item = listItem(task, vIndex, hIndex, env);
+  Object.assign(item, { product_cost: task.product_cost, remarks: task.remarks, tiktok_link: task.tiktok_link });
+  if (user.role === "admin") {
+    for (const m of ["MY", "SG"]) {
+      const entry = hIndex.entries && hIndex.entries[`${task.id}::${m}`];
+      if (!entry) continue;
+      let candidates = entry.candidates || null;
+      if (!candidates && entry.state !== "available") { const rv = (await readJson(assetBucket(env), `state/hero-review/${task.id}-${m}.json`)).data; candidates = rv && rv.candidates || null; }
+      item.markets[m].hero.admin = { state: entry.state, reason: entry.reason || null, attempts: entry.attempts || 0, checked_at: entry.checked_at || null, method: entry.method || null, markup_source: entry.markup_source || null, slot: entry.slot || null, source_url: entry.source_url || null, excluded: entry.excluded || 0, candidates, key: entry.key || null, thumb_key: entry.thumb_key || null, size: entry.size || null, format: entry.format || null };
+    }
+  }
+  return json({ success: true, task: item, meta: publicMeta(meta, env, viewKeyFor(user)) }, 200);
+}
+async function handleTasksPage(request, env, ctx, url) {
+  const user = await authed(request, env);
+  assertRecordRoleMapping(user);
+  const raw = url.searchParams.get("page");
+  const page = raw === null || raw === "" ? 0 : Number(raw);
+  if (!Number.isInteger(page) || page < 0) throw new WorkerError(400, "INVALID_PAGE", "Page must be an integer of 0 or more.");
+  const meta = await ensureMeta(env, ctx);
+  if (!meta) return jsonError(503, "SNAPSHOT_INITIALIZING", "The first ClickUp snapshot is being prepared.", { "Retry-After": "10" });
+  const view = JSON.parse(await getViewText(env, user, meta));
+  const slice = view.tasks.slice(page * 100, page * 100 + 100);
+  const last = (page + 1) * 100 >= view.tasks.length;
+  return json({ success: true, service: SERVICE, mode: "snapshot", page, last_page: last, next_page: last ? null : page + 1, tasks: slice, synced_at: meta.syncedAt, snapshot_version: viewVersionFor(meta, viewKeyFor(user)) }, 200);
+}
+async function handleMeta(request, env) {
+  await authed(request, env);
+  const bucket = assetBucket(env);
+  const data = bucket ? await memoGet("statuses", 30000, async () => { const d = (await readJson(bucket, KEYS.data)).data; return d ? { statuses: d.statuses || [], syncedAt: d.syncedAt } : null; }) : null;
+  const profiles = getRoleProfiles(env) || {};
+  const team = Object.values(profiles).map((p) => ({ name: p.name || "Employee", role: normalizeRole(p.role), marketerKey: p.marketerKey || "", teamMemberKey: p.teamMemberKey || "" }));
+  return json({ success: true, service: SERVICE, statuses: data ? data.statuses : [], team, definitionsSource: "snapshot", synced_at: data ? data.syncedAt : null }, 200);
+}
+async function handleSchema(request, env) {
+  await authed(request, env, ["admin"]);
+  const info = await fetchFieldDefs(env);
+  const mapping = { my_link: FIELD_IDS.myLink, sg_link: FIELD_IDS.sgLink, sku: FIELD_IDS.sku, website_assignee: FIELD_IDS.websiteAssignee, product_cost: FIELD_IDS.productCost, state_status: FIELD_IDS.stateStatus, niche: FIELD_IDS.niche, total_variants: FIELD_IDS.totalVariants, tiktok_link: FIELD_IDS.tiktokLink, total_variant_remarks: FIELD_IDS.remarks, pixel_order_form: FIELD_IDS.pixelOrderForm, html_order_form: info.htmlOrderFormId };
+  const found = {};
+  Object.entries(mapping).forEach(([k, id]) => { found[k] = Boolean(id && info.defs[id]); });
+  return json({ success: true, service: SERVICE, field_mapping: mapping, fields_found: found, html_order_form_validated: Boolean(info.htmlOrderFormId), excluded_fields: ["PW", "Username"], sensitive_fields_excluded: true, synced_at: new Date().toISOString() }, 200);
+}
+async function handleTest(request, env) {
+  const user = await authed(request, env);
+  const meta = await getMetaCached(env);
+  return json({ success: true, service: SERVICE, mode: "connected", role: user.role, clickup_configured: Boolean(env.CLICKUP_API_TOKEN && env.CLICKUP_LIST_ID), snapshot_ready: Boolean(meta && meta.version), access_configured: true, time: new Date().toISOString() }, 200);
+}
+function publicApprovalEnabled(env) { return Boolean(String(env.PUBLIC_APPROVAL_FIELD_ID || "").trim()); }
+async function handlePublicCatalogue(env, ctx) {
+  if (!publicApprovalEnabled(env)) return json({ success: true, service: SERVICE, mode: "public", configured: false, publicationApproved: false, count: 0, products: [], partial: false, note: "Public publication is disabled until PUBLIC_APPROVAL_FIELD_ID is configured with a verified ClickUp custom field ID." }, 200);
+  const bucket = assetBucket(env);
+  const meta = bucket ? await getMetaCached(env) : null;
+  if (!meta || !meta.version) { if (ctx && bucket) maybeBackgroundRefresh(env, ctx, meta); return jsonError(503, "SNAPSHOT_INITIALIZING", "The catalogue is being prepared.", { "Retry-After": "15" }); }
+  const products = await memoGet(`public:${meta.version}`, 30000, async () => {
+    const data = (await readJson(bucket, KEYS.data)).data || { tasks: [] };
+    const { vIndex, hIndex } = await getIndexesCached(env, meta);
+    return data.tasks.filter((t) => t.public_approved === true && String(t.status).toUpperCase() === "RUNNING").map((t) => {
+      const markets = {}, assets = {};
+      ["MY", "SG"].forEach((m) => {
+        const v = verificationView(t, m, vIndex, env);
+        markets[m] = { url: v.https_url || "" };
+        const h = heroView(t, m, hIndex, v, env);
+        if (h.state === "available") assets[m] = { heroUrl: h.hero_url.replace("/private/", "/public/"), thumbnailUrl: h.thumb_url.replace("/private/", "/public/"), thumbnailKind: h.thumb_kind };
+      });
+      return { id: t.id, name: t.name, status: "RUNNING", publicApproved: true, markets, assets };
+    }).filter((p) => p.markets.MY.url || p.markets.SG.url);
+  });
+  return json({ success: true, service: SERVICE, mode: "public", configured: true, publicationApproved: true, count: products.length, products, partial: false, synced_at: meta.syncedAt }, 200);
+}
+async function handleVerifyHttps(request, env, url, ctx) {
+  const user = await authed(request, env);
+  assertRecordRoleMapping(user);
+  const taskId = String(url.searchParams.get("id") || "").replace(/[^A-Za-z0-9_-]/g, "");
+  const market = String(url.searchParams.get("market") || "").toUpperCase() === "SG" ? "SG" : "MY";
+  const task = await getTaskRecord(env, taskId);
+  if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted.");
+  const meta = await getMetaCached(env);
+  const { vIndex } = await getIndexesCached(env, meta);
+  let view = verificationView(task, market, vIndex, env);
+  if (url.searchParams.get("refresh") === "1" && user.role === "admin" && marketUrl(task, market) && !isEmbeddableUrl(marketUrl(task, market), env)) {
+    const check = await verifyHttpsLanding(marketUrl(task, market), env);
+    const at = new Date().toISOString();
+    const record = { task_id: task.id, market, original_url: marketUrl(task, market), status: check.verified ? "verified" : "retry", verified_url: check.verified ? check.url : null, http_status: check.responseStatus || null, response_ms: check.responseMs, reason: check.verified ? null : check.reason, checked_at: at, attempts: check.verified ? 0 : 1, next_attempt_at: check.verified ? null : new Date(Date.now() + VERIFY_BACKOFF_MS[0]).toISOString() };
+    const bucket = assetBucket(env);
+    await writeJson(bucket, `verification/${task.id}/${market}.json`, record);
+    const idx = await commitIndex(bucket, KEYS.verifyIndex, { [`${task.id}::${market}`]: { original_url: record.original_url, status: record.status, verified_url: record.verified_url, http_status: record.http_status, response_ms: record.response_ms, reason: record.reason, checked_at: at, attempts: record.attempts, next_attempt_at: record.next_attempt_at } }, env);
+    view = verificationView(task, market, idx, env);
+    if (ctx) ctx.waitUntil(runTick(env, { source: "admin-verify", queuesOnly: true }).catch(() => {}));
+  }
+  return json({ success: true, verified: Boolean(view.https_url), url: view.https_url, status: view.status, original_scheme: marketUrl(task, market) ? new URL(marketUrl(task, market)).protocol.replace(":", "") : null, reason: view.reason || "", responseStatus: view.http_status || null, responseMs: view.response_ms === undefined ? null : view.response_ms, checkedAt: view.checked_at || null }, 200);
+}
+async function handleHeroCandidates(request, env, url) {
+  const user = await authed(request, env, ["admin"]);
+  const taskId = String(url.searchParams.get("taskId") || "").replace(/[^A-Za-z0-9_-]/g, "");
+  const market = String(url.searchParams.get("market") || "").toUpperCase() === "SG" ? "SG" : "MY";
+  const task = await getTaskRecord(env, taskId);
+  if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found.");
+  if (!heroEligible(env).has(String(task.status).toUpperCase())) return json({ success: true, candidates: [], pageUrl: "", note: "Hero extraction is not applicable for this task status." }, 200);
+  const meta = await getMetaCached(env);
+  const { vIndex } = await getIndexesCached(env, meta);
+  const v = verificationView(task, market, vIndex, env);
+  if (!v.https_url) return json({ success: true, candidates: [], pageUrl: "", note: "A verified HTTPS landing page is required before hero extraction." }, 200);
+  const page = await fetchLandingHtml(v.https_url, env);
+  const candidates = extractHeroCandidates(page.html, page.finalUrl, env);
+  return json({ success: true, candidates, pageUrl: page.finalUrl, suggestion: chooseHero(candidates).decision, note: candidates.length ? "Candidates extracted from the landing page HTML." : "No hero image candidates were detected in the static HTML." }, 200);
+}
+async function rebuildViewsLater(env, ctx) {
+  memoClear();
+  const job = runTick(env, { source: "admin-change", queuesOnly: true, rebuildViews: true }).catch(() => {});
+  if (ctx && ctx.waitUntil) ctx.waitUntil(job); else await job;
+}
+async function handleHeroCache(request, env, ctx) {
+  const user = await authed(request, env, ["admin"]);
+  const bucket = assetBucket(env);
+  if (!bucket) return jsonError(501, "R2_NOT_CONFIGURED", "Connect the FLIPHUB_ASSETS R2 binding before importing images.");
+  let body;
+  try { body = await request.json(); } catch (err) { return jsonError(400, "INVALID_JSON", "Request body must be JSON."); }
+  const taskId = String(body.taskId || "").replace(/[^A-Za-z0-9_-]/g, "");
+  const market = String(body.market || "").toUpperCase() === "SG" ? "SG" : "MY";
+  const imageUrl = String(body.imageUrl || "").trim();
+  if (!taskId || !imageUrl) return jsonError(400, "INVALID_REQUEST", "taskId and imageUrl are required.");
+  if (!isApprovedImageUrl(imageUrl, env)) return jsonError(400, "INVALID_IMAGE_URL", "Image URL must be an approved HTTPS source.");
+  const task = await getTaskRecord(env, taskId);
+  if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found.");
+  if (!heroEligible(env).has(String(task.status).toUpperCase())) return jsonError(422, "ASSET_NOT_ELIGIBLE", "Hero import is limited to eligible workflow statuses.");
+  const stored = await storeHeroImage(env, bucket, taskId, market, imageUrl, marketUrl(task, market), "admin-review");
+  await loadHeroIndex(bucket);
+  await commitIndex(bucket, KEYS.heroIndex, { [`${taskId}::${market}`]: stored }, env);
+  await rebuildViewsLater(env, ctx);
+  const base = `/api/fh/private/assets/${encodeURIComponent(taskId)}/${market.toLowerCase()}`;
+  const v = Date.parse(stored.updated_at);
+  return json({ success: true, heroUrl: `${base}/hero?v=${v}`, thumbnailUrl: `${base}/${stored.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumbnailKind: stored.thumb_key ? "derivative" : "original-fallback", sourceUrl: stored.source_url, format: stored.format, bytes: stored.size, key: stored.key, thumbnailKey: stored.thumb_key, updatedAt: stored.updated_at }, 200);
+}
+async function handleAssetLibrary(request, env) {
+  await authed(request, env, ["admin"]);
+  const bucket = assetBucket(env);
+  if (!bucket) return json({ success: true, assets: [], r2Configured: false, imagesConfigured: Boolean(env.IMAGES) }, 200);
+  const index = await loadHeroIndex(bucket);
+  const assets = Object.entries(index.entries || {}).filter(([, e]) => e.state === "available").map(([k, e]) => {
+    const [taskId, market] = k.split("::");
+    return { taskId, market, websiteUrl: e.website_url || "", sourceUrl: e.source_url || "", r2Key: e.key, format: e.format || null, size: e.size || null, extractionStatus: e.method || "stored", lastUpdated: e.updated_at || null, thumbnailKey: e.thumb_key || null, thumbnailKind: e.thumb_key ? "derivative" : "original-fallback" };
+  });
+  return json({ success: true, assets, truncated: false, r2Configured: true, imagesConfigured: Boolean(env.IMAGES), updatedAt: index.updatedAt || null }, 200);
+}
+async function handleAssetRequest(request, env, url) {
+  const match = url.pathname.match(/^\/api\/fh\/(private|public)\/assets\/([A-Za-z0-9_-]{1,80})\/(my|sg)\/(hero|thumbnail)$/i);
+  if (!match) return jsonError(404, "NOT_FOUND", "Asset not found.");
+  const scope = match[1], taskId = match[2], market = match[3].toUpperCase(), kind = match[4].toLowerCase();
+  const bucket = assetBucket(env);
+  if (!bucket) return jsonError(404, "NOT_FOUND", "Asset not found.");
+  const task = await getTaskRecord(env, taskId);
+  if (scope === "private") {
+    const user = await authed(request, env);
+    assertRecordRoleMapping(user);
+    if (!task || !canReadTask(user, task)) return jsonError(404, "NOT_FOUND", "Asset not found.");
+  } else {
+    if (!publicApprovalEnabled(env) || !task || task.public_approved !== true || String(task.status).toUpperCase() !== "RUNNING") return jsonError(404, "NOT_FOUND", "Asset not found.");
+  }
+  const meta = await getMetaCached(env);
+  const { hIndex } = await getIndexesCached(env, meta);
+  const entry = hIndex.entries && hIndex.entries[`${taskId}::${market}`];
+  if (!entry || entry.state !== "available" || !entry.key) return jsonError(404, "NOT_FOUND", "Asset not found.");
+  const useThumb = kind === "thumbnail" && entry.thumb_key;
+  const object = await bucket.get(useThumb ? entry.thumb_key : entry.key);
+  if (!object) return jsonError(404, "NOT_FOUND", "Asset not found.");
+  const contentType = (object.httpMetadata && object.httpMetadata.contentType) || entry.content_type || `image/${entry.format === "jpg" ? "jpeg" : entry.format || "webp"}`;
+  return new Response(object.body, {
+    status: 200,
+    headers: securityHeaders({ "Content-Type": contentType, "Cache-Control": scope === "public" ? "public, max-age=300" : "private, max-age=600", "Content-Disposition": "inline", "X-FlipHub-Thumbnail": useThumb ? "derivative" : (kind === "thumbnail" ? "original-fallback" : "original") })
+  });
+}
+function cleanMarketerMappingInput(input) {
+  const cleaned = {};
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new WorkerError(400, "INVALID_MAPPING", "Mapping must be an object.");
+  for (const marketer of VERIFIED_MARKETERS) {
+    if (input[marketer.key] === undefined || input[marketer.key] === null || input[marketer.key] === "") continue;
+    const values = (Array.isArray(input[marketer.key]) ? input[marketer.key] : [input[marketer.key]]).flatMap((value) => String(value).split(",")).map((value) => value.trim()).filter(Boolean);
+    if (!values.length || values.length > 20 || values.some((value) => !/^\d+$/.test(value))) throw new WorkerError(400, "INVALID_MAPPING", `Invalid ClickUp user ID for ${marketer.name}.`);
+    cleaned[marketer.key] = values.length === 1 ? values[0] : values;
+  }
+  return cleaned;
+}
+async function handleMarketerMap(request, env, ctx) {
+  await authed(request, env, ["admin"]);
+  const bucket = assetBucket(env);
+  if (request.method === "PUT") {
+    if (!bucket) return jsonError(501, "R2_NOT_CONFIGURED", "Connect FLIPHUB_ASSETS or configure MARKETER_USERS_JSON in the dashboard.");
+    let body;
+    try { body = await request.json(); } catch (err) { return jsonError(400, "INVALID_JSON", "Request body must be JSON."); }
+    const mapping = cleanMarketerMappingInput(body.mapping || {});
+    const updatedAt = new Date().toISOString();
+    await bucket.put(KEYS.marketerMap, JSON.stringify(mapping), { httpMetadata: { contentType: "application/json", cacheControl: "no-store" }, customMetadata: { updatedAt } });
+    await patchMeta(bucket, { fullDue: true, nextRetryAt: null });
+    memoClear("meta");
+    if (ctx) ctx.waitUntil(runTick(env, { source: "marketer-map", force: "full" }).catch(() => {}));
+    return json({ success: true, mapping, updatedAt, note: "Saved. A full reconciliation has been scheduled to apply the mapping." }, 200);
+  }
+  const config = await loadMarketerConfig(env, bucket);
+  const data = bucket ? (await readJson(bucket, KEYS.data)).data : null;
+  const tasks = data && Array.isArray(data.tasks) ? data.tasks : [];
+  const unmapped = new Map();
+  let withMarketer = 0, unassigned = 0, onlyUnmapped = 0;
+  tasks.forEach((t) => {
+    if ((t.marketers || []).length) withMarketer += 1;
+    else if ((t.unmapped_assignees || []).length) onlyUnmapped += 1;
+    else unassigned += 1;
+    (t.unmapped_assignees || []).forEach((a) => { const k = a.id || a.name; const cur = unmapped.get(k) || { id: a.id, name: a.name, tasks: 0 }; cur.tasks += 1; unmapped.set(k, cur); });
+  });
+  const mapping = {};
+  config.list.forEach((m) => { mapping[m.key] = m.ids; });
+  return json({ success: true, mapping, verified: VERIFIED_MARKETERS.map((m) => ({ key: m.key, name: m.name, ids: m.ids })), stored: config.storedMapping || {}, conflicts: config.conflicts, stats: { total: tasks.length, matched: withMarketer, unmatched: onlyUnmapped, unassigned }, unresolvedAssignees: [...unmapped.values()].sort((a, b) => b.tasks - a.tasks).slice(0, 50), source: "snapshot", synced_at: data ? data.syncedAt : null, r2Configured: Boolean(bucket) }, 200);
+}
+async function handleAdminOverview(request, env) {
+  await authed(request, env, ["admin"]);
+  const bucket = assetBucket(env);
+  if (!bucket) return json({ success: true, r2Configured: false }, 200);
+  const meta = await readMeta(bucket);
+  const data = (await readJson(bucket, KEYS.data)).data;
+  const vIndex = await loadIndex(bucket, KEYS.verifyIndex, null, env);
+  const hIndex = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero");
+  const job = (await readJson(bucket, KEYS.job)).data;
+  const lock = (await readJson(bucket, KEYS.lock)).data;
+  const v = { total: 0, verified: 0, https_original: 0, pending: 0, failed: 0, not_checked: 0, missing: 0 };
+  const h = { available: 0, pending: 0, importing: 0, review: 0, unavailable: 0, not_applicable: 0, derivative: 0, fallback: 0 };
+  const failures = [], reviews = [], heroIssues = [];
+  (data && data.tasks || []).forEach((t) => {
+    if (!t.my_link && !t.sg_link) v.missing += 1;
+    ["MY", "SG"].forEach((m) => {
+      const mv = marketView(t, m, vIndex, hIndex, env);
+      if (mv.url) { v.total += 1; v[mv.verify.status] = (v[mv.verify.status] || 0) + 1; }
+      h[mv.hero.state] = (h[mv.hero.state] || 0) + 1;
+      if (mv.hero.state === "available") { if (mv.hero.thumb_kind === "derivative") h.derivative += 1; else h.fallback += 1; }
+      if (mv.verify.status === "failed" && failures.length < 30) failures.push({ id: t.id, name: t.name, market: m, status: t.status, reason: mv.verify.reason, checked_at: mv.verify.checked_at });
+      if (mv.hero.state === "review" && reviews.length < 30) reviews.push({ id: t.id, name: t.name, market: m, status: t.status });
+      const he = hIndex.entries && hIndex.entries[`${t.id}::${m}`];
+      if (he && ["review", "unavailable"].indexOf(he.state) >= 0 || (he && he.state === "pending" && he.attempts > 0)) {
+        if (heroIssues.length < 60) heroIssues.push({ id: t.id, name: t.name, market: m, status: t.status, state: he.state, reason: he.reason || null, attempts: he.attempts || 0, checked_at: he.checked_at || null, next_attempt_at: he.next_attempt_at || null, markup_source: he.markup_source || null, excluded: he.excluded || 0, landing: mv.verify.https_url || null });
+      }
+    });
+  });
+  return json({
+    success: true, r2Configured: true, imagesConfigured: Boolean(env.IMAGES), meta: publicMeta(meta, env),
+    sync: meta ? { lastTick: meta.lastTick || null, lastTickAt: meta.lastTickAt || null, lastFullAt: meta.lastFullAt || null, lastMode: meta.lastMode || null, lastDurationMs: meta.lastDurationMs || null, consecutiveFailures: meta.consecutiveFailures || 0, lastError: meta.lastError || null, nextRetryAt: meta.nextRetryAt || null, pendingDrop: meta.pendingDrop || null, lastManualAt: meta.lastManualAt || null } : null,
+    job: job ? { runId: job.runId, startedAt: new Date(job.startedAt).toISOString(), nextPage: job.nextPage } : null,
+    lockActive: Boolean(lock && lock.expiresAt > Date.now()),
+    verification: v, heroes: h, verificationFailures: failures, heroReviews: reviews, heroIssues,
+    config: (() => { const L = planLimits(env, "cron"); return { plan: L.mode, cpuBudgetMs: Number.isFinite(L.cpuBudgetMs) ? L.cpuBudgetMs : null, intervalMinutes: syncIntervalMs(env) / 60000, fullReconcileMinutes: L.fullReconcileMs / 60000, tickFetchBudget: L.externalFetches, verifyBatch: L.verifyBatch, heroBatch: L.heroBatch, maxPagesPerRun: L.fullPagesPerRun }; })()
+  }, 200);
+}
+async function handleAdminSync(request, env, ctx) {
+  await authed(request, env, ["admin"]);
+  const bucket = assetBucket(env);
+  if (!bucket) return jsonError(501, "R2_NOT_CONFIGURED", "Connect the FLIPHUB_ASSETS R2 binding.");
+  let body = {};
+  try { body = await request.json(); } catch (err) { body = {}; }
+  const meta = (await readMeta(bucket)) || {};
+  const minGap = 60000;
+  if (meta.lastManualAt && Date.now() - Date.parse(meta.lastManualAt) < minGap) return jsonError(429, "REFRESH_COOLDOWN", "A manual refresh was requested less than a minute ago.", { "Retry-After": "60" });
+  await patchMeta(bucket, { lastManualAt: new Date().toISOString(), nextRetryAt: null });
+  memoClear("meta");
+  const mode = body.mode === "full" ? "full" : body.mode === "queues" ? "queues" : "incremental";
+  const job = runTick(env, mode === "queues" ? { source: "admin", queuesOnly: true } : { source: "admin", force: mode });
+  if (ctx && ctx.waitUntil) ctx.waitUntil(job.catch(() => {}));
+  return json({ success: true, accepted: true, mode, note: "Refresh started in the background." }, 202);
+}
+async function handleAdminRetry(request, env, ctx) {
+  await authed(request, env, ["admin"]);
+  const bucket = assetBucket(env);
+  if (!bucket) return jsonError(501, "R2_NOT_CONFIGURED", "Connect the FLIPHUB_ASSETS R2 binding.");
+  let body = {};
+  try { body = await request.json(); } catch (err) { body = {}; }
+  const queue = body.queue === "hero" ? "hero" : "verification";
+  const key = queue === "hero" ? KEYS.heroIndex : KEYS.verifyIndex;
+  let reset = 0;
+  await updateJson(bucket, key, () => ({ version: "0", entries: {} }), (idx) => {
+    const kind = queue === "hero" ? "hero" : "verify";
+    for (const k in (idx.entries || {})) {
+      const e = kind === "hero" ? decodeH(idx.entries[k], k) : decodeV(idx.entries[k], env);
+      const failed = kind === "hero" ? (e.state === "unavailable" || e.state === "review" || e.state === "pending") : (e.status === "failed" || e.status === "retry");
+      if (failed) { e.retry_requested = true; e.attempts = 0; e.next_attempt_at = null; if (kind === "hero" && e.state !== "available") e.state = "pending"; reset += 1; }
+      idx.entries[k] = kind === "hero" ? encodeH(e, k) : encodeV(e, env);
+    }
+    idx.schema = 3;
+    idx.version = Date.now().toString(36);
+    return reset > 0;
+  });
+  memoClear();
+  const job = runTick(env, { source: "admin-retry", queuesOnly: true, rebuildViews: true });
+  if (ctx && ctx.waitUntil) ctx.waitUntil(job.catch(() => {}));
+  return json({ success: true, queue, reset }, 200);
+}
+async function serveAsset(request, env) {
+  if (!env.ASSETS) return jsonError(404, "NOT_FOUND", "Resource not found.");
+  try {
+    const u = new URL(request.url);
+    if (u.pathname === "/") return env.ASSETS.fetch(new Request(new URL("/index.html", u).toString(), { method: request.method, headers: request.headers }));
+  } catch (err) {}
+  return env.ASSETS.fetch(request);
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    try {
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const method = request.method.toUpperCase();
+      if (method === "OPTIONS") return new Response(null, { status: 204, headers: securityHeaders() });
+
+      /* API routes */
+      if (path.startsWith("/api/fh/") || path === "/tasks" || path === "/schema" || path === "/test") {
+        if (path === "/api/fh/health" && method === "GET") return await handleHealth(env);
+        if (path === "/api/fh/public/catalogue" && method === "GET") return await handlePublicCatalogue(env, ctx);
+        if ((path === "/api/fh/me" || path === "/api/fh/private/session") && method === "GET") return await handleMe(request, env);
+        if (path === "/api/fh/private/snapshot/version" && method === "GET") return await handleVersion(request, env, ctx);
+        if (path === "/api/fh/private/snapshot" && method === "GET") return await handleSnapshot(request, env, ctx, url);
+        if (path === "/api/fh/private/task" && method === "GET") return await handleTaskDetail(request, env, url);
+        if (path === "/api/fh/private/meta" && method === "GET") return await handleMeta(request, env);
+        if (path === "/api/fh/private/assets" && method === "GET") return await handleAssetLibrary(request, env);
+        if (path === "/api/fh/private/marketer-map" && (method === "GET" || method === "PUT")) return await handleMarketerMap(request, env, ctx);
+        if (/^\/api\/fh\/(private|public)\/assets\//.test(path) && method === "GET") return await handleAssetRequest(request, env, url);
+        if ((path === "/tasks" || path === "/api/fh/private/tasks") && method === "GET") return await handleTasksPage(request, env, ctx, url);
+        if ((path === "/schema" || path === "/api/fh/schema") && method === "GET") return await handleSchema(request, env);
+        if (path === "/test" && method === "GET") return await handleTest(request, env);
+        if (path === "/api/fh/private/verify-https" && method === "GET") return await handleVerifyHttps(request, env, url, ctx);
+        if (path === "/api/fh/private/hero/candidates" && method === "GET") return await handleHeroCandidates(request, env, url);
+        if (path === "/api/fh/private/hero/cache" && method === "POST") return await handleHeroCache(request, env, ctx);
+        if (path === "/api/fh/private/admin/overview" && method === "GET") return await handleAdminOverview(request, env);
+        if (path === "/api/fh/private/admin/sync" && method === "POST") return await handleAdminSync(request, env, ctx);
+        if (path === "/api/fh/private/admin/retry" && method === "POST") return await handleAdminRetry(request, env, ctx);
+        return jsonError(method === "GET" ? 404 : 405, method === "GET" ? "NOT_FOUND" : "METHOD_NOT_ALLOWED", "Endpoint not approved.");
+      }
+
+      /* Protected employee pages and private script assets */
+      const pageRoles = PRIVATE_PAGE_ROLES[path];
+      if (pageRoles) {
+        if (method !== "GET" && method !== "HEAD") return htmlError(405, "Method not allowed", "This page only supports GET requests.");
+        const auth = await authorize(request, env, pageRoles);
+        if (!auth.ok) {
+          if (auth.code === "ACCESS_NOT_CONFIGURED") return htmlError(503, "Employee access not configured", "Cloudflare Access verification must be configured on the Worker before employee pages can be used.");
+          if (auth.code === "ROLES_NOT_CONFIGURED") return htmlError(403, "Role configuration missing", "The employee role allowlist is not configured on the server. Access is denied by default.");
+          if (auth.code === "UNAUTHORIZED") return htmlError(401, "Authentication required", "Sign in with Cloudflare Access to open the employee workspace.");
+          return htmlError(auth.status || 403, "Access denied", "Your identity or role is not permitted to open this employee page.");
+        }
+        return await serveAsset(request, env);
+      }
+      if (PRIVATE_ASSETS.has(path)) {
+        const auth = await authorize(request, env, ALLOWED_ROLES);
+        if (!auth.ok) return jsonError(auth.status, auth.code, auth.error);
+        return await serveAsset(request, env);
+      }
+
+      /* Everything else is static assets served by the Workers Assets binding */
+      if (method !== "GET" && method !== "HEAD") return jsonError(405, "METHOD_NOT_ALLOWED", "Read-only application.");
+      return await serveAsset(request, env);
+    } catch (err) {
+      if (err instanceof WorkerError) return jsonError(err.status, err.code, err.message);
+      return jsonError(500, "INTERNAL_ERROR", "Unexpected server error.");
+    }
+  },
+  // Cloudflare Cron Trigger: background ClickUp sync + HTTPS verification + hero import (runs with no browser open).
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runScheduledTick(env, { source: "cron", budgetMs: numEnv(env, "TICK_BUDGET_MS", 25000, 5000, 600000) }).catch(() => {}));
+  }
+};

@@ -1,0 +1,63 @@
+# Testing Checklist — PLNT FlipHub 2.2.1
+
+Full output and measurements: `tests/RESULTS-2.2.1.md` (2.2.1) and `tests/RESULTS-2.2.md` (2.2). Reproduce with `tests/README.md`.
+
+## 2.2.1 — tested locally against the modified code
+- [x] Original 21 Worker tests: **21/21** (Paid profile pinned); the previously failing outage test **25/25** repeated runs
+- [x] Root cause of the outage failure reproduced: 2.2.0 failed to recover in 10/12 forced interleavings; 2.2.1 in 0/12 (both profiles)
+- [x] Free profile suite **9/9**: multi-run first snapshot within limits; background HTTPS + hero queues; ClickUp before heroes; overlapping cron in two isolates; in-flight request run + cron; outage recovery; incomplete reconciliation resumed, never partially committed; observed live page structure; change journal and compaction
+- [x] Browser suite **65/65** (Free) and **64/64** (Paid), including: hero images displayed on cards through the authorized endpoint, still displayed after navigating away/back and after a full refresh; verified HTTPS site loads its live preview automatically; explicit states, never "Loading"; no routine Verify/Import buttons
+- [x] Worker CPU per run profiled (881 tasks): median 3.2 ms, p95 5.8 ms; one-time steps up to 13 ms (see results §4)
+- [x] Real pages (from a browser, 20 Dec 2026): toothachespray, kerepekngaku, purehairtonic, kunyitgummies — HTTPS OK, embeddable, the Worker's extraction code picks the `hero.*` slot on all four
+- [ ] **Not tested:** the Worker running on Cloudflare (Free or Paid), its server-side fetches of the real pages, Luxana page data from Cloudflare's network, real R2 under concurrency
+
+## 2.2 — earlier results
+
+## Tested locally against the modified code (mocked ClickUp, R2, Access and product sites)
+**Worker — 21/21 passed (`node --test`)**
+- [x] Cron builds a complete snapshot with no browser; only GET calls to ClickUp
+- [x] Repeated employee page loads: 0 ClickUp calls; version check returns `unchanged`
+- [x] Concurrent first requests run one synchronization only
+- [x] Incremental sync: new task, rename, status, marketer, Website Assignee, MY link, SKU
+- [x] Full reconciliation removes archived tasks
+- [x] ClickUp outage: last complete snapshot kept, backoff, `degraded` then `stale`, automatic recovery
+- [x] Incomplete pagination never replaces the snapshot; job resumes and completes
+- [x] Large drop needs confirmation by a second full sync
+- [x] All four marketer IDs; "| Digital Marketer" suffix; multiple marketers; unmapped assignee never reassigned
+- [x] Administrator R2 mapping preserved/merged; conflicting IDs ignored
+- [x] Role filtering on snapshot, legacy pages, task details, verification and images
+- [x] No token / tampered / expired / wrong audience / unknown / revoked identity → nothing returned
+- [x] Direct employee page links and private scripts gated; stale manifest removed
+- [x] HTTPS verification persisted in R2 with required fields; foreign redirects rejected; `www.` redirect accepted; KILL skipped; URL change re-verifies; valid results reused
+- [x] Hero import to `heroes/{id}/{MY|SG}/original.{ext}`; labelled original fallback; ambiguous → Review required; no-image → Image unavailable; unchanged images not re-downloaded; admin review stores chosen image; foreign image URL rejected; KILL → Not applicable and back to RUNNING restores
+- [x] 2.1 hero objects reused
+- [x] Cron deduplicated across isolates (R2 lock)
+- [x] Stale snapshot triggers one controlled background refresh from requests
+- [x] Admin refresh bounded (1/min); retry-failed requeues
+- [x] Public catalogue disabled without approval; no internal data or images exposed
+- [x] No credential values in any response or R2 object; no ClickUp writes
+
+**Browser (headless Chrome) — 56/56 passed**
+- [x] Cold start shows a skeleton and finishes automatically (no spinner element)
+- [x] Websites → Dashboard → Websites: 0 data requests, same live iframe kept, no preview reload, < 100 ms
+- [x] Filters in URL; Back/Forward; direct links; refresh keeps filters
+- [x] Task details and preview direct links fetch one record, never the full list
+- [x] ClickUp change appears by itself (~20 s after the server sync with a 20 s test poll); unchanged rows untouched; new task inserted without reloading live previews
+- [x] No Sync Now button for employees
+- [x] Connection interrupted / Showing last available data labels; never "Connected" when stale
+- [x] EN ⇄ BM switch is instant, no requests, persists; hidden pages re-render in the new language
+- [x] Light, dark and all 8 themes: sampled text contrast ≥ 4.5:1
+- [x] 1440×900 at 100%: no horizontal scroll, all columns visible, persistent sidebar, ≥ 13 px text
+- [x] 390 px mobile: no horizontal overflow on 7 pages; advanced filters and sidebar work
+- [x] Revoked session: app replaced by "Access removed", store emptied
+- [x] Homepage: public state without Retry when unauthenticated; internal RUNNING gallery for employees, own tasks only
+- [x] No JavaScript errors
+
+## Not tested here — requires the live Cloudflare deployment
+- [ ] Real Cloudflare Access sign-in and JWT from the real team domain
+- [ ] Real ClickUp data: field types (especially Product Cost / Remarks / HTML Order Form), status colours, `date_updated_gt` behaviour for custom-field edits (the 30-minute full reconciliation covers any gap)
+- [ ] Cron Trigger firing on Cloudflare and CPU usage on the actual plan (Workers Free 10 ms limit in particular)
+- [ ] Real R2 conditional writes (etag lock) under production concurrency
+- [ ] Real landing pages fetched by the deployed Worker (2.2.1 checked four pages from a browser; all others and the Worker's own fetches are untested)
+- [ ] Cloudflare Images binding output (only if you enable it)
+- [ ] Real browsers other than Chrome (Safari/Firefox) and real phones

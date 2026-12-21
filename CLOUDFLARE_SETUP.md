@@ -1,0 +1,83 @@
+# Cloudflare Setup — PLNT FlipHub 2.2.1 (browser-only)
+
+Everything below is done in GitHub and the Cloudflare Dashboard. No local server is needed.
+
+> **Preserved resources — do not change**
+> - Worker `plnt-fliphub-api` · `https://plnt-fliphub-api.1603adam.workers.dev`
+> - ClickUp Workspace `90181243587` · List `901815189131`
+> - Access team domain `https://billowing-bread-61b2.cloudflareaccess.com` · AUD `34566cfa…388b9b`
+> - Secret `CLICKUP_API_TOKEN`, R2 binding `FLIPHUB_ASSETS` → bucket `plnt-fliphub-assets`, `preview_urls: false`, `keep_vars: true`
+>
+> Do not recreate the Worker, rotate the ClickUp token, change the deployment URL or disable Cloudflare Access.
+
+## 1. Choose the operating profile (Workers Free or Workers Paid)
+2.2.1 synchronizes ClickUp in a **Cron Trigger** every 5 minutes and works in small resumable steps.
+
+Official limits (developers.cloudflare.com/workers/platform/limits, checked 20 Dec 2026): **Workers Free** allows
+10 ms CPU per invocation (HTTP and Cron), 50 external subrequests and 1,000 calls to Cloudflare services (R2) per
+invocation. **Workers Paid** allows 30 s CPU by default and 10,000 subrequests.
+
+| | Workers Free (default, `FLIPHUB_PLAN` unset or `free`) | Workers Paid (`FLIPHUB_PLAN=paid`) |
+|---|---|---|
+| Per run | estimated CPU budget 5 ms, ≤ 40 external requests, ≤ 800 R2 calls | larger batches, whole snapshot in one run |
+| First complete snapshot | ~12 scheduled runs (~1 hour) | first run |
+| ClickUp edits visible | next run (+ one run for other roles' views) | next run |
+| Full reconciliation | every 6 h | every 30 min |
+| First HTTPS/hero backlog (~900 products) | days (RUNNING/READY first) | hours |
+| Verified on Cloudflare | **no** — measured locally only (median 3.2 ms, p95 5.8 ms; a few one-time steps 9–13 ms) | not on Cloudflare either; no CPU risk for this workload |
+
+**Recommendation for the internship demo:** start on Free. After deploying, open `/integration.html` as admin
+within ~1 hour: **Tasks in snapshot** should show the full count and **Last run** should show recent runs. If the
+first snapshot does not complete (the job page number stops advancing) or Cloudflare's Worker logs show
+"Exceeded CPU Limit" (Error 1102), switch to Workers Paid and set `FLIPHUB_PLAN=paid` (Settings → Variables;
+`keep_vars` keeps it across deploys). No code change is needed.
+
+## 2. Before deploying
+1. **Back up**: Workers & Pages → `plnt-fliphub-api` → Deployments — note the current deployment so you can roll back.
+2. **Settings → Bindings**: confirm `FLIPHUB_ASSETS` is bound to `plnt-fliphub-assets`. It is reused for the snapshot; no new bucket or database is needed.
+3. **Settings → Variables and Secrets**: confirm `CLICKUP_API_TOKEN` and `FLIPHUB_EMPLOYEE_ROLES` exist (do not reveal values).
+
+## 3. Employee roles (`FLIPHUB_EMPLOYEE_ROLES`, secret)
+Role filtering depends on these keys. Check every entry:
+
+```json
+{
+  "admin@your-company":   { "role": "admin",        "name": "Amir" },
+  "helmi@your-company":   { "role": "marketer",     "name": "Helmi",    "marketerKey": "helmi" },
+  "qi@your-company":      { "role": "marketer",     "name": "Qi Saidi", "marketerKey": "qisaidi" },
+  "zul@your-company":     { "role": "marketer",     "name": "Zul Alif", "marketerKey": "zulalif" },
+  "akhmal@your-company":  { "role": "marketer",     "name": "Akhmal",   "marketerKey": "akhmal" },
+  "web1@your-company":    { "role": "website_team", "name": "Aina",     "teamMemberKey": "<ClickUp user ID of this person>" }
+}
+```
+- `marketerKey` must be exactly `helmi`, `qisaidi`, `zulalif` or `akhmal`. Marketers only see tasks where their **verified ClickUp user ID** is a native assignee.
+- `teamMemberKey` should be the person's **ClickUp user ID** as used in the *Website Assignee* field (username or display name also work, but the ID is safest). Website team members see tasks assigned to them plus tasks with no Website Assignee (unchanged from 2.1).
+- Unknown emails are denied. A marketer without `marketerKey` (or website team member without `teamMemberKey`) gets "role mapping required".
+- Removing an email takes effect on the next request; an open browser shows **Access removed** within one poll (~45 s).
+
+## 4. Deploy through the existing GitHub repository
+Workers Builds is already connected with root directory `PLNT-FlipHub`. Commit the new files (see `DEPLOYMENT_CHECKLIST.md`) and the build runs `npx wrangler deploy`, which also registers the Cron Trigger from `wrangler.jsonc`.
+
+After the build finishes, check **Workers & Pages → `plnt-fliphub-api` → Settings → Trigger events**: there should be one cron `*/5 * * * *`. If it is missing, add it there manually with the same schedule.
+
+## 5. Optional settings
+| Variable / binding | Default | Purpose |
+| --- | --- | --- |
+| `IMAGES` binding (Cloudflare Images) | not set | Real 640 px WebP thumbnails. Without it the stored original is used and labelled "Original used as thumbnail". Enable by adding an Images binding named `IMAGES` (and uncommenting it in `wrangler.jsonc`). |
+| `SYNC_INTERVAL_MINUTES` | 5 | Keep equal to the cron schedule (used for "next sync" and stale detection). |
+| `FLIPHUB_PLAN` | `free` | `free` (small steps for Workers Free) or `paid` (larger batches). |
+| `FREE_TICK_CPU_MS` | 5 | Free profile: estimated CPU budget per run (2–9). Lower it if Cloudflare reports CPU-limit errors. |
+| `FULL_RECONCILE_MINUTES` | free 360 / paid 30 | How often a full pass detects archived/deleted tasks. |
+| `TICK_FETCH_BUDGET` | free 40 / paid 150 | External requests per background run (ClickUp + HTTPS checks + image downloads). |
+| `VERIFY_BATCH` / `HERO_BATCH` | free 10 / 3 · paid 80 / 12 | HTTPS checks and hero imports per run. |
+| `VERIFY_TTL_HOURS` | 168 | Re-verify successful HTTPS results after 7 days. |
+| `MARKETER_USERS_JSON` | not set | Extra ClickUp user IDs per marketer (the 4 verified IDs are built in). The admin Team page saves the same mapping to R2. |
+| `PUBLIC_APPROVAL_FIELD_ID` | not set | Keep empty: the public catalogue stays disabled until publication is approved. |
+
+## 6. First run after deployment
+1. **Paid:** the first run builds the snapshot within 5 minutes. **Free:** about 12 scheduled runs (~1 hour); pages show "Preparing first snapshot… This page updates by itself." meanwhile. Nobody needs to press anything.
+2. Open `/integration.html` as admin: **Operating profile**, **Last successful sync**, **Tasks in snapshot ≈ 881**, **Last run** with ClickUp calls, estimated CPU and R2 calls.
+3. HTTPS verification and hero import then work through the backlog automatically (RUNNING first, then READY, then PAUSE). Hero images are read from the landing page HTML that Luxana serves at `https://form.luxana.app/api/order-forms/slug/<host>` (read-only GET; no configuration needed). Progress and per-product reasons are on **Asset Library → Image diagnostics**.
+
+## 7. Rollback
+Workers & Pages → `plnt-fliphub-api` → **Deployments** → previous deployment → **Rollback**. 2.2/2.2.1 only add R2 keys (`snapshot/`, `sync/`, `state/`, `verification/`); 2.1 ignores them, and existing hero objects are left in place. 2.2.1 reads the 2.2 indexes and upgrades them to the compact format on their next write. **Rolling back from 2.2.1 to 2.2:** first delete `state/hero-index.json` and `state/verification-index.json` in the R2 bucket (2.2 cannot read the compact format); 2.2 then rebuilds hero state from the stored images and re-verifies links automatically. Rolling back to 2.1 needs no cleanup.

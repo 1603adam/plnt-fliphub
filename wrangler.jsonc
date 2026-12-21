@@ -1,0 +1,37 @@
+{
+  // PLNT FlipHub 2.2 — existing Worker, Access configuration, ClickUp list and private R2 bucket preserved.
+  "name": "plnt-fliphub-api",
+  "preview_urls": false,
+  "keep_vars": true,
+  "main": "integration/worker.js",
+  "compatibility_date": "2025-01-15",
+  "assets": {
+    "directory": "./frontend",
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    "html_handling": "none", "run_worker_first": true
+  },
+  "vars": {
+    "CLICKUP_WORKSPACE_ID": "90181243587",
+    "CLICKUP_LIST_ID": "901815189131",
+    "CF_ACCESS_TEAM_DOMAIN": "https://billowing-bread-61b2.cloudflareaccess.com",
+    "CF_ACCESS_AUD": "34566cfa4eac002328a1bc4f84ec3093d976888141db4689d9e8ac4baa388b9b"
+  },
+  // 2.2: background ClickUp sync, HTTPS verification and hero import every 5 minutes (runs with no browser open).
+  // Operating profile (2.2.1): the default is the Workers Free profile, which splits all work into small resumable
+  // steps sized for Free's 10 ms CPU / 50 subrequests / 1,000 R2 calls per invocation. On Workers Paid, set the
+  // dashboard variable FLIPHUB_PLAN=paid (kept by keep_vars) for larger batches. See CLOUDFLARE_SETUP.md section 2.
+  // Optional tuning variables (set in the dashboard only if needed; defaults are built in):
+  //   SYNC_INTERVAL_MINUTES (5, keep equal to the cron), SYNC_MAX_PAGES_PER_RUN (free 1 / paid 20),
+  //   FLIPHUB_PLAN (free | paid), FREE_TICK_CPU_MS (5), TICK_FETCH_BUDGET (free 40 / paid 150), VERIFY_BATCH (free 10 / paid 80),
+  //   HERO_BATCH (free 3 / paid 12), FULL_RECONCILE_MINUTES (free 360 / paid 30), VERIFY_TTL_HOURS (168), TICK_BUDGET_MS (25000).
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "r2_buckets": [
+    { "binding": "FLIPHUB_ASSETS", "bucket_name": "plnt-fliphub-assets" }
+  ],
+  // Optional thumbnail transformation. Without it, the stored original is served as a labelled thumbnail fallback.
+  // "images": { "binding": "IMAGES" },
+  "observability": { "enabled": true }
+}

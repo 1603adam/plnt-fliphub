@@ -1,0 +1,27 @@
+/* PLNT FlipHub 2.2 — non-sensitive public configuration. No credentials belong here. */
+(function (window) {
+  "use strict";
+  var existing = window.FLIPHUB_CONFIG || {};
+  window.FLIPHUB_CONFIG = Object.assign({
+    appName: "PLNT FlipHub",
+    version: "2.2.1",
+    apiBase: "/api/fh",
+    authTimeoutMs: 6000,
+    requestTimeoutMs: 15000,
+    versionPollMs: 45000,
+    pageSize: 50,
+    visualPageSize: 6,
+    galleryBatch: 24,
+    maxConcurrentPreviews: 2,
+    previewTimeoutMs: 13000,
+    publicOnly: false,
+    approvedDomains: ["kedaisini.com", "grabsini.com", "ordersini.co"],
+    approvedImageHosts: ["cdn.luxana.app", "db.luxana.my"],
+    existingWorkerUrl: "https://plnt-fliphub-api.1603adam.workers.dev",
+    workspaceId: "90181243587",
+    listId: "901815189131",
+    defaultTheme: "botanical",
+    defaultMode: "system",
+    privateScripts: ["assets/js/dashboard.js", "assets/js/workspace-extra.js", "assets/js/qa.js", "assets/js/shell.js"]
+  }, existing);
+})(window);
