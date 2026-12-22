@@ -683,7 +683,12 @@ async function releaseLock(bucket, lock) {
 
 /* ---------------- sync engine: incremental updates + periodic full reconciliation ---------------- */
 function taskQuery(params) {
-  return new URLSearchParams(Object.assign({ include_closed: "true", subtasks: "false", archived: "false" }, params)).toString();
+    return new URLSearchParams(Object.assign({
+        include_closed: "true",
+        include_timl: "true",
+        subtasks: "false",
+        archived: "false"
+    }, params)).toString();
 }
 /* Change journal: incremental commits write only the changed detail shards plus snapshot/delta.json (changed tasks)
    and snapshot/changes.json; the full dataset (snapshot/data.json) is rewritten only by a reconciliation or a
