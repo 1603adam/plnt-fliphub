@@ -288,7 +288,7 @@ test("HTTPS verification: automatic, persisted in R2, redirects validated, kille
   const h = await fresh({ env: { VERIFY_BATCH: "500", TICK_FETCH_BUDGET: "1500", HERO_BATCH: "0" } });
   await h.cron();
   const view = (await snapshot(h)).view;
-  const kill = view.tasks.filter((t) => t.status === "KILL" && t.markets.MY.url);
+  const kill = view.tasks.filter((t) => t.status === "KILL" && t.markets.MY.url && t.markets.MY.domain_state === "approved");
   kill.forEach((t) => { assert.equal(h.bucket.textOf(`verification/${t.id}/MY.json`), null, "KILL not verified"); assert.equal(t.markets.MY.verify.status, t.markets.MY.url.startsWith("https") ? "https_original" : "not_checked"); });
   const httpTasks = view.tasks.filter((t) => t.status !== "KILL" && t.markets.MY.url && t.markets.MY.url.startsWith("http:"));
   assert.ok(httpTasks.length > 100);
@@ -332,8 +332,11 @@ test("hero images import automatically into R2; ambiguous pages need review; KIL
   const available = view.tasks.filter((t) => t.markets.MY.hero.state === "available");
   assert.ok(available.length > 50, "imported " + available.length);
   const t = available[0];
-  const key = h.bucket.keys(`heroes/${t.id}/MY/`)[0];
-  assert.match(key, /^heroes\/[^/]+\/MY\/original\.(webp|png|jpg|avif)$/);
+  // 2.3: new imports are stored under products/<registered domain>/<subdomain>/<MARKET>/hero.<ext>
+  const host = new URL(t.markets.MY.verify.https_url).hostname.replace(/^www\./, "");
+  const reg = host.split(".").slice(-2).join("."), sub = host.slice(0, -reg.length - 1);
+  const key = h.bucket.keys(`products/${reg}/${sub || "_root"}/MY/`).find((k) => /\/hero\./.test(k));
+  assert.match(key || "", /^products\/[^/]+\/[^/]+\/MY\/hero\.(webp|png|jpg|avif)$/);
   assert.equal(t.markets.MY.hero.thumb_kind, "original-fallback", "no Images binding → labelled fallback");
   view.tasks.filter((x) => ["KILL", "REQUEST", "IN PLANNING"].includes(x.status)).forEach((x) => assert.equal(x.markets.MY.hero.state, "not_applicable"));
   assert.ok(!view.tasks.some((x) => ["pending", "importing"].includes(x.markets.MY.hero.state) && x.markets.MY.hero.state === "loading"));

@@ -1,6 +1,31 @@
-# Testing Checklist — PLNT FlipHub 2.2.1
+# Testing Checklist — PLNT FlipHub 2.3.0
 
-Full output and measurements: `tests/RESULTS-2.2.1.md` (2.2.1) and `tests/RESULTS-2.2.md` (2.2). Reproduce with `tests/README.md`.
+## 2.3.0 — tested locally against the modified code (mocks; not production)
+- [x] Worker 21/21, Free profile 9/9, 2.3 features 11/11, browser 76/76 (Free) and 75/75 (Paid) — `tests/RESULTS-2.3.md`
+- [x] Mock ClickUp now behaves like the real list: 98 tasks without `include_timl`, 881 with it; the Worker imports 881
+- [x] Links on other domains kept and never fetched until approved; invalid values flagged; domain approval/blocking
+- [x] HTTPS causes 525/526/DNS, next check shown, failed records recover after the origin is fixed; embedding detection
+- [x] Hero layout `products/…`, missing R2 object repaired, 2.2.1 index entries and `heroes/…` objects still served
+- [x] Employee directory, Customer View, notifications, Website Links export (no SKU/cost/credentials)
+- [x] Worker CPU per run (881 tasks, Free profile): median 3.15 ms, p95 6.32 ms vs 3.25 / 5.79 ms for 2.2.1 in the same session
+- [ ] **Not tested:** live Cloudflare deployment, the real ClickUp list, real websites from Cloudflare's network, real R2
+
+## Manual live checks after deploying (about 10; automated = covered locally, manual = do on the live site)
+| # | Check | Type |
+|---|---|---|
+| 1 | Integration shows the same task count as the ClickUp list view, and home-list tasks < total | manual |
+| 2 | Domains lists every domain found; new ones are **Pending review**; approve one and its links start verifying | manual |
+| 3 | A record that showed HTTP 525 now shows the TLS-handshake reason, last check and next check | manual |
+| 4 | Websites → Preview: a site that refuses framing shows the fallback card with Open Website | manual |
+| 5 | Website Links: filter by domain and status; CSV export opens in Excel with no SKU/cost columns | manual |
+| 6 | Customer View shows only RUNNING products with HTTPS websites; no names of employees | manual |
+| 7 | Team: 4 marketers and 5 website-team members listed; other assignees marked Unconfirmed | manual |
+| 8 | Dashboard notifications: change a test task status in ClickUp → a notification within ~10 minutes | manual |
+| 9 | Marketer account: `/domains.html` → 403; only own tasks in Website Links | manual + automated |
+| 10 | Incognito: `/links.html`, `/api/fh/private/domains`, `/assets/js/insights.js` blocked | manual + automated |
+No real orders are submitted in any check.
+
+Earlier results: `tests/RESULTS-2.2.1.md` (2.2.1) and `tests/RESULTS-2.2.md` (2.2). Reproduce with `tests/README.md`.
 
 ## 2.2.1 — tested locally against the modified code
 - [x] Original 21 Worker tests: **21/21** (Paid profile pinned); the previously failing outage test **25/25** repeated runs

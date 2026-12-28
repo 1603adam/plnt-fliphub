@@ -6,6 +6,29 @@
 - [ ] Current deployment noted for rollback.
 
 ## B. Commit to the existing GitHub repository
+
+### 2.3.0 (from your current 2.2.1 repository)
+The package has the same layout as your repository root (`frontend/`, `integration/`, `tests/`, `wrangler.jsonc`, docs).
+Copy it over the repository root; no file is deleted or renamed.
+- Changed: `integration/worker.js`, `wrangler.jsonc` (comments only), `frontend/assets/js/{api,config,i18n,preview,shell}.js`,
+  `frontend/assets/css/components.css`, the employee HTML pages (one added script tag), docs, `tests/`.
+- New: `integration/psl.js`, `frontend/assets/js/insights.js`, `frontend/links.html`, `frontend/customer-view.html`,
+  `frontend/domains.html`, `tests/v23.test.mjs`, `tests/RESULTS-2.3.md`.
+- Your repository also tracks an old `plnt-fliphub.rar`; it is not part of the app. Removing it is optional
+  (`git rm plnt-fliphub.rar`) and has no effect on the deployment.
+
+```bash
+git checkout -b fliphub-2.3.0
+# copy the package contents over the repository root
+git status                      # review: only the files listed above
+git add -A
+git commit -m "FlipHub 2.3.0: complete import, any-domain websites with domain approval, HTTPS causes, directories"
+git push -u origin fliphub-2.3.0   # open a pull request and merge into the branch Workers Builds deploys
+```
+Rollback: revert the merge commit (`git revert -m 1 <merge-commit>`) and push, or use Cloudflare **Deployments → Rollback**
+(see `CLOUDFLARE_SETUP.md` §7). R2 data needs no cleanup for a rollback to 2.2.1.
+
+### Earlier: 2.2.1
 Replace the contents of `PLNT-FlipHub/` with the 2.2.1 folder.
 
 **Coming from 2.2 (already deployed):** no files to delete. Changed: `integration/worker.js`, `wrangler.jsonc`
@@ -34,6 +57,7 @@ Using GitHub in the browser: open `PLNT-FlipHub/` (from 2.1: delete the four fil
 Never commit: ClickUp token, employee email list, `.env`, Access cookies, ClickUp exports.
 
 ## C. After the Workers Build succeeds (live checks)
+**2.3.0 additions:** `/api/fh/health` → `version: "2.3.0"`; then the 10 manual checks in `TESTING_CHECKLIST.md`.
 - [ ] **Settings → Trigger events** shows cron `*/5 * * * *`.
 - [ ] `/api/fh/health` → `version: "2.2.1"`, `configured.r2: true`; `snapshot.ready: true` within 5 min (Paid) or ~1 h (Free, or immediately if a 2.2 snapshot already exists).
 - [ ] `/integration.html` (admin): **Operating profile** is what you chose; last successful sync is recent; ~881 tasks; **Last run** shows ClickUp calls, estimated CPU and R2 calls.

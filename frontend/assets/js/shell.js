@@ -12,13 +12,14 @@
   var ROUTES = {
     "/": "gallery", "/index.html": "gallery", "/dashboard.html": "dashboard", "/websites.html": "websites", "/tasks.html": "tasks",
     "/task-details.html": "task-details", "/team.html": "team", "/compare.html": "compare", "/qa.html": "qa", "/preview.html": "preview",
-    "/resources.html": "resources", "/settings.html": "settings", "/integration.html": "integration", "/assets.html": "assets"
+    "/resources.html": "resources", "/settings.html": "settings", "/integration.html": "integration", "/assets.html": "assets",
+    "/links.html": "links", "/customer-view.html": "customer-view", "/domains.html": "domains"
   };
-  var PATHS = { gallery: "index.html", dashboard: "dashboard.html", websites: "websites.html", tasks: "tasks.html", "task-details": "task-details.html", team: "team.html", compare: "compare.html", qa: "qa.html", preview: "preview.html", resources: "resources.html", settings: "settings.html", integration: "integration.html", assets: "assets.html" };
+  var PATHS = { gallery: "index.html", dashboard: "dashboard.html", websites: "websites.html", tasks: "tasks.html", "task-details": "task-details.html", team: "team.html", compare: "compare.html", qa: "qa.html", preview: "preview.html", resources: "resources.html", settings: "settings.html", integration: "integration.html", assets: "assets.html", links: "links.html", "customer-view": "customer-view.html", domains: "domains.html" };
   var NAV = [
-    { label: "nav.group.workspace", items: [["dashboard", "home"], ["websites", "globe"], ["tasks", "layers"], ["team", "users"]] },
-    { label: "nav.group.tools", items: [["compare", "columns"], ["qa", "clipboard"], ["resources", "briefcase"]] },
-    { label: "nav.group.admin", admin: true, items: [["assets", "image"], ["integration", "plug"], ["settings", "settings"]] }
+    { label: "nav.group.workspace", items: [["dashboard", "home"], ["websites", "globe"], ["links", "link"], ["tasks", "layers"], ["team", "users"]] },
+    { label: "nav.group.tools", items: [["compare", "columns"], ["qa", "clipboard"], ["customer-view", "eye"], ["resources", "briefcase"]] },
+    { label: "nav.group.admin", admin: true, items: [["domains", "shield"], ["assets", "image"], ["integration", "plug"], ["settings", "settings"]] }
   ];
   var ACTIVE_NAV = { "task-details": "tasks", preview: "websites", gallery: "" };
   var pages = FH.pages = FH.pages || {};

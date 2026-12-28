@@ -1,7 +1,8 @@
-# PLNT FlipHub 2.2.1
+# PLNT FlipHub 2.3.0
 
 Internal website directory, live preview and quick QA for **PLNT.co**, built on read-only **ClickUp** data through the existing Cloudflare Worker `plnt-fliphub-api`, protected by **Cloudflare Access**.
 
+- **2.3.0:** imports every task on the list (including tasks from other lists), keeps websites on any domain with an administrator approval step (Domains page), shows the real cause of HTTPS failures (e.g. HTTP 525) with scheduled rechecks, and adds the Website Links directory, Customer View, employee directory and notifications. See `CHANGELOG.md` and `tests/RESULTS-2.3.md`.
 - **2.2.1:** runs on Workers Free by default (small resumable background steps; set `FLIPHUB_PLAN=paid` on Workers Paid), recovers automatically after ClickUp outages, and imports real hero posters from Luxana page data. See `CHANGELOG.md` and `tests/RESULTS-2.2.1.md`.
 - **Frontend:** HTML5, CSS3, vanilla JavaScript; the existing physical pages in `frontend/`, joined by one shared app shell (`assets/js/shell.js`) using the History API.
 - **Backend:** `integration/worker.js` (Cloudflare Worker + Workers Static Assets). ClickUp is called with GET only.
@@ -15,7 +16,7 @@ Internal website directory, live preview and quick QA for **PLNT.co**, built on 
 4. Task details and previews load one record (`/api/fh/private/task?id=`).
 
 ## Pages
-- Employee: `index.html` (Website Gallery for signed-in employees), `dashboard.html`, `websites.html`, `tasks.html`, `task-details.html`, `team.html`, `compare.html`, `qa.html`, `preview.html`, `resources.html`, `settings.html`; admin: `integration.html`, `assets.html`.
+- Employee: `index.html` (Website Gallery for signed-in employees), `dashboard.html`, `websites.html`, `links.html`, `tasks.html`, `task-details.html`, `team.html`, `compare.html`, `qa.html`, `preview.html`, `customer-view.html`, `resources.html`, `settings.html`; admin: `domains.html`, `integration.html`, `assets.html`.
 - Public: `index.html` (public catalogue, disabled until `PUBLIC_APPROVAL_FIELD_ID` is approved), `public-preview.html`, `public-compare.html`, `login.html`, `404.html`.
 
 ## Security

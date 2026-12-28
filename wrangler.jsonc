@@ -25,6 +25,9 @@
   //   SYNC_INTERVAL_MINUTES (5, keep equal to the cron), SYNC_MAX_PAGES_PER_RUN (free 1 / paid 20),
   //   FLIPHUB_PLAN (free | paid), FREE_TICK_CPU_MS (5), TICK_FETCH_BUDGET (free 40 / paid 150), VERIFY_BATCH (free 10 / paid 80),
   //   HERO_BATCH (free 3 / paid 12), FULL_RECONCILE_MINUTES (free 360 / paid 30), VERIFY_TTL_HOURS (168), TICK_BUDGET_MS (25000).
+  // 2.3: VERIFY_FAILED_RECHECK_HOURS (24) — how often a failed HTTPS check is retried; KNOWN_WEBSITE_TEAM
+  //   ("Hasnul,Iskandar,Nadeel,Farah,Arisya") — names always shown in the employee directory. Domain approvals are
+  //   stored in R2 (config/domains.json) from the Domains page; APPROVED_DOMAINS stays the built-in list.
   "triggers": {
     "crons": ["*/5 * * * *"]
   },

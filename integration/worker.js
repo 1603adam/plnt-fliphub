@@ -22,8 +22,10 @@
  *   config/marketer-users.json         administrator-managed marketer ID mapping (preserved from 2.1)
  */
 
+import { PSL_BY_TLD, PSL_VERSION } from "./psl.js";
+
 const SERVICE = "plnt-fliphub-api";
-const VERSION = "2.2.1";
+const VERSION = "2.3.0";
 const CLICKUP_BASE = "https://api.clickup.com/api/v2";
 const MAX_RETRIES = 2;
 const CLICKUP_TIMEOUT_MS = 15000;
@@ -33,7 +35,9 @@ const SHARDS = 16;
 const KEYS = {
   meta: "snapshot/meta.json", data: "snapshot/data.json", lock: "sync/lock.json", job: "sync/job.json",
   verifyIndex: "state/verification-index.json", heroIndex: "state/hero-index.json", marketerMap: "config/marketer-users.json",
-  links: "state/links.json", delta: "snapshot/delta.json", changes: "snapshot/changes.json", head: "snapshot/head.json"
+  links: "state/links.json", delta: "snapshot/delta.json", changes: "snapshot/changes.json", head: "snapshot/head.json",
+  domainConfig: "config/domains.json", domains: "state/domains.json", priority: "state/priority.json", 
+  notifications: "state/notifications.json", people: "config/people.json", throughput: "state/throughput.json"
 };
 const LOCK_TTL_MS = 120000;
 const JOB_MAX_AGE_MS = 25 * 60 * 1000;
@@ -74,10 +78,11 @@ const PRIVATE_PAGE_ROLES = {
   "/tasks.html": EMPLOYEE_ROLES, "/task-details.html": EMPLOYEE_ROLES,
   "/preview.html": EMPLOYEE_ROLES, "/compare.html": EMPLOYEE_ROLES, "/qa.html": EMPLOYEE_ROLES,
   "/team.html": EMPLOYEE_ROLES, "/resources.html": EMPLOYEE_ROLES, "/settings.html": EMPLOYEE_ROLES,
-  "/integration.html": ["admin"], "/assets.html": ["admin"]
+  "/links.html": EMPLOYEE_ROLES, "/customer-view.html": EMPLOYEE_ROLES,
+  "/integration.html": ["admin"], "/assets.html": ["admin"], "/domains.html": ["admin"]
 };
 const PRIVATE_ASSETS = new Set([
-  "/assets/js/dashboard.js", "/assets/js/qa.js", "/assets/js/workspace-extra.js", "/assets/js/shell.js"
+  "/assets/js/dashboard.js", "/assets/js/qa.js", "/assets/js/workspace-extra.js", "/assets/js/shell.js", "/assets/js/insights.js"
 ]);
 
 let jwksCache = { domain: "", keys: [], at: 0 };
@@ -285,14 +290,107 @@ function cachedList(raw) {
   if (!v) { v = String(raw).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean); if (listCache.size > 50) listCache.clear(); listCache.set(raw, v); }
   return v;
 }
-function approvedDomains(env) { return cachedList(env.APPROVED_DOMAINS || "kedaisini.com,grabsini.com,ordersini.co"); }
+/* ---- domain approvals ----
+   Built-in trusted domains (APPROVED_DOMAINS, default kedaisini.com, grabsini.com, ordersini.co) plus domains the
+   administrator approved in FlipHub (R2 config/domains.json). A blocked domain is never fetched, even a built-in one.
+   Newly discovered domains stay "pending" (never fetched) until approved. */
+const DEFAULT_APPROVED = "kedaisini.com,grabsini.com,ordersini.co";
+let domainState = { version: "0", approved: [], blocked: [], loadedAt: 0, decisions: {} };
+function builtInDomains(env) { return cachedList(env.APPROVED_DOMAINS || DEFAULT_APPROVED); }
+function approvedDomains(env) {
+  const all = builtInDomains(env).concat(domainState.approved);
+  return domainState.blocked.length ? all.filter((d) => domainState.blocked.indexOf(d) < 0) : all;
+}
+function setDomainConfig(cfg) {
+  const decisions = (cfg && cfg.domains) || {};
+  const approved = [], blocked = [];
+  for (const d of Object.keys(decisions)) { if (decisions[d].state === "approved") approved.push(d); else if (decisions[d].state === "blocked") blocked.push(d); }
+  domainState = { version: String((cfg && cfg.version) || "0"), approved, blocked, loadedAt: Date.now(), decisions };
+}
+async function loadDomainConfig(env, force) {
+  const bucket = assetBucket(env);
+  if (!bucket) return domainState;
+  if (!force && Date.now() - domainState.loadedAt < 30000) return domainState;
+  const raw = bucket.__raw || bucket;
+  try { const obj = await raw.get(KEYS.domainConfig); setDomainConfig(obj ? JSON.parse(await obj.text()) : null); } catch (err) { domainState.loadedAt = Date.now(); }
+  return domainState;
+}
+/* Approval state of a URL's host: approved | blocked | pending. */
+function domainStateOf(url, env) { return typeof url === "string" ? memoUrl("ds", url, env, () => domainStateOfRaw(url, env)) : "invalid"; }
+function domainStateOfRaw(url, env) {
+  const u = parseUrl(url); if (!u) return "invalid";
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (domainState.blocked.length && hostMatches(host, domainState.blocked)) return "blocked";
+  if (hostMatches(host, approvedDomains(env))) return "approved";
+  const reg = registeredDomain(host);
+  if (reg && domainState.blocked.indexOf(reg) >= 0) return "blocked";
+  return "pending";
+}
+
+/* ---- Public Suffix List: registered domain of a host (e.g. shop.example.com.my -> example.com.my) ---- */
+let pslSets = null;
+// Parsed lazily per top-level label: a lookup for *.com.my parses only the "my" rules (a few dozen), never the whole list.
+function psl(tld) {
+  pslSets = pslSets || new Map();
+  let sets = pslSets.get(tld);
+  if (sets) return sets;
+  const rules = new Set(), wild = new Set(), exc = new Set();
+  const src = Object.prototype.hasOwnProperty.call(PSL_BY_TLD, tld) ? PSL_BY_TLD[tld] : "";
+  if (src) for (const r of src.split("\n")) { if (r.startsWith("!")) exc.add(r.slice(1)); else if (r.startsWith("*.")) wild.add(r.slice(2)); else rules.add(r); }
+  sets = { rules, wild, exc };
+  pslSets.set(tld, sets);
+  return sets;
+}
+const regMemo = new Map();
+function registeredDomain(host) {
+  host = String(host || "").toLowerCase().replace(/\.$/, "");
+  if (!host || isIpHost(host) || host.indexOf(".") < 0) return null;
+  if (regMemo.has(host)) return regMemo.get(host);
+  const labels = host.split(".");
+  const { rules, wild, exc } = psl(labels[labels.length - 1]);
+  let suffixLen = 1;   // default rule "*": the last label is a public suffix
+  for (let i = 0; i < labels.length; i += 1) {
+    const cand = labels.slice(i).join(".");
+    const parent = labels.slice(i + 1).join(".");
+    if (exc.has(cand)) { suffixLen = labels.length - i - 1; break; }
+    if (rules.has(cand) || (parent && wild.has(parent))) { suffixLen = labels.length - i; break; }
+  }
+  const reg = labels.length > suffixLen ? labels.slice(labels.length - suffixLen - 1).join(".") : null;
+  if (regMemo.size > 5000) regMemo.clear();
+  regMemo.set(host, reg);
+  return reg;
+}
+function isIpHost(host) { return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.indexOf(":") >= 0 || /^\[/.test(host); }
+function isInternalHost(host) {
+  host = String(host || "").toLowerCase().replace(/\.$/, "");
+  return !host || isIpHost(host) || host === "localhost" || /\.(localhost|local|internal|intranet|lan|home|corp|arpa)$/.test(host) || host.indexOf(".") < 0;
+}
+/* Parts of a website URL as shown in the Website Links directory and the domain registry. */
+const urlInfoMemo = new Map();
+function urlInfo(url) {
+  if (typeof url === "string" && urlInfoMemo.has(url)) return urlInfoMemo.get(url);
+  const v = urlInfoRaw(url);
+  if (typeof url === "string") { if (urlInfoMemo.size > 20000) urlInfoMemo.clear(); urlInfoMemo.set(url, v); }
+  return v;
+}
+function urlInfoRaw(url) {
+  const u = parseUrl(url); if (!u) return null;
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  const reg = registeredDomain(host);
+  return { host, registered: reg, subdomain: reg && host !== reg ? host.slice(0, -reg.length - 1) : "", protocol: u.protocol.replace(":", "") };
+}
 function approvedImageHosts(env) { return cachedList(env.APPROVED_IMAGE_HOSTS || DEFAULT_IMAGE_HOSTS.join(",")); }
 /* URL checks are pure functions of (configuration, URL); the queues evaluate the same links every run. */
 const urlMemos = new Map();
+let memoCfg = { a: null, i: null, v: null, kinds: null };
 function memoUrl(kind, raw, env, fn) {
-  const cfg = kind + "|" + (env.APPROVED_DOMAINS || "") + "|" + (env.APPROVED_IMAGE_HOSTS || "");
-  let memo = urlMemos.get(cfg);
-  if (!memo) { memo = new Map(); urlMemos.set(cfg, memo); }
+  // The memo is valid for one configuration (approved domains, image hosts, administrator decisions). Comparing the
+  // three values is cheaper than building a key string on every call (this runs for every link on every run).
+  if (memoCfg.a !== (env.APPROVED_DOMAINS || "") || memoCfg.i !== (env.APPROVED_IMAGE_HOSTS || "") || memoCfg.v !== domainState.version || !memoCfg.kinds) {
+    memoCfg = { a: env.APPROVED_DOMAINS || "", i: env.APPROVED_IMAGE_HOSTS || "", v: domainState.version, kinds: Object.create(null) };
+  }
+  let memo = memoCfg.kinds[kind];
+  if (!memo) { memo = new Map(); memoCfg.kinds[kind] = memo; }
   let v = memo.get(raw);
   if (v === undefined) { v = fn(); if (memo.size > 20000) memo.clear(); memo.set(raw, v); }
   return v;
@@ -313,6 +411,7 @@ function isApprovedWebsiteUrl(raw, env) { return typeof raw === "string" ? memoU
 function isApprovedWebsiteUrlRaw(raw, env) {
   const u = parseUrl(raw); if (!u) return false;
   if (u.port && u.port !== "80" && u.port !== "443") return false;
+  if (isInternalHost(u.hostname)) return false;
   return hostMatches(u.hostname.toLowerCase().replace(/\.$/, ""), approvedDomains(env));
 }
 function isEmbeddableUrl(raw, env) { return typeof raw === "string" ? memoUrl("e", raw, env, () => isEmbeddableUrlRaw(raw, env)) : false; }
@@ -320,6 +419,7 @@ function isEmbeddableUrlRaw(raw, env) {
   const u = parseUrl(raw); if (!u) return false;
   if (u.protocol !== "https:") return false;
   if (u.port && u.port !== "443") return false;
+  if (isInternalHost(u.hostname)) return false;
   return hostMatches(u.hostname.toLowerCase().replace(/\.$/, ""), approvedDomains(env));
 }
 function isApprovedImageUrl(raw, env) {
@@ -328,6 +428,24 @@ function isApprovedImageUrl(raw, env) {
   if (u.port && u.port !== "443") return false;
   const host = u.hostname.toLowerCase().replace(/\.$/, "");
   return hostMatches(host, approvedDomains(env)) || hostMatches(host, approvedImageHosts(env));
+}
+/* Website links are kept whatever their domain (never silently dropped); fetching is decided separately by the domain
+   approval state. Only http/https URLs without credentials, at most 2048 characters, are valid. */
+function sanitizeLinkUrl(raw) {
+  if (typeof raw !== "string") return null;
+  let text = raw.trim();
+  if (!text || text.length > 2048) return null;
+  if (!/^https?:\/\//i.test(text) && /^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(text)) text = "http://" + text;   // "shop.example.com" typed without a scheme
+  const u = parseUrl(text);
+  if (!u || !u.hostname || u.hostname.indexOf(".") < 0) return null;
+  return u.toString();
+}
+function linkFields(raw, prefix) {
+  const out = {};
+  const url = sanitizeLinkUrl(raw);
+  out[prefix + "_link"] = url;
+  if (!url && raw !== null && raw !== undefined && String(raw).trim()) out[prefix + "_link_invalid"] = safeText(String(raw), 300);
+  return out;
 }
 function sanitizeCompanyUrl(raw, env) {
   const u = parseUrl(typeof raw === "string" ? raw : ""); if (!u) return null;
@@ -564,8 +682,7 @@ function normalizeTask(task, ctx) {
     marketers: people.marketers,
     unmapped_assignees: people.unmapped,
     website_assignees: website,
-    my_link: sanitizeCompanyUrl(fieldValue(task, FIELD_IDS.myLink, defs), env),
-    sg_link: sanitizeCompanyUrl(fieldValue(task, FIELD_IDS.sgLink, defs), env),
+    my_link: null, sg_link: null,
     sku: textOrNumber(fieldValue(task, FIELD_IDS.sku, defs, 120), 120),
     niche: textOrNumber(fieldValue(task, FIELD_IDS.niche, defs, 120), 120),
     state_status: textOrNumber(fieldValue(task, FIELD_IDS.stateStatus, defs, 120), 120),
@@ -578,8 +695,21 @@ function normalizeTask(task, ctx) {
     date_created: safeIsoFromMs(task.date_created),
     date_updated: safeIsoFromMs(task.date_updated),
     updated_ms: updatedMs,
-    clickup_url: (function () { const u = parseUrl(typeof task.url === "string" ? task.url : ""); return u && /(^|\.)clickup\.com$/i.test(u.hostname) ? u.toString() : `https://app.clickup.com/t/${encodeURIComponent(String(task.id))}`; })()
+    clickup_url: (function () { const u = parseUrl(typeof task.url === "string" ? task.url : ""); return u && /(^|\.)clickup\.com$/i.test(u.hostname) ? u.toString() : `https://app.clickup.com/t/${encodeURIComponent(String(task.id))}`; })(),
+    due_date: safeIsoFromMs(task.due_date),
+    home_list: task.list && task.list.id !== undefined ? String(task.list.id) : null
   };
+  Object.assign(record, linkFields(fieldValue(task, FIELD_IDS.myLink, defs), "my"), linkFields(fieldValue(task, FIELD_IDS.sgLink, defs), "sg"));
+  // Optional fields found by name in the list's field definitions (only when present, never credential-like fields).
+  for (const cf of Array.isArray(task.custom_fields) ? task.custom_fields : []) {
+    const name = String(cf && cf.name || "");
+    if (!name || SENSITIVE_FIELD_NAME.test(name) || cf.value === undefined || cf.value === null || cf.value === "") continue;
+    if (/shopee/i.test(name) && !record.shopee_link) { const u = parseUrl(String(cf.value)); if (u && u.protocol === "https:" && /(^|\.)shopee\.[a-z.]+$/i.test(u.hostname)) record.shopee_link = u.toString(); }
+    else if (/content\s*brief/i.test(name) && !record.content_brief) {
+      const u = parseUrl(String(cf.value).trim());
+      record.content_brief = u && u.protocol === "https:" ? { url: u.toString() } : (typeof cf.value === "string" ? { text: safeText(cf.value, 1500) } : null);
+    }
+  }
   const publicField = String(env.PUBLIC_APPROVAL_FIELD_ID || "").trim();
   if (publicField) {
     const approved = fieldValue(task, publicField, defs);
@@ -774,6 +904,7 @@ async function incrementalCommit(tick, updates) {
   Object.assign(tick.metaPatch, { baseVersion: base, dataVersion, shardHashes, watermark: delta.watermark, taskCount: (meta.taskCount || 0) + newCount, deltaCount, compactDue: deltaCount > 150 });
   tick.data = undefined;
   tick.result.changes = diff.changes.length;
+  notesFromChanges(tick, diff.changes);
   memoClear("shard:");
   return fresh.length;
 }
@@ -900,6 +1031,7 @@ async function writeSnapshot(tick, records, changes, prev, extra, objects) {
   for (const r of records) { const ms = r.updated || 0; if (n >= 400 || (ms < data.watermark - 180000 && (n >= 80 || ms < data.watermark - 600000))) break; recent[r.id] = ms; n += 1; }
   tick.metaPatch.recent = recent;
   tick.result.changes = changes.length;
+  if (prev) notesFromChanges(tick, changes);
   memoClear("shard:");
   return data;
 }
@@ -1188,7 +1320,9 @@ async function fetchManual(startUrl, options, validateUrl) {
     } catch (err) {
       clearTimeout(timer);
       if (err instanceof WorkerError) throw err;
-      throw new WorkerError(504, ctrl.signal.aborted ? "TIMEOUT" : "UNREACHABLE", "External request failed.");
+      const msg = String(err && err.message || "");
+      const code = ctrl.signal.aborted ? "TIMEOUT" : /dns|resolve|not known|enotfound|nxdomain/i.test(msg) ? "DNS_FAILED" : /ssl|tls|certificate|handshake/i.test(msg) ? "TLS_FAILED" : "UNREACHABLE";
+      throw new WorkerError(504, code, "External request failed.");
     }
   }
   throw new WorkerError(502, "TOO_MANY_REDIRECTS", "Too many redirects.");
@@ -1215,6 +1349,29 @@ async function readLimitedBytes(res, maxBytes) {
   if (buffer.byteLength > maxBytes) throw new WorkerError(413, "CONTENT_TOO_LARGE", "Image is too large.");
   return buffer;
 }
+/* Cloudflare 52x codes describe the website's own server, not FlipHub: 525 = the origin failed the TLS handshake,
+   526 = the origin's certificate is invalid; 520-524 = origin errors/timeouts. 403/429 = automated requests refused. */
+function httpReason(status) {
+  if (status === 525) return "ORIGIN_TLS_HANDSHAKE";
+  if (status === 526) return "ORIGIN_CERT_INVALID";
+  if (status >= 520 && status <= 524) return "ORIGIN_ERROR_" + status;
+  if (status === 403 || status === 429) return "AUTOMATION_REFUSED_" + status;
+  if (status === 404 || status === 410) return "PAGE_NOT_FOUND_" + status;
+  return "HTTP_" + status;
+}
+/* Embedding allowed by the response headers? X-Frame-Options (any value except ALLOWALL) or a CSP frame-ancestors list
+   without * / https: means a browser will refuse to show the page in FlipHub's iframe. */
+function embedPolicy(headers) {
+  const xfo = String(headers.get("X-Frame-Options") || "").trim().toUpperCase();
+  if (xfo && xfo !== "ALLOWALL") return { state: "restricted", reason: "X-Frame-Options: " + xfo.slice(0, 40) };
+  const csp = String(headers.get("Content-Security-Policy") || "");
+  const m = csp.match(/frame-ancestors\s+([^;]+)/i);
+  if (m) {
+    const v = m[1].trim();
+    if (!/(^|\s)(\*|https:)(\s|$)/i.test(v)) return { state: "restricted", reason: "CSP frame-ancestors " + v.slice(0, 80) };
+  }
+  return { state: "allowed", reason: null };
+}
 async function verifyHttpsLanding(startUrl, env) {
   const candidate = httpsCandidateFrom(startUrl, env);
   if (!candidate || !isEmbeddableUrl(candidate, env)) return { verified: false, url: null, reason: "NOT_APPROVED", responseStatus: null, responseMs: null };
@@ -1229,9 +1386,10 @@ async function verifyHttpsLanding(startUrl, env) {
       if (res.status >= 200 && res.status < 300) {
         const ct = (res.headers.get("Content-Type") || "").toLowerCase();
         if (ct && ct.indexOf("text/html") < 0 && ct.indexOf("application/xhtml") < 0) return { verified: false, url: null, reason: "NOT_HTML", responseStatus: res.status, responseMs };
-        return { verified: true, url, responseStatus: res.status, responseMs };
+        const embed = embedPolicy(res.headers);
+        return { verified: true, url, responseStatus: res.status, responseMs, embed: embed.state, embedReason: embed.reason };
       }
-      return { verified: false, url: null, reason: "HTTP_" + res.status, responseStatus: res.status, responseMs };
+      return { verified: false, url: null, reason: httpReason(res.status), responseStatus: res.status, responseMs };
     } catch (err) {
       lastReason = err instanceof WorkerError ? err.code : "UNREACHABLE";
       if (lastReason === "REDIRECT_NOT_ALLOWED") return { verified: false, url: null, reason: lastReason, responseStatus: lastStatus, responseMs: Date.now() - started };
@@ -1423,16 +1581,34 @@ function statusSet(env, name, fallback) {
 }
 function verifySkip(env) { return statusSet(env, "VERIFY_SKIP_STATUSES", "KILL"); }
 function heroEligible(env) { return statusSet(env, "HERO_ELIGIBLE_STATUSES", "RUNNING,READY,PAUSE,COMPLETE"); }
-const PRIORITY = { RUNNING: 0, READY: 1, PAUSE: 2 };
-function priorityOf(status) { const p = PRIORITY[String(status || "").toUpperCase()]; return p === undefined ? 5 : p; }
+/* Queue priority: 0 recently updated RUNNING (7 days), 1 RUNNING, 2 READY, 3 PAUSE, 4 COMPLETE, 5 other. Records an
+   employee is looking at right now (state/priority.json) go first. */
+const PRIORITY = { RUNNING: 1, READY: 2, PAUSE: 3, COMPLETE: 4 };
+function priorityOf(status, updatedMs) {
+  const s = String(status || "").toUpperCase();
+  if (s === "RUNNING" && updatedMs && Date.now() - updatedMs < 7 * 86400000) return 0;
+  const p = PRIORITY[s]; return p === undefined ? 5 : p;
+}
+async function loadPriorityKeys(tick) {
+  if (tick.priorityKeys) return tick.priorityKeys;
+  // One small object holds both lists: records being viewed ("items", 30 min) and images to repair ("repair").
+  const data = (await readJson(tick.bucket, KEYS.priority)).data;
+  const now = Date.now();
+  tick.priorityKeys = new Set(((data && data.items) || []).filter((x) => now - x.at < 30 * 60000).map((x) => x.key));
+  tick.repairKeys = new Set(((data && data.repair) || []).map((x) => x.key));
+  return tick.priorityKeys;
+}
 function marketUrl(task, market) { return market === "SG" ? task.sg_link : task.my_link; }
 function verificationView(task, market, vIndex, env) {
   const url = marketUrl(task, market);
-  if (!url) return { status: "missing", https_url: null };
+  if (!url) return { status: task[(market === "SG" ? "sg" : "my") + "_link_invalid"] ? "invalid" : "missing", https_url: null };
+  const ds = domainStateOf(url, env);
+  if (ds === "blocked") return { status: "domain_blocked", https_url: null };
+  if (ds !== "approved") return { status: "domain_pending", https_url: null };
   if (isEmbeddableUrl(url, env)) return { status: "https_original", https_url: url };
   const rec = vIndex && vIndex.entries ? vIndex.entries[`${task.id}::${market}`] : null;
   if (rec && rec.original_url === url) {
-    const base = { checked_at: rec.checked_at || null, http_status: rec.http_status || null, response_ms: rec.response_ms === undefined ? null : rec.response_ms, reason: rec.reason || null, attempts: rec.attempts || 0 };
+    const base = { checked_at: rec.checked_at || null, http_status: rec.http_status || null, response_ms: rec.response_ms === undefined ? null : rec.response_ms, reason: rec.reason || null, attempts: rec.attempts || 0, next_attempt_at: rec.next_attempt_at || null, embed: rec.embed || null, embed_reason: rec.embed_reason || null };
     if (rec.status === "verified" && isEmbeddableUrl(rec.verified_url, env)) return Object.assign({ status: "verified", https_url: rec.verified_url }, base);
     if (rec.status === "failed") return Object.assign({ status: "failed", https_url: null }, base);
     return Object.assign({ status: "pending", https_url: null }, base);
@@ -1441,25 +1617,33 @@ function verificationView(task, market, vIndex, env) {
 }
 function heroView(task, market, hIndex, verify, env) {
   const url = marketUrl(task, market);
-  if (!url || !heroEligible(env).has(String(task.status).toUpperCase())) return { state: "not_applicable" };
+  if (!url) return { state: "not_applicable", reason: "NO_WEBSITE" };
   const entry = hIndex && hIndex.entries ? hIndex.entries[`${task.id}::${market}`] : null;
+  // KILL / request-only records leave the gallery; any saved image stays in R2 and returns without re-download.
+  // A previously saved image stays visible while its domain waits for approval.
+  const eligibleNow = heroEligible(env).has(String(task.status).toUpperCase());
+  if (!eligibleNow) return { state: "not_applicable", reason: "STATUS_NOT_ELIGIBLE", stored: Boolean(entry && entry.state === "available") };
+  if (verify.status === "domain_pending" && !(entry && entry.state === "available")) return { state: "not_applicable", reason: "DOMAIN_NOT_APPROVED" };
+  if (verify.status === "domain_blocked") return { state: "not_applicable", reason: "DOMAIN_BLOCKED" };
   if (entry && entry.state === "available" && entry.key) {
     const v = entry.updated_at ? Date.parse(entry.updated_at) || 0 : 0;
     const base = `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}`;
-    return { state: "available", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, source_url: entry.source_url || null };
+    return { state: "available", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, source_url: entry.source_url || null, width: entry.width || null, height: entry.height || null };
   }
-  if (entry && entry.state === "review") return { state: "review", reason: entry.reason || "AMBIGUOUS" };
-  if (entry && entry.state === "unavailable" && entry.website_url === url) return { state: "unavailable", reason: entry.reason || null };
+  const diag = entry ? { reason: entry.reason || null, attempts: entry.attempts || 0, checked_at: entry.checked_at || null, next_attempt_at: entry.next_attempt_at || null } : {};
+  if (entry && entry.state === "review") return Object.assign({ state: "review" }, diag, { reason: entry.reason || "AMBIGUOUS" });
+  if (entry && entry.state === "unavailable" && entry.website_url === url) return Object.assign({ state: "unavailable" }, diag, { next_attempt_at: entry.checked_at ? new Date(Date.parse(entry.checked_at) + 3 * 86400000).toISOString() : null });
   if (entry && entry.state === "importing" && entry.claimed_at && Date.now() - Date.parse(entry.claimed_at) < 10 * 60000) return { state: "importing" };
-  if (verify.status === "failed") return { state: "unavailable", reason: "HTTPS_UNAVAILABLE" };
-  return { state: "pending" };
+  if (verify.status === "failed") return { state: "unavailable", reason: "HTTPS_UNAVAILABLE", next_attempt_at: verify.next_attempt_at || null };
+  if (entry && entry.state === "pending" && entry.attempts > 0 && entry.next_attempt_at && Date.parse(entry.next_attempt_at) > Date.now()) return Object.assign({ state: "retry" }, diag);
+  if (verify.status === "pending" || verify.status === "retry") return { state: "pending", reason: "WAITING_FOR_HTTPS" };
+  return Object.assign({ state: "pending" }, diag);
 }
 function marketView(task, market, vIndex, hIndex, env) {
   const url = marketUrl(task, market);
   const verify = verificationView(task, market, vIndex, env);
-  let domain = "";
-  try { domain = url ? new URL(url).hostname.toLowerCase() : ""; } catch (err) {}
-  return { url: url || null, domain, verify, hero: heroView(task, market, hIndex, verify, env) };
+  const base = marketData(task, market);
+  return Object.assign(base, { domain_state: url ? domainStateOf(url, env) : null, verify, hero: heroView(task, market, hIndex, verify, env) });
 }
 
 /* ---------------- HTTPS verification queue ---------------- */
@@ -1475,18 +1659,21 @@ const H_CODE = { available: "a", pending: "p", importing: "i", review: "r", unav
 function encodeV(e, env) {
   if (!e) return e;
   const cand = e.original_url ? httpsCandidateFrom(e.original_url, env) : null;
-  return { o: e.original_url, s: V_CODE[e.status] || e.status, u: e.verified_url && e.verified_url !== cand ? e.verified_url : undefined, h: e.http_status || undefined, m: e.response_ms === null || e.response_ms === undefined ? undefined : e.response_ms, r: e.reason || undefined, c: sec(e.checked_at), a: e.attempts || undefined, n: sec(e.next_attempt_at), x: e.retry_requested ? 1 : undefined };
+  return { o: e.original_url, s: V_CODE[e.status] || e.status, u: e.verified_url && e.verified_url !== cand ? e.verified_url : undefined, h: e.http_status || undefined, m: e.response_ms === null || e.response_ms === undefined ? undefined : e.response_ms, r: e.reason || undefined, c: sec(e.checked_at), a: e.attempts || undefined, n: sec(e.next_attempt_at), x: e.retry_requested ? 1 : undefined, e: e.embed === "restricted" ? "r" : e.embed === "allowed" ? "a" : undefined, er: e.embed_reason || undefined };
 }
 function decodeV(c, env) {
   if (!c || c.original_url !== undefined) return c;     // already verbose (2.2 index)
   const status = V_NAME[c.s] || c.s;
-  return { original_url: c.o, status, verified_url: status === "verified" ? (c.u || httpsCandidateFrom(c.o, env)) : null, http_status: c.h || null, response_ms: c.m === undefined ? null : c.m, reason: c.r || null, checked_at: iso(c.c), attempts: c.a || 0, next_attempt_at: iso(c.n), retry_requested: Boolean(c.x) };
+  return { original_url: c.o, status, verified_url: status === "verified" ? (c.u || httpsCandidateFrom(c.o, env)) : null, http_status: c.h || null, response_ms: c.m === undefined ? null : c.m, reason: c.r || null, checked_at: iso(c.c), attempts: c.a || 0, next_attempt_at: iso(c.n), retry_requested: Boolean(c.x), embed: c.e === "r" ? "restricted" : c.e === "a" ? "allowed" : null, embed_reason: c.er || null };
 }
 function encodeH(e, taskKey) {
   if (!e) return e;
   const [id, market] = String(taskKey).split("::");
+  // Only the 2.2 key layout is ever implied (omitted). 2.3 keys (products/…) are always written out, so 2.2.x can still
+  // read a 2.3 index after a rollback and 2.3 reads every existing 2.2 entry exactly as before.
   const stdKey = e.format ? `heroes/${id}/${market}/original.${e.format}` : null;
-  return { s: H_CODE[e.state] || e.state, k: e.key && e.key !== stdKey ? e.key : undefined, f: e.format || undefined, z: e.size || undefined, t: e.thumb_key ? (e.thumb_key === `thumbnails/${id}/${market}/thumbnail.webp` ? 1 : e.thumb_key) : undefined, u: e.source_url || undefined, w: e.website_url || undefined, d: sec(e.updated_at), c: sec(e.checked_at), me: e.method || undefined, mk: e.markup_source || undefined, sl: e.slot || undefined, a: e.attempts || undefined, n: sec(e.next_attempt_at), r: e.reason || undefined, ca: sec(e.claimed_at), e: e.excluded || undefined, x: e.retry_requested ? 1 : undefined };
+  const stdThumb = `thumbnails/${id}/${market}/thumbnail.webp`;
+  return { s: H_CODE[e.state] || e.state, k: e.key && e.key !== stdKey ? e.key : undefined, f: e.format || undefined, z: e.size || undefined, t: e.thumb_key ? (e.thumb_key === stdThumb ? 1 : e.thumb_key) : undefined, hs: e.hash || undefined, wd: e.width || undefined, ht: e.height || undefined, u: e.source_url || undefined, w: e.website_url || undefined, d: sec(e.updated_at), c: sec(e.checked_at), me: e.method || undefined, mk: e.markup_source || undefined, sl: e.slot || undefined, a: e.attempts || undefined, n: sec(e.next_attempt_at), r: e.reason || undefined, ca: sec(e.claimed_at), e: e.excluded || undefined, x: e.retry_requested ? 1 : undefined };
 }
 function decodeH(c, taskKey) {
   if (!c || c.state !== undefined) return c;
@@ -1494,7 +1681,7 @@ function decodeH(c, taskKey) {
   const state = H_NAME[c.s] || c.s;
   const format = c.f || null;
   const key = c.k || (state === "available" && format ? `heroes/${id}/${market}/original.${format}` : null);
-  return { state, key, format, content_type: format ? `image/${format === "jpg" ? "jpeg" : format}` : null, size: c.z || null, thumb_key: c.t === 1 ? `thumbnails/${id}/${market}/thumbnail.webp` : (c.t || null), source_url: c.u || null, website_url: c.w || null, updated_at: iso(c.d), checked_at: iso(c.c), method: c.me || null, markup_source: c.mk || null, slot: c.sl || null, attempts: c.a || 0, next_attempt_at: iso(c.n), reason: c.r || null, claimed_at: iso(c.ca), excluded: c.e || 0, retry_requested: Boolean(c.x) };
+  return { state, key, format, hash: c.hs || null, width: c.wd || null, height: c.ht || null, content_type: format ? `image/${format === "jpg" ? "jpeg" : format}` : null, size: c.z || null, thumb_key: c.t === 1 ? `thumbnails/${id}/${market}/thumbnail.webp` : (c.t || null), source_url: c.u || null, website_url: c.w || null, updated_at: iso(c.d), checked_at: iso(c.c), method: c.me || null, markup_source: c.mk || null, slot: c.sl || null, attempts: c.a || 0, next_attempt_at: iso(c.n), reason: c.r || null, claimed_at: iso(c.ca), excluded: c.e || 0, retry_requested: Boolean(c.x) };
 }
 function decodeIndex(data, kind, env) {
   if (!data || !data.entries) return { version: "0", entries: {} };
@@ -1536,11 +1723,13 @@ async function runPool(items, concurrency, fn) {
   await Promise.all(workers);
 }
 const VERIFY_BACKOFF_MS = [60 * 60000, 6 * 3600000, 24 * 3600000];
+function failedRecheckMs(env) { return numEnv(env, "VERIFY_FAILED_RECHECK_HOURS", 24, 1, 720) * 3600000; }
 function verificationDue(task, market, url, rec, env, now) {
   if (!rec || rec.original_url !== url) return true;
   if (rec.retry_requested) return true;
   if (rec.status === "verified") return now - Date.parse(rec.checked_at || 0) > numEnv(env, "VERIFY_TTL_HOURS", 168, 1, 2160) * 3600000;
-  if (rec.status === "failed") return now - Date.parse(rec.checked_at || 0) > 7 * 24 * 3600000;
+  // Failed links are rechecked on a schedule (sites get repaired); default every 24 hours.
+  if (rec.status === "failed") return now - Date.parse(rec.checked_at || 0) > failedRecheckMs(env);
   return rec.next_attempt_at ? Date.parse(rec.next_attempt_at) <= now : true;
 }
 async function verificationPhase(tick) {
@@ -1551,17 +1740,20 @@ async function verificationPhase(tick) {
   tick.vIndex = index;
   spend(tick, data.tasks.length * 2 * COST.queueScan);
   const skip = verifySkip(env), now = Date.now();
+  const viewed = await loadPriorityKeys(tick);
   const due = [];
   for (const task of data.tasks) {
     if (skip.has(String(task.status).toUpperCase())) continue;
     for (const market of ["MY", "SG"]) {
       const url = marketUrl(task, market);
-      if (!url || isEmbeddableUrl(url, env)) continue;
+      // Only approved domains are ever fetched; https links on approved domains need no conversion.
+      if (!url || domainStateOf(url, env) !== "approved" || isEmbeddableUrl(url, env)) continue;
       const rec = index.entries[`${task.id}::${market}`];
-      if (verificationDue(task, market, url, rec, env, now)) due.push({ task, market, url, rec, priority: priorityOf(task.status) });
+      if (verificationDue(task, market, url, rec, env, now)) due.push({ task, market, url, rec, priority: viewed.has(`${task.id}::${market}`) ? -1 : priorityOf(task.status, task.updated_ms), lastTry: rec && rec.original_url === url ? Date.parse(rec.checked_at || 0) || 0 : -1 });
     }
   }
-  due.sort((a, b) => a.priority - b.priority || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
+  // Fair order: priority class, then never-checked links, then the longest-waiting rechecks (stale records are not starved).
+  due.sort((a, b) => a.priority - b.priority || a.lastTry - b.lastTry || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
   // Reserve part of the per-run fetch budget for hero imports so neither queue starves the other.
   // Each verification may use two requests (HEAD, then GET) plus an approved redirect hop.
   const available = Math.max(0, fetchesLeft(tick));
@@ -1585,10 +1777,14 @@ async function verificationPhase(tick) {
       status: check.verified ? "verified" : (prevAttempts + 1 >= VERIFY_BACKOFF_MS.length + 1 ? "failed" : "retry"),
       verified_url: check.verified ? check.url : null, http_status: check.responseStatus || null, response_ms: check.responseMs === undefined ? null : check.responseMs,
       reason: check.verified ? null : check.reason || "UNREACHABLE", checked_at: at, attempts: check.verified ? 0 : prevAttempts + 1,
-      next_attempt_at: check.verified ? null : new Date(Date.now() + VERIFY_BACKOFF_MS[Math.min(prevAttempts, VERIFY_BACKOFF_MS.length - 1)]).toISOString()
+      next_attempt_at: check.verified ? null : new Date(Date.now() + (prevAttempts + 1 >= VERIFY_BACKOFF_MS.length + 1 ? failedRecheckMs(env) : VERIFY_BACKOFF_MS[Math.min(prevAttempts, VERIFY_BACKOFF_MS.length - 1)])).toISOString(),
+      embed: check.embed || null, embed_reason: check.embedReason || null
     };
     await writeJson(bucket, `verification/${item.task.id}/${item.market}.json`, record);
-    changes[key] = { original_url: record.original_url, status: record.status, verified_url: record.verified_url, http_status: record.http_status, response_ms: record.response_ms, reason: record.reason, checked_at: at, attempts: record.attempts, next_attempt_at: record.next_attempt_at };
+    const was = item.rec && item.rec.original_url === item.url ? item.rec.status : null;
+    if (was === "verified" && record.status !== "verified") note(tick, { kind: "availability_lost", task_id: item.task.id, market: item.market, reason: record.reason });
+    else if ((was === "failed" || was === "retry") && record.status === "verified") note(tick, { kind: "availability_restored", task_id: item.task.id, market: item.market });
+    changes[key] = { original_url: record.original_url, status: record.status, verified_url: record.verified_url, http_status: record.http_status, response_ms: record.response_ms, reason: record.reason, checked_at: at, attempts: record.attempts, next_attempt_at: record.next_attempt_at, embed: record.embed, embed_reason: record.embed_reason };
   });
   tick.result.verified = Object.keys(changes).length;
   if (Object.keys(changes).length) spend(tick, indexCommitCost(tick, KEYS.verifyIndex));
@@ -1641,17 +1837,52 @@ async function deleteHeroObjects(bucket, taskId, market) {
   }
   if (keys.length) await bucket.delete([...new Set(keys)]);
 }
-async function storeHeroImage(env, bucket, taskId, market, imageUrl, websiteUrl, method) {
+/* New imports: products/<registered domain>/<subdomain or _root>[/<path>]/<MARKET>/hero.<ext> and thumbnail.webp.
+   Images imported by 2.1-2.2.1 (heroes/<taskId>/...) stay where they are and are still served. */
+function productBase(websiteUrl, market) {
+  const info = urlInfo(websiteUrl);
+  if (!info || !info.registered) return null;
+  let path = "";
+  try { path = new URL(websiteUrl).pathname.replace(/\/+$/, "").replace(/^\/+/, "").toLowerCase().replace(/[^a-z0-9/_-]+/g, "-").slice(0, 80); } catch (err) {}
+  return `products/${info.registered}/${info.subdomain || "_root"}${path ? "/" + path : ""}/${market}`;
+}
+function imageDimensions(bytes) {
+  const b = new Uint8Array(bytes);
+  const u32 = (o) => (b[o] << 24 | b[o + 1] << 16 | b[o + 2] << 8 | b[o + 3]) >>> 0;
+  if (b[0] === 0x89 && b[1] === 0x50) return { width: u32(16), height: u32(20) };                                  // PNG IHDR
+  if (b[0] === 0x52 && b[8] === 0x57) {                                                                               // WebP
+    const chunk = String.fromCharCode(b[12], b[13], b[14], b[15]);
+    if (chunk === "VP8X") return { width: 1 + (b[24] | b[25] << 8 | b[26] << 16), height: 1 + (b[27] | b[28] << 8 | b[29] << 16) };
+    if (chunk === "VP8L") return { width: 1 + ((b[22] << 8 | b[21]) & 0x3fff), height: 1 + (((b[24] << 8 | b[23]) << 2 | b[22] >> 6) & 0x3fff) };
+    if (chunk === "VP8 ") return { width: (b[26] | b[27] << 8) & 0x3fff, height: (b[28] | b[29] << 8) & 0x3fff };
+  }
+  if (b[0] === 0xff && b[1] === 0xd8) {                                                                               // JPEG SOFn
+    let o = 2;
+    while (o + 9 < b.length) {
+      if (b[o] !== 0xff) { o += 1; continue; }
+      const marker = b[o + 1], len = b[o + 2] << 8 | b[o + 3];
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: b[o + 7] << 8 | b[o + 8], height: b[o + 5] << 8 | b[o + 6] };
+      o += 2 + len;
+    }
+  }
+  return { width: null, height: null };
+}
+async function storeHeroImage(env, bucket, taskId, market, imageUrl, websiteUrl, method, prev, repair) {
   const { res, url: finalUrl } = await fetchManual(imageUrl, { method: "GET", timeoutMs: 12000, headers: { Accept: "image/avif,image/webp,image/png,image/jpeg" } }, (u) => isApprovedImageUrl(u, env));
   if (!res.ok) throw new WorkerError(502, "IMAGE_HTTP_" + res.status, "Image download failed.");
   const bytes = await readLimitedBytes(res, 8 * 1024 * 1024);
   if (bytes.byteLength < 1024) throw new WorkerError(422, "INVALID_IMAGE", "Image is too small or invalid.");
   const detected = detectImageFormat(bytes, res.headers.get("Content-Type"));
   if (!detected) throw new WorkerError(415, "INVALID_IMAGE_TYPE", "Image bytes are not an approved WebP, JPEG, PNG or AVIF image.");
-  const originalKey = `heroes/${taskId}/${market}/original.${detected.ext}`;
-  const thumbnailKey = `thumbnails/${taskId}/${market}/thumbnail.webp`;
+  const base = productBase(websiteUrl, market);
+  const originalKey = base ? `${base}/hero.${detected.ext}` : `heroes/${taskId}/${market}/original.${detected.ext}`;
+  const thumbnailKey = base ? `${base}/thumbnail.webp` : `thumbnails/${taskId}/${market}/thumbnail.webp`;
   const updatedAt = new Date().toISOString();
-  await deleteHeroObjects(bucket, taskId, market);
+  const hash = (await sha(bytes)).slice(0, 16);
+  const dims = imageDimensions(bytes);
+  // Identical image already stored at this key: keep it (no rewrite). The previous image is never deleted before the
+  // replacement has been downloaded, validated and written; earlier objects are not deleted at all.
+  if (!repair && prev && prev.state === "available" && prev.hash === hash && prev.key === originalKey) return Object.assign({}, prev, { checked_at: updatedAt, website_url: websiteUrl || prev.website_url, reason: null, attempts: 0 });
   let thumbKey = null, thumbBytes = null;
   if (env.IMAGES) {
     try {
@@ -1665,9 +1896,9 @@ async function storeHeroImage(env, bucket, taskId, market, imageUrl, websiteUrl,
   }
   await bucket.put(originalKey, bytes, {
     httpMetadata: { contentType: detected.mime, cacheControl: "private, max-age=3600" },
-    customMetadata: { taskId, market, sourceUrl: finalUrl, websiteUrl: websiteUrl || "", extractionStatus: "stored", format: detected.ext, contentType: detected.mime, thumbnailKind: thumbKey ? "derivative" : "original-fallback", updatedAt, method: method || "auto" }
+    customMetadata: { taskId, market, sourceUrl: finalUrl, websiteUrl: websiteUrl || "", extractionStatus: "stored", format: detected.ext, contentType: detected.mime, thumbnailKind: thumbKey ? "derivative" : "original-fallback", updatedAt, method: method || "auto", width: String(dims.width || ""), height: String(dims.height || ""), sha256: hash, assetVersion: "2.3" }
   });
-  return { state: "available", key: originalKey, format: detected.ext, content_type: detected.mime, size: bytes.byteLength, thumb_key: thumbKey, thumb_size: thumbBytes, source_url: finalUrl, website_url: websiteUrl || null, updated_at: updatedAt, checked_at: updatedAt, attempts: 0, reason: null, candidates: null, method: method || "auto" };
+  return { state: "available", key: originalKey, format: detected.ext, content_type: detected.mime, size: bytes.byteLength, thumb_key: thumbKey, thumb_size: thumbBytes, source_url: finalUrl, website_url: websiteUrl || null, updated_at: updatedAt, checked_at: updatedAt, attempts: 0, reason: null, candidates: null, method: method || "auto", hash, width: dims.width, height: dims.height };
 }
 const HERO_RETRY_MS = [30 * 60000, 6 * 3600000, 24 * 3600000];
 function heroDue(entry, url, now) {
@@ -1675,7 +1906,9 @@ function heroDue(entry, url, now) {
   if (entry.retry_requested) return true;
   if (entry.website_url && entry.website_url !== url) return true;
   if (entry.state === "available") return now - Date.parse(entry.checked_at || entry.updated_at || 0) > 7 * 24 * 3600000;
-  if (entry.state === "review" || entry.state === "unavailable") return false;
+  if (entry.state === "review") return false;   // waits for the administrator (or a changed link)
+  // "Unavailable" is temporary: rechecked every 3 days (pages get images later, sites get repaired).
+  if (entry.state === "unavailable") return now - Date.parse(entry.checked_at || 0) > 3 * 86400000;
   if (entry.state === "importing") return !entry.claimed_at || now - Date.parse(entry.claimed_at) > 10 * 60000;
   return entry.next_attempt_at ? Date.parse(entry.next_attempt_at) <= now : true;
 }
@@ -1688,19 +1921,26 @@ async function heroPhase(tick) {
   const vIndex = tick.vIndex || (tick.vIndex = await loadIndex(bucket, KEYS.verifyIndex, tick));
   const eligible = heroEligible(env), now = Date.now();
   spend(tick, data.tasks.length * 2 * COST.queueScan);
+  const viewed = await loadPriorityKeys(tick);
+  const repair = tick.repairKeys || new Set();
   const due = [];
   for (const task of data.tasks) {
     if (!eligible.has(String(task.status).toUpperCase())) continue;
     for (const market of ["MY", "SG"]) {
       const url = marketUrl(task, market);
       if (!url) continue;
-      const entry = index.entries[`${task.id}::${market}`];
-      if (!heroDue(entry, url, now)) continue;          // cheap check first; most links are settled
+      const key = `${task.id}::${market}`;
+      const entry = index.entries[key];
+      const isRepair = repair.has(key);
+      if (!isRepair && !heroDue(entry, url, now)) continue;          // cheap check first; most links are settled
       const verify = verificationView(task, market, vIndex, env);
-      if (verify.https_url) due.push({ task, market, url, landing: verify.https_url, entry, priority: priorityOf(task.status) });
+      if (verify.https_url) due.push({ task, market, url, landing: verify.https_url, entry, repair: isRepair, priority: isRepair || viewed.has(key) ? -1 : priorityOf(task.status, task.updated_ms) });
     }
   }
-  due.sort((a, b) => a.priority - b.priority || (a.entry ? 1 : 0) - (b.entry ? 1 : 0) || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
+  // Order: viewed/repair records, recently updated RUNNING, RUNNING without an image, READY, PAUSE, others; first imports
+  // before periodic rechecks of images that already exist.
+  const hasImage = (e) => (e && e.state === "available" ? 1 : 0);
+  due.sort((a, b) => a.priority - b.priority || hasImage(a.entry) - hasImage(b.entry) || (a.entry ? 1 : 0) - (b.entry ? 1 : 0) || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
   // Each import: Luxana page data (1), landing HTML fallback (1), image (1), plus an approved redirect hop.
   const byCpu = Number.isFinite(tick.limits.cpuBudgetMs) ? Math.floor(Math.max(0, tick.limits.cpuBudgetMs - tick.cpu - indexCommitCost(tick, KEYS.heroIndex)) / COST.heroItem) : Infinity;
   const limit = Math.max(0, Math.min(tick.limits.heroBatch, Math.floor(fetchesLeft(tick) / 4), byCpu, Math.floor(storageLeft(tick) / 12)));
@@ -1720,11 +1960,11 @@ async function heroPhase(tick) {
       spend(tick, COST.heroItem);
       const choice = chooseHero(candidates);
       if (choice.decision === "auto") {
-        if (prev && prev.state === "available" && prev.source_url === choice.pick.url && prev.key) {
+        if (prev && prev.state === "available" && prev.source_url === choice.pick.url && prev.key && !item.repair) {
           changes[key] = Object.assign({}, prev, { checked_at: new Date().toISOString(), website_url: item.url });
           return;
         }
-        const stored = await storeHeroImage(env, bucket, item.task.id, item.market, choice.pick.url, item.url, "auto:" + choice.rule);
+        const stored = await storeHeroImage(env, bucket, item.task.id, item.market, choice.pick.url, item.url, "auto:" + choice.rule, prev, item.repair);
         stored.landing_url = page.finalUrl;
         stored.markup_source = page.source;
         stored.slot = choice.pick.slot || null;
@@ -1751,6 +1991,12 @@ async function heroPhase(tick) {
     }
   });
   tick.result.heroes = Object.keys(changes).length;
+  for (const k of Object.keys(changes)) {
+    const c = changes[k], before = index.entries[k];
+    if (c && (c.state === "review" || c.state === "unavailable") && (!before || before.state !== c.state)) note(tick, { kind: "hero_attention", task_id: k.split("::")[0], market: k.split("::")[1], state: c.state, reason: c.reason || null });
+  }
+  const repaired = batch.filter((b) => b.repair && changes[`${b.task.id}::${b.market}`]).map((b) => `${b.task.id}::${b.market}`);
+  if (repaired.length) await updateJson(bucket, KEYS.priority, () => ({ items: [], repair: [] }), (doc) => { doc.repair = (doc.repair || []).filter((x) => repaired.indexOf(x.key) < 0); return true; });
   if (Object.keys(changes).length) spend(tick, indexCommitCost(tick, KEYS.heroIndex));
   // Review candidates are stored per item (admin review), not in the index.
   for (const k of Object.keys(changes)) {
@@ -1772,22 +2018,25 @@ function listItem(task, vIndex, hIndex, env) {
     website_assignees: (task.website_assignees || []).map((u) => ({ id: u.id, username: u.username, name: u.name })),
     sku: task.sku, niche: task.niche, state_status: task.state_status, total_variants: task.total_variants,
     html_order_form: task.html_order_form, pixel_order_form: task.pixel_order_form,
-    date_created: task.date_created, date_updated: task.date_updated, clickup_url: task.clickup_url,
+    date_created: task.date_created, date_updated: task.date_updated, due_date: task.due_date || null, clickup_url: task.clickup_url,
     markets: vIndex ? { MY: marketView(task, "MY", vIndex, hIndex, env), SG: marketView(task, "SG", vIndex, hIndex, env) } : { MY: marketData(task, "MY"), SG: marketData(task, "SG") }
   };
 }
 function marketData(task, market) {
   const url = marketUrl(task, market);
-  let domain = "";
-  try { domain = url ? new URL(url).hostname.toLowerCase() : ""; } catch (err) {}
-  return { url: url || null, domain };
+  const info = url ? urlInfo(url) : null;
+  const invalid = task[(market === "SG" ? "sg" : "my") + "_link_invalid"] || null;
+  const out = { url: url || null, domain: info ? info.host : "", reg: info ? info.registered : null, protocol: info ? info.protocol : null };
+  if (invalid) out.invalid = invalid;
+  return out;
 }
 /* Stored role views hold ClickUp data only. Current HTTPS-verification and hero states are merged in when a view is
    served (cached per data and state version), so queue progress never forces the views to be rebuilt. */
 function applyStates(viewText, vIndex, hIndex, env, version) {
   const view = JSON.parse(viewText);
   (view.tasks || []).forEach((item) => {
-    const task = { id: item.id, status: item.status, my_link: item.markets && item.markets.MY ? item.markets.MY.url : null, sg_link: item.markets && item.markets.SG ? item.markets.SG.url : null };
+    const M = (item.markets && item.markets.MY) || {}, S = (item.markets && item.markets.SG) || {};
+    const task = { id: item.id, status: item.status, my_link: M.url || null, sg_link: S.url || null, my_link_invalid: M.invalid || null, sg_link_invalid: S.invalid || null };
     item.markets = { MY: marketView(task, "MY", vIndex, hIndex, env), SG: marketView(task, "SG", vIndex, hIndex, env) };
   });
   view.version = version;
@@ -1944,7 +2193,7 @@ async function viewsPhase(tick, opts) {
 }
 function dataViewVersionFor(meta, key) { return meta ? ((meta.viewVersions && meta.viewVersions[key]) || meta.version || null) : null; }
 /* What a client sees as its version: its data view plus the HTTPS/hero state version. */
-function viewVersionFor(meta, key) { const v = dataViewVersionFor(meta, key); return v ? v + "~" + stateVersionOf(meta).replace(/[^A-Za-z0-9.]/g, "") : null; }
+function viewVersionFor(meta, key) { const v = dataViewVersionFor(meta, key); return v ? v + "~" + stateVersionOf(meta).replace(/[^A-Za-z0-9.]/g, "") + ".d" + domainState.version.replace(/[^A-Za-z0-9]/g, "") : null; }
 
 /* ---------------- tick orchestration ---------------- */
 /* A scheduled run must never be lost: if another tick (request fallback, admin action) is already running in this
@@ -1989,6 +2238,7 @@ function runTick(env, opts) {
       const tick = { env, bucket, lock, limits, cpu: 0, deadline: started + (opts.budgetMs || numEnv(env, "TICK_BUDGET_MS", 25000, 5000, 600000)), metaPatch: {}, result: { source: opts.source || "tick", plan: limits.mode } };
       spend(tick, COST.base);
       tick.meta = (await readMeta(bucket)) || { schema: 2 };
+      await loadDomainConfig(env, true);
       // 1. ClickUp synchronization always comes first.
       if (!opts.queuesOnly) {
         try { await syncPhase(tick, opts); }
@@ -2004,6 +2254,8 @@ function runTick(env, opts) {
       // 2. Show ClickUp changes: rebuild role views whose data is out of date (views hold ClickUp data only).
       await viewsPhase(tick, { reason: "data", force: opts.rebuildViews });
       const merged = Object.assign({}, tick.meta, tick.metaPatch);
+      // 2b. Domain registry (only when the data or the administrator's decisions changed; small and bounded).
+      try { await domainsPhase(tick); } catch (err) { tick.result.domainsError = err instanceof WorkerError ? err.code : String(err && err.message || err); }
       // 3. Background queues: HTTPS verification, then hero images.
       if (!opts.syncOnly && merged.dataVersion && canSpend(tick, 1.0)) {
         // On the free profile the two queues take turns going first, so neither starves the other.
@@ -2021,6 +2273,8 @@ function runTick(env, opts) {
         const prev = String((tick.meta && tick.meta.stateVersion) || "0.0").split(".");
         tick.metaPatch.stateVersion = (tick.vIndex ? tick.vIndex.version : prev[0]) + "." + (tick.hIndex ? tick.hIndex.version : (prev[1] || "0"));
       }
+      try { await flushNotifications(tick); } catch (err) {}
+      try { await recordThroughput(tick); } catch (err) {}
       tick.metaPatch.lastTickAt = new Date().toISOString();
       tick.metaPatch.lastTick = Object.assign({}, tick.result, { clickupCalls: tickStats.clickup, externalFetches: tickStats.external, storageOps: tickStats.storage + 2, cpuEstimateMs: Math.round(tick.cpu * 100) / 100, durationMs: Date.now() - started });
       tick.metaPatch.schema = 2;
@@ -2151,14 +2405,19 @@ async function handleTaskDetail(request, env, url) {
   const meta = await getMetaCached(env);
   const { vIndex, hIndex } = await getIndexesCached(env, meta);
   const item = listItem(task, vIndex, hIndex, env);
-  Object.assign(item, { product_cost: task.product_cost, remarks: task.remarks, tiktok_link: task.tiktok_link });
+  Object.assign(item, { product_cost: task.product_cost, remarks: task.remarks, tiktok_link: task.tiktok_link, shopee_link: task.shopee_link || null, content_brief: task.content_brief || null, home_list: task.home_list || null });
+  // Someone is looking at this record: move its pending HTTPS check / image import to the front of the queues.
+  for (const m of ["MY", "SG"]) {
+    const mk = item.markets[m];
+    if (mk && mk.url && mk.domain_state === "approved" && (["pending", "retry"].indexOf(mk.verify.status) >= 0 || ["pending", "retry"].indexOf(mk.hero.state) >= 0)) await requestPriority(env, "viewed", `${task.id}::${m}`);
+  }
   if (user.role === "admin") {
     for (const m of ["MY", "SG"]) {
       const entry = hIndex.entries && hIndex.entries[`${task.id}::${m}`];
       if (!entry) continue;
       let candidates = entry.candidates || null;
       if (!candidates && entry.state !== "available") { const rv = (await readJson(assetBucket(env), `state/hero-review/${task.id}-${m}.json`)).data; candidates = rv && rv.candidates || null; }
-      item.markets[m].hero.admin = { state: entry.state, reason: entry.reason || null, attempts: entry.attempts || 0, checked_at: entry.checked_at || null, method: entry.method || null, markup_source: entry.markup_source || null, slot: entry.slot || null, source_url: entry.source_url || null, excluded: entry.excluded || 0, candidates, key: entry.key || null, thumb_key: entry.thumb_key || null, size: entry.size || null, format: entry.format || null };
+      item.markets[m].hero.admin = { state: entry.state, reason: entry.reason || null, attempts: entry.attempts || 0, checked_at: entry.checked_at || null, method: entry.method || null, markup_source: entry.markup_source || null, slot: entry.slot || null, source_url: entry.source_url || null, excluded: entry.excluded || 0, candidates, key: entry.key || null, thumb_key: entry.thumb_key || null, size: entry.size || null, format: entry.format || null, width: entry.width || null, height: entry.height || null, hash: entry.hash || null, updated_at: entry.updated_at || null };
     }
   }
   return json({ success: true, task: item, meta: publicMeta(meta, env, viewKeyFor(user)) }, 200);
@@ -2294,6 +2553,24 @@ async function handleAssetLibrary(request, env) {
   });
   return json({ success: true, assets, truncated: false, r2Configured: true, imagesConfigured: Boolean(env.IMAGES), updatedAt: index.updatedAt || null }, 200);
 }
+/* Small bounded lists in R2 used to move items to the front of the queues (records being viewed; repairs). */
+const priorityWrites = new Map();
+async function requestPriority(env, list, key) {
+  const bucket = assetBucket(env);
+  if (!bucket) return;
+  const field = list === "repair" ? "repair" : "items";
+  const stamp = field + "|" + key;
+  if (priorityWrites.has(stamp) && Date.now() - priorityWrites.get(stamp) < 5 * 60000) return;   // per-isolate throttle
+  priorityWrites.set(stamp, Date.now());
+  try {
+    await updateJson(bucket, KEYS.priority, () => ({ items: [], repair: [] }), (doc) => {
+      const now = Date.now();
+      doc[field] = (doc[field] || []).filter((x) => x.key !== key && now - x.at < 24 * 3600000).slice(-39);
+      doc[field].push({ key, at: now });
+      return true;
+    });
+  } catch (err) {}
+}
 async function handleAssetRequest(request, env, url) {
   const match = url.pathname.match(/^\/api\/fh\/(private|public)\/assets\/([A-Za-z0-9_-]{1,80})\/(my|sg)\/(hero|thumbnail)$/i);
   if (!match) return jsonError(404, "NOT_FOUND", "Asset not found.");
@@ -2314,7 +2591,11 @@ async function handleAssetRequest(request, env, url) {
   if (!entry || entry.state !== "available" || !entry.key) return jsonError(404, "NOT_FOUND", "Asset not found.");
   const useThumb = kind === "thumbnail" && entry.thumb_key;
   const object = await bucket.get(useThumb ? entry.thumb_key : entry.key);
-  if (!object) return jsonError(404, "NOT_FOUND", "Asset not found.");
+  if (!object) {
+    // Metadata points at an object that is gone: queue the item for re-import (asset repair) and report it.
+    await requestPriority(env, "repair", `${taskId}::${market}`);
+    return jsonError(404, "ASSET_MISSING", "The stored image is missing and has been queued for repair.");
+  }
   const contentType = (object.httpMetadata && object.httpMetadata.contentType) || entry.content_type || `image/${entry.format === "jpg" ? "jpeg" : entry.format || "webp"}`;
   return new Response(object.body, {
     status: 200,
@@ -2362,27 +2643,318 @@ async function handleMarketerMap(request, env, ctx) {
   config.list.forEach((m) => { mapping[m.key] = m.ids; });
   return json({ success: true, mapping, verified: VERIFIED_MARKETERS.map((m) => ({ key: m.key, name: m.name, ids: m.ids })), stored: config.storedMapping || {}, conflicts: config.conflicts, stats: { total: tasks.length, matched: withMarketer, unmatched: onlyUnmapped, unassigned }, unresolvedAssignees: [...unmapped.values()].sort((a, b) => b.tasks - a.tasks).slice(0, 50), source: "snapshot", synced_at: data ? data.syncedAt : null, r2Configured: Boolean(bucket) }, 200);
 }
+
+/* ======================================================================================================
+   2.3 — domain registry, notifications, employee directory, customer view, queue throughput
+   ====================================================================================================== */
+/* Full task list for administrator endpoints (dataset + change journal). */
+async function loadFullData(env) {
+  const bucket = assetBucket(env);
+  const meta = await readMeta(bucket);
+  const tick = { bucket, meta: meta || {}, metaPatch: {}, env };
+  return loadData(tick);
+}
+const DOMAIN_LIST_MAX = 400;
+/* Registry of every registered domain found in MY/SG links (state/domains.json). Rebuilt when the data or the
+   administrator's decisions change; first/last discovery dates are kept across rebuilds. */
+async function domainsPhase(tick) {
+  const bucket = tick.bucket;
+  const meta = Object.assign({}, tick.meta || {}, tick.metaPatch || {});
+  if (!meta.dataVersion) return;
+  const read = await readJson(bucket, KEYS.domains);
+  const prev = read.data || null;
+  if (prev && prev.dataVersion === meta.dataVersion && prev.cfgVersion === domainState.version && prev.builtIn === builtInDomains(tick.env).join(",")) return;
+  // Never in the same invocation as a role-view rebuild on a CPU-limited plan: the next run (5 minutes) picks it up.
+  if (tick.result.viewsRebuilt && Number.isFinite(tick.limits.cpuBudgetMs)) return;
+  if (!canSpend(tick, 2.4)) return;
+  const links = await loadLinks(tick);
+  if (!links) return;
+  spend(tick, links.items.length * 0.002 + 0.3);
+  const now = new Date().toISOString();
+  const domains = {};
+  const seenUrls = new Set();
+  const totals = { urls: 0, my: 0, sg: 0, tasksWithLinks: 0 };
+  for (const [id, status, , my, sg] of links.items) {
+    totals.tasksWithLinks += 1;
+    for (const [market, url] of [["MY", my], ["SG", sg]]) {
+      if (!url) continue;
+      totals[market === "MY" ? "my" : "sg"] += 1;
+      const info = urlInfo(url);
+      const reg = (info && info.registered) || (info ? info.host : "invalid");
+      const d = domains[reg] || (domains[reg] = { domain: reg, urls: 0, my: 0, sg: 0, tasks: 0, running: 0, paused: 0, killed: 0, other: 0, http: 0, https: 0, hosts: {}, taskIds: {} });
+      const isNewUrl = !seenUrls.has(url);
+      if (isNewUrl) { seenUrls.add(url); totals.urls += 1; d.urls += 1; }
+      d[market === "MY" ? "my" : "sg"] += 1;
+      if (info && info.protocol === "https") d.https += 1; else d.http += 1;
+      if (info && Object.keys(d.hosts).length < 8) d.hosts[info.host] = 1;
+      if (!d.taskIds[id]) {
+        d.taskIds[id] = 1; d.tasks += 1;
+        const st = String(status || "").toUpperCase();
+        if (st === "RUNNING") d.running += 1; else if (st === "PAUSE" || st === "PAUSED") d.paused += 1; else if (st === "KILL" || st === "KILLED") d.killed += 1; else d.other += 1;
+      }
+    }
+  }
+  const prevDomains = (prev && prev.domains) || {};
+  const out = {};
+  const builtIn = builtInDomains(tick.env);
+  const newlyFound = [];
+  for (const reg of Object.keys(domains)) {
+    const d = domains[reg]; delete d.taskIds;
+    d.hosts = Object.keys(d.hosts);
+    const p = prevDomains[reg];
+    d.first_seen = (p && p.first_seen) || now;
+    d.last_seen = now;
+    d.present = true;
+    d.built_in = builtIn.indexOf(reg) >= 0;
+    d.state = domainStateOfDomain(reg, tick.env);
+    if (!p && prev && !d.built_in) newlyFound.push(reg);
+    out[reg] = d;
+  }
+  // Domains that no longer appear in ClickUp stay in the registry (history), marked as not present.
+  for (const reg of Object.keys(prevDomains)) if (!out[reg]) out[reg] = Object.assign({}, prevDomains[reg], { present: false, state: domainStateOfDomain(reg, tick.env) });
+  const keys = Object.keys(out).sort((a, b) => (out[b].urls || 0) - (out[a].urls || 0)).slice(0, DOMAIN_LIST_MAX);
+  const domainsOut = {}; keys.forEach((k) => { domainsOut[k] = out[k]; });
+  await writeJson(bucket, KEYS.domains, { schema: 1, dataVersion: meta.dataVersion, cfgVersion: domainState.version, builtIn: builtIn.join(","), builtAt: now, firstBuiltAt: (prev && prev.firstBuiltAt) || now, totals, domains: domainsOut });
+  tick.result.domains = keys.length;
+  newlyFound.forEach((reg) => note(tick, { kind: "domain_discovered", domain: reg, count: out[reg].urls }));
+}
+function domainStateOfDomain(reg, env) {
+  if (domainState.blocked.indexOf(reg) >= 0) return "blocked";
+  if (approvedDomains(env).some((d) => reg === d || reg.endsWith("." + d))) return "approved";
+  return "pending";
+}
+
+/* ---- notifications (bounded history; generated only from detected changes, never repeated) ---- */
+function note(tick, item) { (tick.notes = tick.notes || []).push(item); }
+async function flushNotifications(tick) {
+  if (!tick.notes || !tick.notes.length) return;
+  const at = new Date().toISOString();
+  const items = tick.notes.slice(0, 200).map((n, i) => Object.assign({ id: Date.now().toString(36) + i.toString(36) + Math.random().toString(36).slice(2, 5), at }, n));
+  await updateJson(tick.bucket, KEYS.notifications, () => ({ startedAt: at, items: [] }), (doc) => {
+    doc.startedAt = doc.startedAt || at;
+    doc.items = items.concat(doc.items || []).slice(0, 300);
+    doc.version = Date.now().toString(36);
+    return true;
+  });
+  tick.metaPatch.notificationsVersion = Date.now().toString(36);
+}
+const NOTIFY_KINDS = { created: "website_new", status: "status", marketer: "marketer", website: "website_assignee", link: "link" };
+function notesFromChanges(tick, changes) {
+  for (const c of changes || []) {
+    const kind = NOTIFY_KINDS[c.kind];
+    if (!kind) continue;
+    note(tick, { kind, task_id: c.id, name: c.name, from: c.from || "", to: c.to || "" });
+  }
+}
+async function handleNotifications(request, env) {
+  const user = await authed(request, env, ["admin"]);
+  const bucket = assetBucket(env);
+  const readKey = `state/notification-reads/${viewKeyFor(user)}-${(await sha(String(user.email || ""))).slice(0, 12)}.json`;
+  if (request.method === "POST") {
+    let body = {}; try { body = await request.json(); } catch (err) {}
+    await updateJson(bucket, readKey, () => ({ readAllAt: null, read: [] }), (doc) => {
+      if (body.all) { doc.readAllAt = new Date().toISOString(); doc.read = []; }
+      else if (typeof body.id === "string") { doc.read = [body.id].concat((doc.read || []).filter((x) => x !== body.id)).slice(0, 300); }
+      return true;
+    });
+  }
+  const doc = (await readJson(bucket, KEYS.notifications)).data || { startedAt: null, items: [] };
+  const reads = (await readJson(bucket, readKey)).data || { readAllAt: null, read: [] };
+  const readSet = new Set(reads.read || []);
+  const items = (doc.items || []).map((n) => Object.assign({}, n, { read: readSet.has(n.id) || Boolean(reads.readAllAt && n.at <= reads.readAllAt) }));
+  return json({ success: true, startedAt: doc.startedAt || null, unread: items.filter((n) => !n.read).length, items }, 200);
+}
+
+/* ---- domain management (administrator) ---- */
+async function handleDomains(request, env) {
+  const user = await authed(request, env, ["admin"]);
+  const bucket = assetBucket(env);
+  if (!bucket) throw new WorkerError(503, "R2_NOT_CONFIGURED", "Storage is not configured.");
+  await loadDomainConfig(env, true);
+  if (request.method === "POST") {
+    let body = {}; try { body = await request.json(); } catch (err) {}
+    const domain = String(body.domain || "").trim().toLowerCase().replace(/^\*\./, "").replace(/\.$/, "");
+    const state = String(body.state || "");
+    if (["approved", "pending", "blocked"].indexOf(state) < 0) throw new WorkerError(400, "INVALID_STATE", "State must be approved, pending or blocked.");
+    // Only a registered domain (e.g. example.com.my, shop.vercel.app) can be approved: never an IP address, an internal
+    // name, a public suffix (com.my) or a subdomain of something else.
+    if (!domain || isInternalHost(domain) || registeredDomain(domain) !== domain) throw new WorkerError(400, "INVALID_DOMAIN", "Enter a registered domain such as example.com.my.");
+    await updateJson(bucket, KEYS.domainConfig, () => ({ version: "0", domains: {} }), (cfg) => {
+      cfg.domains = cfg.domains || {};
+      if (state === "pending") delete cfg.domains[domain];
+      else cfg.domains[domain] = { state, at: new Date().toISOString(), by: user.name || "admin", note: safeText(body.note, 200) || undefined };
+      cfg.version = Date.now().toString(36);
+      return true;
+    });
+    await loadDomainConfig(env, true);
+    memoCfg.kinds = null; urlMemos.clear(); memoClear("served:"); memoClear("idx:");
+  }
+  const reg = (await readJson(bucket, KEYS.domains)).data || { domains: {}, totals: null };
+  const meta = await readMeta(bucket);
+  const { vIndex } = await getIndexesCached(env, meta);
+  const links = (await readJson(bucket, KEYS.links)).data || { items: [] };
+  // verification summary per registered domain
+  const ver = {};
+  for (const [id, , , my, sg] of links.items) {
+    for (const [market, url] of [["MY", my], ["SG", sg]]) {
+      if (!url) continue;
+      const info = urlInfo(url); const regd = (info && info.registered) || (info && info.host) || "invalid";
+      const v = ver[regd] || (ver[regd] = { verified: 0, https_original: 0, failed: 0, pending: 0, not_fetched: 0 });
+      const st = verificationView({ id, my_link: market === "MY" ? url : null, sg_link: market === "SG" ? url : null, status: "" }, market, vIndex, env).status;
+      if (st === "verified") v.verified += 1; else if (st === "https_original") v.https_original += 1; else if (st === "failed") v.failed += 1; else if (st === "domain_pending" || st === "domain_blocked") v.not_fetched += 1; else v.pending += 1;
+    }
+  }
+  const domains = Object.values(reg.domains || {}).map((d) => Object.assign({}, d, { state: domainStateOfDomain(d.domain, env), decision: domainState.decisions[d.domain] || null, verification: ver[d.domain] || null }));
+  // decisions for domains not (yet) seen in ClickUp
+  Object.keys(domainState.decisions).forEach((k) => { if (!reg.domains || !reg.domains[k]) domains.push({ domain: k, urls: 0, my: 0, sg: 0, tasks: 0, running: 0, paused: 0, killed: 0, other: 0, present: false, state: domainStateOfDomain(k, env), decision: domainState.decisions[k], built_in: false }); });
+  return json({ success: true, builtIn: builtInDomains(env), pslVersion: PSL_VERSION, builtAt: reg.builtAt || null, firstBuiltAt: reg.firstBuiltAt || null, totals: reg.totals || null, domains }, 200);
+}
+
+/* ---- employee directory (independent of login accounts) ---- */
+const DEFAULT_WEBSITE_TEAM = "Hasnul,Iskandar,Nadeel,Farah,Arisya";
+function firstToken(s) { return String(s || "").trim().split(/[\s|]+/)[0].toLowerCase(); }
+async function handlePeople(request, env) {
+  const user = await authed(request, env, ["admin"]);
+  const bucket = assetBucket(env);
+  if (request.method === "PUT") {
+    let body = {}; try { body = await request.json(); } catch (err) {}
+    const id = String(body.id || "").replace(/[^0-9A-Za-z_-]/g, "").slice(0, 40);
+    if (!id) throw new WorkerError(400, "INVALID_ID", "A ClickUp user ID is required.");
+    const group = ["website_team", "marketer", "other", ""].indexOf(body.group) >= 0 ? body.group : "";
+    await updateJson(bucket, KEYS.people, () => ({ aliases: {} }), (doc) => {
+      doc.aliases = doc.aliases || {};
+      const alias = safeText(body.alias, 60);
+      if (!alias && !group) delete doc.aliases[id]; else doc.aliases[id] = { alias: alias || undefined, group: group || undefined, at: new Date().toISOString(), by: user.name || "admin" };
+      return true;
+    });
+  }
+  const people = (await readJson(bucket, KEYS.people)).data || { aliases: {} };
+  const data = await loadFullData(env);
+  const tasks = (data && data.tasks) || [];
+  const knownTeam = cachedList(env.KNOWN_WEBSITE_TEAM || DEFAULT_WEBSITE_TEAM).map((n) => n.toLowerCase());
+  const dir = new Map();
+  const person = (key, base) => { if (!dir.has(key)) dir.set(key, Object.assign({ key, tasks: 0, websites: 0, running: 0, paused: 0, killed: 0, my: 0, sg: 0, niches: {}, roles: {}, last_updated: null }, base)); return dir.get(key); };
+  VERIFIED_MARKETERS.forEach((m) => person("m:" + m.key, { name: m.name, group: "known_marketer", ids: m.ids.slice(), confirmed: true }));
+  knownTeam.forEach((n) => person("t:" + n, { name: n.charAt(0).toUpperCase() + n.slice(1), group: "known_website_team", ids: [], confirmed: true }));
+  let unassignedNative = 0, unassignedWebsite = 0;
+  const count = (p, t, role) => {
+    p.roles[role] = (p.roles[role] || 0) + 1;
+    p.tasks += 1;
+    const st = String(t.status || "").toUpperCase();
+    if (st === "RUNNING") p.running += 1; else if (st === "PAUSE") p.paused += 1; else if (st === "KILL") p.killed += 1;
+    if (t.my_link) { p.my += 1; p.websites += 1; }
+    if (t.sg_link) { p.sg += 1; p.websites += 1; }
+    if (t.niche) p.niches[t.niche] = (p.niches[t.niche] || 0) + 1;
+    if (!p.last_updated || (t.date_updated && t.date_updated > p.last_updated)) p.last_updated = t.date_updated || p.last_updated;
+  };
+  for (const t of tasks) {
+    const native = (t.marketers || []).filter((m) => m.confirmed !== false).map((m) => ({ key: "m:" + m.key, id: m.id, name: m.name, known: true }))
+      .concat((t.unmapped_assignees || []).map((u) => ({ key: "u:" + u.id, id: u.id, name: u.name, known: false })));
+    if (!native.length) unassignedNative += 1;
+    for (const a of native) {
+      const alias = people.aliases[a.id] || null;
+      const p = person(a.key, { name: a.name, group: a.known ? "known_marketer" : (alias && alias.group === "marketer" ? "known_marketer" : "other"), ids: a.id ? [String(a.id)] : [], confirmed: a.known });
+      if (alias) { p.alias = alias.alias || null; if (alias.group) p.group = alias.group === "website_team" ? "known_website_team" : alias.group === "marketer" ? "known_marketer" : "other"; }
+      if (a.id && p.ids.indexOf(String(a.id)) < 0) p.ids.push(String(a.id));
+      count(p, t, "assignee");
+    }
+    const web = t.website_assignees || [];
+    if (!web.length) unassignedWebsite += 1;
+    for (const w of web) {
+      const alias = people.aliases[w.id] || null;
+      const nameKey = firstToken(w.name || w.username);
+      const known = knownTeam.indexOf(nameKey) >= 0 || (alias && alias.group === "website_team");
+      const key = known && knownTeam.indexOf(nameKey) >= 0 ? "t:" + nameKey : "w:" + (w.id || nameKey);
+      const p = person(key, { name: w.name || w.username || "Unknown", group: known ? "known_website_team" : "other", ids: [], confirmed: Boolean(known) });
+      if (w.id && p.ids.indexOf(String(w.id)) < 0) p.ids.push(String(w.id));
+      if (w.name && !p.display_names) p.display_names = [w.name];
+      else if (w.name && p.display_names.indexOf(w.name) < 0 && p.display_names.length < 4) p.display_names.push(w.name);
+      if (alias) { p.alias = alias.alias || null; if (alias.group === "marketer") p.group = "known_marketer"; else if (alias.group === "other") p.group = "other"; }
+      count(p, t, "website_assignee");
+    }
+  }
+  const list = [...dir.values()].map((p) => Object.assign(p, { niches: Object.entries(p.niches).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([n, c]) => ({ niche: n, count: c })), employment: p.group === "other" ? "unconfirmed" : "known_current" }));
+  return json({ success: true, people: list, unassigned: { native: unassignedNative, website: unassignedWebsite }, knownWebsiteTeam: knownTeam }, 200);
+}
+
+/* ---- authenticated Customer View (administrator demonstration; public catalogue rules still apply publicly) ---- */
+async function handleCustomerView(request, env) {
+  const user = await authed(request, env);
+  assertRecordRoleMapping(user);
+  const meta = await getMetaCached(env);
+  if (!meta || !meta.version) throw new WorkerError(503, "SNAPSHOT_INITIALIZING", "The first snapshot is being prepared.");
+  const view = JSON.parse(await getViewText(env, user, meta));
+  const products = [];
+  for (const t of view.tasks || []) {
+    if (String(t.status).toUpperCase() !== "RUNNING") continue;
+    const markets = {};
+    for (const m of ["MY", "SG"]) {
+      const mk = t.markets && t.markets[m];
+      if (!mk || !mk.verify || !mk.verify.https_url) continue;   // only approved, HTTPS-confirmed websites
+      markets[m] = { url: mk.verify.https_url, embed: mk.verify.embed || null, hero_url: mk.hero && mk.hero.state === "available" ? mk.hero.hero_url : null, thumb_url: mk.hero && mk.hero.state === "available" ? mk.hero.thumb_url : null };
+    }
+    if (!Object.keys(markets).length) continue;
+    // Customer-safe fields only: no employees, SKU, cost, ClickUp IDs or internal notes.
+    products.push({ ref: (await sha("c:" + t.id)).slice(0, 12), id: t.id, name: t.name, category: t.niche || null, markets });
+  }
+  return json({ success: true, mode: "demo", note: "Authenticated demonstration of the customer catalogue. Not public.", count: products.length, products }, 200);
+}
+
+/* ---- measured queue throughput for remaining-work estimates (no invented estimates) ---- */
+async function recordThroughput(tick) {
+  const v = tick.result.verified || 0, h = tick.result.heroes || 0;
+  const vb = tick.result.verifyBacklog, hb = tick.result.heroBacklog;
+  if (!v && !h) return;   // samples only when queue work happened (keeps idle runs to the minimum of storage calls)
+  await updateJson(tick.bucket, KEYS.throughput, () => ({ samples: [] }), (doc) => {
+    const now = Date.now();
+    doc.samples = (doc.samples || []).filter((x) => now - x.t < 24 * 3600000).slice(-400);
+    doc.samples.push({ t: now, v, h, vb: vb === undefined ? null : vb, hb: hb === undefined ? null : hb });
+    if (v || h) doc.lastWorkAt = new Date().toISOString();
+    if (h) doc.lastHeroAt = new Date().toISOString();
+    return true;
+  });
+}
+function throughputSummary(doc) {
+  const samples = (doc && doc.samples) || [];
+  if (samples.length < 6) return { enough: false, samples: samples.length };
+  const span = (samples[samples.length - 1].t - samples[0].t) / 3600000;
+  if (span < 0.5) return { enough: false, samples: samples.length };
+  const v = samples.reduce((a, x) => a + x.v, 0), h = samples.reduce((a, x) => a + x.h, 0);
+  const last = samples[samples.length - 1];
+  const vRate = v / span, hRate = h / span;
+  return { enough: true, samples: samples.length, hours: Math.round(span * 10) / 10, verifiedPerHour: Math.round(vRate * 10) / 10, heroesPerHour: Math.round(hRate * 10) / 10,
+    verifyBacklog: last.vb, heroBacklog: last.hb,
+    verifyHoursLeft: last.vb && vRate > 0 ? Math.round(last.vb / vRate * 10) / 10 : (last.vb ? null : 0),
+    heroHoursLeft: last.hb && hRate > 0 ? Math.round(last.hb / hRate * 10) / 10 : (last.hb ? null : 0),
+    lastWorkAt: doc.lastWorkAt || null, lastHeroAt: doc.lastHeroAt || null };
+}
+
 async function handleAdminOverview(request, env) {
   await authed(request, env, ["admin"]);
   const bucket = assetBucket(env);
   if (!bucket) return json({ success: true, r2Configured: false }, 200);
   const meta = await readMeta(bucket);
-  const data = (await readJson(bucket, KEYS.data)).data;
+  const data = await loadFullData(env);
   const vIndex = await loadIndex(bucket, KEYS.verifyIndex, null, env);
   const hIndex = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero");
   const job = (await readJson(bucket, KEYS.job)).data;
   const lock = (await readJson(bucket, KEYS.lock)).data;
-  const v = { total: 0, verified: 0, https_original: 0, pending: 0, failed: 0, not_checked: 0, missing: 0 };
-  const h = { available: 0, pending: 0, importing: 0, review: 0, unavailable: 0, not_applicable: 0, derivative: 0, fallback: 0 };
+  const throughput = throughputSummary((await readJson(bucket, KEYS.throughput)).data);
+  const domainsDoc = (await readJson(bucket, KEYS.domains)).data;
+  const v = { total: 0, verified: 0, https_original: 0, pending: 0, retry: 0, failed: 0, not_checked: 0, missing: 0, invalid: 0, domain_pending: 0, domain_blocked: 0 };
+  const h = { available: 0, pending: 0, retry: 0, importing: 0, review: 0, unavailable: 0, not_applicable: 0, derivative: 0, fallback: 0, eligible: 0 };
+  let lastImport = null;
   const failures = [], reviews = [], heroIssues = [];
   (data && data.tasks || []).forEach((t) => {
     if (!t.my_link && !t.sg_link) v.missing += 1;
     ["MY", "SG"].forEach((m) => {
       const mv = marketView(t, m, vIndex, hIndex, env);
-      if (mv.url) { v.total += 1; v[mv.verify.status] = (v[mv.verify.status] || 0) + 1; }
+      if (mv.url) { v.total += 1; v[mv.verify.status] = (v[mv.verify.status] || 0) + 1; } else if (mv.invalid) v.invalid += 1;
       h[mv.hero.state] = (h[mv.hero.state] || 0) + 1;
+      if (mv.hero.state !== "not_applicable") h.eligible += 1;
+      if (mv.hero.updated_at && (!lastImport || mv.hero.updated_at > lastImport)) lastImport = mv.hero.updated_at;
       if (mv.hero.state === "available") { if (mv.hero.thumb_kind === "derivative") h.derivative += 1; else h.fallback += 1; }
-      if (mv.verify.status === "failed" && failures.length < 30) failures.push({ id: t.id, name: t.name, market: m, status: t.status, reason: mv.verify.reason, checked_at: mv.verify.checked_at });
+      if ((mv.verify.status === "failed" || mv.verify.status === "retry") && failures.length < 60) failures.push({ id: t.id, name: t.name, market: m, status: t.status, state: mv.verify.status, reason: mv.verify.reason, http_status: mv.verify.http_status || null, checked_at: mv.verify.checked_at, next_attempt_at: mv.verify.next_attempt_at || null, attempts: mv.verify.attempts || 0, url: mv.url });
       if (mv.hero.state === "review" && reviews.length < 30) reviews.push({ id: t.id, name: t.name, market: m, status: t.status });
       const he = hIndex.entries && hIndex.entries[`${t.id}::${m}`];
       if (he && ["review", "unavailable"].indexOf(he.state) >= 0 || (he && he.state === "pending" && he.attempts > 0)) {
@@ -2395,7 +2967,10 @@ async function handleAdminOverview(request, env) {
     sync: meta ? { lastTick: meta.lastTick || null, lastTickAt: meta.lastTickAt || null, lastFullAt: meta.lastFullAt || null, lastMode: meta.lastMode || null, lastDurationMs: meta.lastDurationMs || null, consecutiveFailures: meta.consecutiveFailures || 0, lastError: meta.lastError || null, nextRetryAt: meta.nextRetryAt || null, pendingDrop: meta.pendingDrop || null, lastManualAt: meta.lastManualAt || null } : null,
     job: job ? { runId: job.runId, startedAt: new Date(job.startedAt).toISOString(), nextPage: job.nextPage } : null,
     lockActive: Boolean(lock && lock.expiresAt > Date.now()),
-    verification: v, heroes: h, verificationFailures: failures, heroReviews: reviews, heroIssues,
+    verification: v, heroes: Object.assign(h, { lastImportAt: lastImport }), verificationFailures: failures, heroReviews: reviews, heroIssues, throughput,
+    snapshot: { tasks: (data && data.tasks || []).length, tasksWithLinks: (data && data.tasks || []).filter((t) => t.my_link || t.sg_link).length, deltaCount: meta && meta.deltaCount || 0, version: meta && meta.dataVersion || null, homeListTasks: (data && data.tasks || []).filter((t) => !t.home_list || t.home_list === String(env.CLICKUP_LIST_ID)).length },
+    domains: domainsDoc ? { totals: domainsDoc.totals, count: Object.keys(domainsDoc.domains || {}).length, pending: Object.values(domainsDoc.domains || {}).filter((d) => domainStateOfDomain(d.domain, env) === "pending" && d.present !== false).length, builtAt: domainsDoc.builtAt } : null,
+    worker: { version: VERSION, pslVersion: PSL_VERSION },
     config: (() => { const L = planLimits(env, "cron"); return { plan: L.mode, cpuBudgetMs: Number.isFinite(L.cpuBudgetMs) ? L.cpuBudgetMs : null, intervalMinutes: syncIntervalMs(env) / 60000, fullReconcileMinutes: L.fullReconcileMs / 60000, tickFetchBudget: L.externalFetches, verifyBatch: L.verifyBatch, heroBatch: L.heroBatch, maxPagesPerRun: L.fullPagesPerRun }; })()
   }, 200);
 }
@@ -2460,7 +3035,12 @@ export default {
 
       /* API routes */
       if (path.startsWith("/api/fh/") || path === "/tasks" || path === "/schema" || path === "/test") {
+        if (path.startsWith("/api/fh/private/") || path === "/tasks") await loadDomainConfig(env);
         if (path === "/api/fh/health" && method === "GET") return await handleHealth(env);
+        if (path === "/api/fh/private/domains" && (method === "GET" || method === "POST")) return await handleDomains(request, env);
+        if (path === "/api/fh/private/notifications" && (method === "GET" || method === "POST")) return await handleNotifications(request, env);
+        if (path === "/api/fh/private/people" && (method === "GET" || method === "PUT")) return await handlePeople(request, env);
+        if (path === "/api/fh/private/customer-view" && method === "GET") return await handleCustomerView(request, env);
         if (path === "/api/fh/public/catalogue" && method === "GET") return await handlePublicCatalogue(env, ctx);
         if ((path === "/api/fh/me" || path === "/api/fh/private/session") && method === "GET") return await handleMe(request, env);
         if (path === "/api/fh/private/snapshot/version" && method === "GET") return await handleVersion(request, env, ctx);

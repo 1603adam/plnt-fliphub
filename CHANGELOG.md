@@ -1,5 +1,73 @@
 # Changelog
 
+## PLNT FlipHub 2.3.0 — Complete import, any-domain websites, domain management, HTTPS causes, directories
+
+Builds on 2.2.1 in place: same folders, file names, pages, URLs, Worker `plnt-fliphub-api`, Access policy, R2 bucket,
+secrets, `wrangler.jsonc` settings (comments only) and GitHub/Workers Builds deployment. ClickUp stays read-only (GET).
+No framework, SQL, local server or paid service was added. Everything below was tested against mocks only
+(see `tests/RESULTS-2.3.md`); nothing has been verified on the live deployment yet.
+
+### Root causes found and fixed
+- **Only ~99 of ~881 tasks imported.** Without `include_timl=true`, ClickUp's list endpoint returns only tasks whose
+  *home* list is 901815189131; tasks added to the list from other lists are left out. Your fix (`include_timl`) is kept.
+  The mock ClickUp never modelled this, so the tests could not catch it; it now does (98 home-list tasks of 881).
+  The admin overview reports total tasks and home-list tasks separately so a regression is visible at once.
+- **Websites on other domains were silently dropped.** `normalizeTask` passed MY/SG links through the approved-domain
+  filter, so any link outside kedaisini.com / grabsini.com / ordersini.co was discarded at import. Links on any
+  domain are now kept (credentials stripped, http/https only, bare hosts normalised); values that are not links are
+  flagged `invalid` instead of disappearing. Unapproved domains are listed but **never fetched**.
+- **"HTTPS unavailable · HTTP 525 · Checked 4 d ago".** 525/526 were recorded as generic failures; after 3 attempts a
+  record became `failed` and was rechecked only every 7 days. Now: 525 → `ORIGIN_TLS_HANDSHAKE`, 526 →
+  `ORIGIN_CERT_INVALID`, 520–524 → `ORIGIN_ERROR_<n>`, 403/429 → `AUTOMATION_REFUSED_<n>`, 404/410 →
+  `PAGE_NOT_FOUND_<n>`, DNS/timeout/TLS kept separately. Failed records are rechecked on a schedule
+  (`VERIFY_FAILED_RECHECK_HOURS`, default 24) and the next check time is shown. Certificate validation is never bypassed.
+- **Indefinite "HTTPS check pending".** Verification now orders by priority (records being viewed → recently updated
+  RUNNING → RUNNING → READY → PAUSE → others; never-checked before re-checks); records waiting on an unapproved
+  domain say so (`domain_pending`) instead of "pending".
+- **Hero "unavailable" was permanent** (never rechecked). It is now rechecked every 3 days; a new `retry` state shows
+  scheduled retries with the next attempt time.
+- **A replaced hero image deleted the old one first.** Nothing is deleted any more; the new image is written and
+  validated (format, size, dimensions, content hash) before the index points to it.
+- **Admin overview ignored the change journal** (raw `data.json`), so recent edits were missing from its counts.
+
+### New
+- **Domain registry and management** (`domains.html`, admin): registered domains computed with the Public Suffix
+  List (`integration/psl.js`, 10,637 rules, version 2026-12-23; e.g. `shop.example.com.my` → `example.com.my`,
+  each `*.vercel.app` project is its own domain). Per domain: links, MY, SG, running/paused/killed, first/last found,
+  HTTPS summary, approval. Approved / Pending review / Blocked are stored in R2 (`config/domains.json`) and take effect
+  without a redeploy. Only registered domains can be approved; IPs, internal names and public suffixes are refused.
+  Approval never publishes anything publicly.
+- **Website Links directory** (`links.html`, all employees, role-filtered): one row per MY/SG link on any domain;
+  search, market/status/website-status/approval/domain filters, sorting, pagination, CSV/JSON/print export with safe
+  columns only (no SKU, cost, remarks, credentials).
+- **Customer View** (`customer-view.html`, authenticated): RUNNING products with a verified HTTPS website, category
+  filter, MY/SG switch, customer-safe fields only. The public catalogue rules are unchanged.
+- **Employee directory** (Team page, admin): known marketers (Helmi, Qi Saidi, Zul Alif, Akhmal) and Website Team
+  (Hasnul, Iskandar, Nadeel, Farah, Arisya; `KNOWN_WEBSITE_TEAM`) always listed, even with zero tasks; other assignees
+  found in ClickUp listed as **unconfirmed** (nobody is marked as a former employee automatically); matched by ClickUp
+  user ID; optional admin display names and groups (`config/people.json`). No login accounts are created.
+- **Notifications** (Dashboard, admin): status, assignee, marketer and link changes, new website tasks, new domains,
+  HTTPS lost/restored, hero needs attention. Not generated for the first import; deduplicated; read state per user;
+  monitoring start date shown.
+- **Embedding detection:** the verifier records X-Frame-Options / CSP `frame-ancestors`. Sites that refuse framing get a
+  compact fallback (stored hero image, domain, Open Website) instead of a blank iframe. No proxy, no header removal.
+- **R2 layout for new images:** `products/<domain>/<subdomain>/<market>/hero.<ext>` (+ `thumbnail.webp` with an Images
+  binding). Existing `heroes/…` objects keep working and are not moved or deleted. A missing object reported by the image
+  endpoint is queued for repair and re-imported.
+- **Measured throughput** (`state/throughput.json`): remaining-time estimates appear only after enough samples.
+- Record fields added: due date, home list, Shopee link (https `shopee.*` only), content brief (link or text).
+
+### Changed files
+`integration/worker.js`, `integration/psl.js` (new), `frontend/assets/js/{api,config,i18n,preview,shell}.js`,
+`frontend/assets/js/insights.js` (new), `frontend/assets/css/components.css`, all employee HTML pages (one script tag),
+new pages `frontend/{links,customer-view,domains}.html`, docs, `tests/` (mocks, new `v23.test.mjs`, updated assertions).
+
+### Not done in this release (honest list)
+- QA checklist simplification (§18), optional ClickUp comments (§17), a third "Grid" layout in the Websites directory
+  (the homepage gallery is the grid view), hero confidence scores per candidate (§9; the existing review flow and rules
+  remain), dashboard charts with click-through beyond the existing metrics.
+- Nothing was deployed. Live ClickUp counts, live HTTPS/hero statistics and Free-plan CPU on Cloudflare are unverified.
+
 ## PLNT FlipHub 2.2.1 — Sync recovery fix, Workers Free profile, real hero discovery
 
 Targeted audit and bug-fix release on top of 2.2. No rebuild, no interface redesign. Worker name, URL, R2 bucket,

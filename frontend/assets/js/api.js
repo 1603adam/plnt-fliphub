@@ -110,7 +110,9 @@
     var m = task.markets && task.markets[market] ? task.markets[market] : { url: null, verify: { status: "missing" }, hero: { state: "not_applicable" } };
     m.available = Boolean(m.url);
     m.secureUrl = m.verify && m.verify.https_url ? m.verify.https_url : "";
-    m.embeddable = Boolean(m.secureUrl && U.isEmbeddableUrl(m.secureUrl));
+    // The server decides which domains are approved (domain management, no redeploy); the static list is a fallback.
+    m.embeddable = Boolean(m.secureUrl && /^https:\/\//i.test(m.secureUrl) && (m.domain_state ? m.domain_state === "approved" : U.isEmbeddableUrl(m.secureUrl)));
+    m.embedPolicy = m.verify && m.verify.embed ? m.verify.embed : "unconfirmed";
     if (!m.embeddable) m.secureUrl = "";
     m.domain = m.domain || (m.url ? U.hostOf(m.url) : "");
     return m;
@@ -249,8 +251,16 @@
     verifyNow: function (taskId, market) { return adminCall("/private/verify-https?id=" + encodeURIComponent(taskId) + "&market=" + U.cleanMarket(market) + "&refresh=1", { timeoutMs: 25000 }); },
     marketerMap: function () { return adminCall("/private/marketer-map"); },
     saveMarketerMap: function (mapping) { return adminCall("/private/marketer-map", { method: "PUT", body: { mapping: mapping } }); },
-    assetLibrary: function () { return adminCall("/private/assets"); }
+    assetLibrary: function () { return adminCall("/private/assets"); },
+    domains: function () { return adminCall("/private/domains"); },
+    setDomain: function (domain, state, note) { return adminCall("/private/domains", { method: "POST", body: { domain: String(domain || ""), state: state, note: note || "" } }); },
+    people: function () { return adminCall("/private/people"); },
+    setPerson: function (id, alias, group) { return adminCall("/private/people", { method: "PUT", body: { id: String(id || ""), alias: alias || "", group: group || "" } }); },
+    notifications: function () { return adminCall("/private/notifications"); },
+    markRead: function (id) { return adminCall("/private/notifications", { method: "POST", body: id ? { id: id } : { all: true } }); },
+    retryOne: function (queue, taskId, market) { return adminCall("/private/admin/retry", { method: "POST", body: { queue: queue, taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); }
   };
+  function getCustomerView() { return request("/private/customer-view", { timeoutMs: 20000 }); }
 
   async function getPublicCatalogue() {
     var body = await request("/public/catalogue", { timeoutMs: 15000 });
@@ -282,7 +292,7 @@
     getSession: getSession, getHealth: getHealth, start: start, watch: watch, loadSnapshot: loadSnapshot, checkVersion: checkVersion,
     stopPolling: stopPolling, getTasks: function () { return state.tasks; }, getTaskById: function (id) { return state.byId[U.cleanId(id)] || null; },
     getStatuses: function () { return state.statuses; }, getChanges: function () { return state.changes; },
-    getTaskDetail: getTaskDetail, admin: admin, getPublicCatalogue: getPublicCatalogue, isAuthError: isAuthError,
+    getTaskDetail: getTaskDetail, admin: admin, getPublicCatalogue: getPublicCatalogue, getCustomerView: getCustomerView, isAuthError: isAuthError,
     isAuthenticated: function () { return Boolean(state.user); }
   };
 })(window);

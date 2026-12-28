@@ -73,6 +73,9 @@ After the build finishes, check **Workers & Pages → `plnt-fliphub-api` → Set
 | `VERIFY_TTL_HOURS` | 168 | Re-verify successful HTTPS results after 7 days. |
 | `MARKETER_USERS_JSON` | not set | Extra ClickUp user IDs per marketer (the 4 verified IDs are built in). The admin Team page saves the same mapping to R2. |
 | `PUBLIC_APPROVAL_FIELD_ID` | not set | Keep empty: the public catalogue stays disabled until publication is approved. |
+| `VERIFY_FAILED_RECHECK_HOURS` | 24 | 2.3: how often a failed HTTPS check (e.g. HTTP 525) is tried again. |
+| `KNOWN_WEBSITE_TEAM` | `Hasnul,Iskandar,Nadeel,Farah,Arisya` | 2.3: first names always shown in the employee directory (matched to ClickUp names; IDs are learned from ClickUp). |
+| Domain approvals | — | 2.3: managed on the **Domains** page and stored in R2 `config/domains.json`; no variable or redeploy needed. `APPROVED_DOMAINS` remains the built-in list (kedaisini.com, grabsini.com, ordersini.co). |
 
 ## 6. First run after deployment
 1. **Paid:** the first run builds the snapshot within 5 minutes. **Free:** about 12 scheduled runs (~1 hour); pages show "Preparing first snapshot… This page updates by itself." meanwhile. Nobody needs to press anything.
@@ -80,4 +83,4 @@ After the build finishes, check **Workers & Pages → `plnt-fliphub-api` → Set
 3. HTTPS verification and hero import then work through the backlog automatically (RUNNING first, then READY, then PAUSE). Hero images are read from the landing page HTML that Luxana serves at `https://form.luxana.app/api/order-forms/slug/<host>` (read-only GET; no configuration needed). Progress and per-product reasons are on **Asset Library → Image diagnostics**.
 
 ## 7. Rollback
-Workers & Pages → `plnt-fliphub-api` → **Deployments** → previous deployment → **Rollback**. 2.2/2.2.1 only add R2 keys (`snapshot/`, `sync/`, `state/`, `verification/`); 2.1 ignores them, and existing hero objects are left in place. 2.2.1 reads the 2.2 indexes and upgrades them to the compact format on their next write. **Rolling back from 2.2.1 to 2.2:** first delete `state/hero-index.json` and `state/verification-index.json` in the R2 bucket (2.2 cannot read the compact format); 2.2 then rebuilds hero state from the stored images and re-verifies links automatically. Rolling back to 2.1 needs no cleanup.
+Workers & Pages → `plnt-fliphub-api` → **Deployments** → previous deployment → **Rollback**. 2.2/2.2.1 only add R2 keys (`snapshot/`, `sync/`, `state/`, `verification/`); 2.1 ignores them, and existing hero objects are left in place. 2.2.1 reads the 2.2 indexes and upgrades them to the compact format on their next write. **Rolling back from 2.2.1 to 2.2:** first delete `state/hero-index.json` and `state/verification-index.json` in the R2 bucket (2.2 cannot read the compact format); 2.2 then rebuilds hero state from the stored images and re-verifies links automatically. Rolling back to 2.1 needs no cleanup. **Rolling back from 2.3.0 to 2.2.1:** no cleanup; 2.2.1 ignores the new R2 objects and reads the 2.3 hero index (new images carry their `products/…` key explicitly). Links on newly approved domains simply stop being shown, as before.

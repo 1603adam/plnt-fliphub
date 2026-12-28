@@ -20,9 +20,12 @@ export const MARKETERS = {
   akhmal: { id: 113526868, username: "Akhmal" }
 };
 export const UNKNOWN_ASSIGNEE = { id: 99999001, username: "Farid | Intern" };
+export const HISTORICAL_MARKETER = { id: 99999002, username: "Shahrul | Digital Marketer" };   // appears only on old tasks
+export const OTHER_LIST_ID = "901800000777";   // tasks shown in the Products list but living in another list (TIML)
 export const WEB_TEAM = [
   { id: 77000001, username: "Aina | Web Production" },
-  { id: 77000002, username: "Haziq" }
+  { id: 77000002, username: "Haziq" },
+  { id: 77000003, username: "Hasnul | Website" }          // a known Website Team member (KNOWN_WEBSITE_TEAM)
 ];
 const FIELD = {
   myLink: "62c70ebf-ad13-4033-9565-2b7b9d55ece8", sgLink: "c3503026-d79e-483a-8fcc-7d4b8f0213bb",
@@ -97,12 +100,18 @@ export class MockClickUp {
     if (i % 37 === 0) assignees.push(user(MARKETERS[keys[(i + 1) % 4]]));      // two real marketers
     if (i % 53 === 0) assignees = [user(UNKNOWN_ASSIGNEE)];                       // unmapped assignee only
     if (i % 97 === 0) assignees = [];                                             // genuinely unassigned
+    if (i % 71 === 5 && i < 400) assignees.push(user(HISTORICAL_MARKETER));       // a former / unconfirmed assignee
     const hasMy = status.status !== "REQUEST" || i % 2 === 0;
     const hasSg = i % 3 !== 0 && hasMy;
     const scheme = i % 4 === 0 ? "https" : "http";
-    const web = i % 11 === 0 ? [] : [user(WEB_TEAM[i % 2])];
+    const web = i % 11 === 0 ? [] : [user(WEB_TEAM[i % 13 === 1 ? 2 : i % 2])];
+    // Links on domains outside the three built-in ones, a bare host without scheme, and an invalid value.
+    let myValue = hasMy ? `${scheme}://${slug}.${domain}` : undefined;
+    if (hasMy && i % 29 === 7) myValue = `https://${slug}.shopnow.com.my`;
+    else if (hasMy && i % 43 === 9) myValue = `${slug}.vercel.app`;
+    else if (hasMy && i % 67 === 11) myValue = "rujuk group whatsapp";
     const fields = [
-      { id: FIELD.myLink, name: "MY Link", type: "url", value: hasMy ? `${scheme}://${slug}.${domain}` : undefined },
+      { id: FIELD.myLink, name: "MY Link", type: "url", value: myValue },
       { id: FIELD.sgLink, name: "SG Link", type: "url", value: hasSg ? `${scheme}://sg${slug}.${domain}` : undefined },
       { id: FIELD.sku, name: "SKU", type: "short_text", value: `PLNT-${String(1000 + i)}` },
       { id: FIELD.websiteAssignee, name: "Website Assignee", type: "users", value: web.length ? web : undefined },
@@ -122,7 +131,7 @@ export class MockClickUp {
       description: "private", status: { status: status.status, color: status.color, type: status.type, orderindex: status.orderindex },
       date_created: String(createdMs), date_updated: String(createdMs + 1000), date_closed: null, archived: false,
       creator: user(UNKNOWN_ASSIGNEE), assignees, watchers: [], checklists: [], tags: [], parent: null, priority: null,
-      custom_fields: fields, list: { id: LIST_ID, name: "Products" }, url: `https://app.clickup.com/t/86c${(100000 + i).toString(36)}`
+      custom_fields: fields, list: i % 9 === 0 ? { id: LIST_ID, name: "Products" } : { id: OTHER_LIST_ID, name: "Products archive" }, url: `https://app.clickup.com/t/86c${(100000 + i).toString(36)}`
     };
   }
   fieldsPayload() {
@@ -156,6 +165,10 @@ export class MockClickUp {
       const page = Number(url.searchParams.get("page") || 0);
       if (this.failPages.has(page)) return new Response("boom", { status: 500 });
       let list = this.tasks.slice();
+      // Real ClickUp behaviour: without include_timl only tasks whose home list is this list are returned (~1 in 9 here);
+      // without include_closed, closed tasks are left out.
+      if (url.searchParams.get("include_timl") !== "true") list = list.filter((t) => !t.list || t.list.id === LIST_ID);
+      if (url.searchParams.get("include_closed") !== "true") list = list.filter((t) => t.status.type !== "closed");
       const gt = url.searchParams.get("date_updated_gt");
       if (gt) list = list.filter((t) => Number(t.date_updated) > Number(gt));
       const reverse = url.searchParams.get("reverse") === "true";
@@ -246,18 +259,21 @@ export function landingHtml(host) {
   const slug = host.split(".")[0];
   return `<!doctype html><html><head><title>${slug}</title></head><body>${presetHtml(host).replace(BIG_STYLE, "")}<form id="order">Order form</form></body></html>`;
 }
+const SITE_RE = /(kedaisini\.com|grabsini\.com|ordersini\.co|shopnow\.com\.my|vercel\.app)$/;
 export class MockWeb {
-  constructor() { this.calls = []; }
+  constructor() { this.calls = []; this.overrides = new Map(); }   // host → (request) => Response | throws
   async handle(request) {
     const url = new URL(request.url);
     this.calls.push({ method: request.method, url: url.toString() });
     const host = url.hostname;
+    const ov = this.overrides.get(host.replace(/^www\./, ""));
+    if (ov && url.protocol === "https:") return ov(request);
     if (host === "form.luxana.app") {
       const m = url.pathname.match(/^\/api\/order-forms\/slug\/([^/]+)$/);
       if (!m) return Response.json({ success: false }, { status: 404 });
       const site = decodeURIComponent(m[1]).replace(/^www\./, "");
       const kind = siteKind(site);
-      if (kind === "static-wp" || !/(kedaisini\.com|grabsini\.com|ordersini\.co)$/.test(site)) return Response.json({ success: false, error: "Order form not found" }, { status: 404 });
+      if (kind === "static-wp" || !SITE_RE.test(site)) return Response.json({ success: false, error: "Order form not found" }, { status: 404 });
       return Response.json({ success: true, data: { id: "42cea876-form", slug: site, status: "active", html_preset_content: presetHtml(site), currency: "MYR" } });
     }
     if (host === "cdn.luxana.app" || host === "db.luxana.my" || /\/wp-content\/uploads\//.test(url.pathname)) {
@@ -267,7 +283,7 @@ export class MockWeb {
       return new Response(bytes, { status: 200, headers: { "Content-Type": fmt === "png" ? "image/png" : "image/webp" } });
     }
     const bare = host.replace(/^www\./, "");
-    if (!/(kedaisini\.com|grabsini\.com|ordersini\.co)$/.test(bare)) throw new TypeError("network refused: " + host);
+    if (!SITE_RE.test(bare)) throw new TypeError("network refused: " + host);
     const kind = siteKind(bare);
     if (url.protocol === "http:") return new Response(null, { status: 301, headers: { Location: url.toString().replace(/^http:/, "https:") } });
     if (kind === "https-down") throw new TypeError("TLS handshake failed");

@@ -42,6 +42,13 @@ Native assignees are matched by ClickUp user ID against the verified table (Helm
 | `sync/staging/<runId>/…` | staged pages, `assembled.ndjson`, `diff.json` (deleted when the job ends) |
 | `heroes/{taskId}/{MY,SG}/original.{ext}`, `thumbnails/{taskId}/{MY,SG}/thumbnail.webp` | images (2.1 `original-image.*` objects are still read) |
 | `config/marketer-users.json` | administrator marketer mapping (from 2.1) |
+| `config/domains.json` | 2.3: administrator domain decisions `{version, domains: {<domain>: {state, at, by}}}` |
+| `config/people.json` | 2.3: optional display names / groups by ClickUp user ID |
+| `state/domains.json` | 2.3: domain registry (counts, first/last found, presence) rebuilt when data or decisions change |
+| `state/priority.json` | 2.3: records being viewed (moved to the front of the queues for 30 min) and images to repair |
+| `state/notifications.json`, `state/notification-reads/…` | 2.3: change notifications (last 300) and per-user read state |
+| `state/throughput.json` | 2.3: queue samples (24 h) for measured remaining-time estimates |
+| `products/<domain>/<subdomain or _root>/<MARKET>/hero.<ext>`, `…/thumbnail.webp` | 2.3 image layout for new imports; 2.2 `heroes/…` objects stay and are still served |
 
 ## 6. Website states
 - **Verification:** `https_original` (link already HTTPS on an approved host), `verified`, `pending`, `failed` (after 4 attempts; retried weekly or by admin), `not_checked` (statuses in `VERIFY_SKIP_STATUSES`, default KILL), `missing`.
@@ -68,6 +75,10 @@ Native assignees are matched by ClickUp user ID against the verified table (Helm
 | `POST /api/fh/private/admin/retry` `{queue: verification/hero}` | admin | requeue failed items |
 | `GET/PUT /api/fh/private/marketer-map`, `GET /api/fh/private/assets`, `GET /api/fh/schema` | admin | mapping, image library, field check |
 | `GET /api/fh/public/catalogue`, `/api/fh/public/assets/…` | public | only approved RUNNING records when `PUBLIC_APPROVAL_FIELD_ID` is set |
+| `GET/POST /api/fh/private/domains` `{domain, state: approved/pending/blocked}` | admin | 2.3 registry and decisions; only registered domains accepted |
+| `GET/PUT /api/fh/private/people` `{id, alias, group}` | admin | 2.3 employee directory |
+| `GET/POST /api/fh/private/notifications` `{id}` or `{all: true}` | admin | 2.3 notifications and read state |
+| `GET /api/fh/private/customer-view` | employee | 2.3 customer-safe RUNNING products with verified HTTPS links |
 
 ## 8. Frontend
 - Scripts: `config, storage, i18n, theme, app, api, auth, preview` (shared) + `dashboard, workspace-extra, qa, shell` (private, served only to employees).
@@ -76,7 +87,28 @@ Native assignees are matched by ClickUp user ID against the verified table (Helm
 - Live previews: lazy (IntersectionObserver), at most 2 loading at once, sandboxed without `allow-forms`, 13 s timeout then "Open website".
 - Filter/view state: URL query + `sessionStorage` (this tab only; no task data).
 
+## 8b. Domains, links and HTTPS states (2.3)
+- Every MY/SG value from ClickUp is kept if it is an http(s) link without credentials (a bare host gets `http://`);
+  anything else is shown as **Invalid link**. The registered domain is found with the Public Suffix List.
+- A domain is **approved** (built-in or by the administrator), **pending** (default for anything new) or **blocked**.
+  FlipHub sends requests only to approved domains (HTTPS checks, page data, images), never to IPs, internal names or
+  other ports, and follows only redirects that stay on approved hosts.
+- Website status per link: `verified`, `https_original`, `pending`, `retry` (next attempt shown), `failed` (rechecked
+  every `VERIFY_FAILED_RECHECK_HOURS`), `not_checked` (KILL / request-only), `domain_pending`, `domain_blocked`,
+  `invalid`, `missing`. Reasons include `ORIGIN_TLS_HANDSHAKE` (525), `ORIGIN_CERT_INVALID` (526), `ORIGIN_ERROR_52x`,
+  `AUTOMATION_REFUSED_403/429`, `PAGE_NOT_FOUND_404`, `DNS_FAILED`, `TIMEOUT`, `TLS_FAILED`, `REDIRECT_NOT_ALLOWED`.
+- Embedding: `allowed`, `restricted` (X-Frame-Options or CSP `frame-ancestors` refuses framing) or `unconfirmed`.
+  A successful iframe `load` event is not treated as proof that the page rendered; restricted sites get a fallback card.
+
+### Updating the Public Suffix List
+`integration/psl.js` exports `PSL_VERSION` and `PSL_BY_TLD` (rules grouped by their last label). To update it, download
+`https://publicsuffix.org/list/public_suffix_list.dat`, drop comments and non-ASCII rules (or convert them to punycode),
+group the rules by their last label and replace the object; keep the MPL-2.0 notice. A stale list only affects how
+rare suffixes are grouped on the Domains page.
+
 ## 9. Known limitations
+- **2.3:** live task count, domain list and HTTPS/hero statistics are unknown until deployment; the mock results are not production results.
+- **2.3:** notifications start with the first sync after deployment (no history before that); the employee directory knows only people who appear in ClickUp task assignees or Website Assignee.
 - **Workers Free is designed for and measured locally, not verified on Cloudflare.** Local profile (881 tasks): median 3.2 ms, p95 5.8 ms Worker CPU per run; one-time steps 9–13 ms (first snapshot write, first admin view, first hero import in a fresh process). Cold isolates on Cloudflare add compile time. If Cloudflare reports CPU-limit errors, use Workers Paid with `FLIPHUB_PLAN=paid` (or lower `FREE_TICK_CPU_MS`).
 - On Free: first snapshot ~1 hour; first HTTPS/hero backlog for ~900 products takes days (RUNNING/READY first); full reconciliation every 6 h, so a ClickUp edit that does not change `date_updated` can take up to 6 h to appear (30 min on Paid).
 - Luxana's page-data endpoint is not a documented public API; if it changes, hero import falls back to the page HTML (which for Luxana pages has no images) and Asset Library shows the reason.

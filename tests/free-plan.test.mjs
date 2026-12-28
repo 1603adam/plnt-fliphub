@@ -241,7 +241,7 @@ test("hero discovery on the observed live page structure picks the hero.* slot, 
     assert.equal(r.file, LIVE_PAGES[r.host].hero, r.host + " picked " + r.file);
     assert.match(r.slot, /^hero\.(png|jpg)$/);
     assert.equal(r.rule, "auto:builder-hero-slot");
-    assert.match(r.stored, /^heroes\/[^/]+\/MY\/original\.webp$/);
+    assert.equal(r.stored, `products/kedaisini.com/${r.host.split(".")[0]}/MY/hero.webp`, "2.3 R2 layout: products/<domain>/<subdomain>/<market>/hero");
     assert.equal(r.type, "image/webp");
     assert.equal(r.served, 200, "served through the authorized image endpoint");
   });

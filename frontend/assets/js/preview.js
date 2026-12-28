@@ -29,6 +29,7 @@
     available: { key: "hero.available", icon: "image", cls: "is-ok" },
     pending: { key: "hero.pending", icon: "clock", cls: "is-pending" },
     importing: { key: "hero.importing", icon: "download", cls: "is-pending" },
+    retry: { key: "hero.retry", icon: "refresh", cls: "is-pending" },
     review: { key: "hero.review", icon: "eye", cls: "is-review" },
     unavailable: { key: "hero.unavailable", icon: "image", cls: "is-off" },
     not_applicable: { key: "hero.notApplicable", icon: "package", cls: "is-na" }
@@ -66,8 +67,12 @@
 
   /* ---------------- website technical health (separate from ClickUp workflow status) ---------------- */
   function health(mk) {
+    if (mk && !mk.available && mk.verify && mk.verify.status === "invalid") return { cls: "is-fail", key: "health.invalid", icon: "alert" };
     if (!mk || !mk.available) return { cls: "is-muted", key: "health.noUrl", icon: "globe" };
     var v = mk.verify || {};
+    if (v.status === "domain_pending") return { cls: "is-review", key: "health.domainPending", icon: "shield" };
+    if (v.status === "domain_blocked") return { cls: "is-fail", key: "health.domainBlocked", icon: "shield" };
+    if (v.status === "retry") return { cls: "is-pending", key: "health.retry", icon: "refresh" };
     if (v.status === "https_original") return { cls: "is-ok", key: "health.https", icon: "lock" };
     if (v.status === "verified") return { cls: "is-ok", key: "health.verified", icon: "lock" };
     if (v.status === "failed") return { cls: "is-fail", key: "health.failed", icon: "alert" };
@@ -79,8 +84,13 @@
     var v = mk.verify, parts = [];
     if (v.http_status) parts.push("HTTP " + v.http_status);
     if (v.response_ms !== null && v.response_ms !== undefined) parts.push(v.response_ms + " ms");
-    if (v.reason) parts.push(t("reason." + v.reason) !== "reason." + v.reason ? t("reason." + v.reason) : v.reason);
+    if (v.reason) {
+      var base = String(v.reason).replace(/_\d+$/, ""), txt = t("reason." + v.reason);
+      if (txt === "reason." + v.reason) txt = t("reason." + base) !== "reason." + base ? t("reason." + base) : v.reason;
+      parts.push(txt);
+    }
     if (v.checked_at) parts.push(t("health.checked") + " " + U.relativeTime(v.checked_at));
+    if (v.next_attempt_at && (v.status === "retry" || v.status === "failed")) parts.push(t("health.nextCheck") + " " + U.formatDateTime(v.next_attempt_at));
     return parts.join(" · ");
   }
   function healthBadge(mk, withText) {
@@ -91,6 +101,10 @@
     var url = externalUrl(mk);
     var open = url ? '<a class="btn btn-sm btn-secondary" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-sm") + "<span>" + esc(t("product.openWebsite")) + "</span></a>" : "";
     if (kind === "loading") return '<div class="frame-msg"><span class="pulse-dot" aria-hidden="true"></span><span>' + esc(t("preview.loading")) + "</span></div>";
+    if (kind === "restricted") {
+      var hero = mk && mk.hero && mk.hero.state === "available" ? U.sameOriginPath(mk.hero.thumb_url || mk.hero.hero_url) : "";
+      return '<div class="frame-msg frame-fallback">' + (hero ? '<img class="frame-fallback-img" src="' + esc(hero) + '" alt="" loading="lazy">' : U.icon("shield")) + "<strong>" + esc(t("preview.restricted")) + "</strong><span>" + esc(t("preview.restrictedCopy")) + '</span><span class="t-mono t-meta">' + esc(mk.domain || "") + "</span>" + open + "</div>";
+    }
     if (kind === "missing") return '<div class="frame-msg">' + U.icon("globe") + "<strong>" + esc(t("health.noUrl")) + "</strong></div>";
     if (kind === "na") return '<div class="frame-msg">' + U.icon("package") + "<strong>" + esc(t("preview.notLoaded")) + "</strong><span>" + esc(t("preview.notLoadedCopy")) + "</span>" + open + "</div>";
     if (kind === "insecure") {
@@ -101,7 +115,10 @@
     }
     return '<div class="frame-msg">' + U.icon("alert") + "<strong>" + esc(t("preview.blocked")) + "</strong><span>" + esc(t("preview.blockedCopy")) + '</span><div class="row-sm"><button type="button" class="btn btn-sm btn-secondary" data-frame-retry>' + U.icon("refresh", "icon-sm") + "<span>" + esc(t("common.retry")) + "</span></button>" + open + "</div></div>";
   }
-  function canEmbed(task, mk) { return Boolean(mk && mk.embeddable && mk.secureUrl && U.statusKey(task.status) !== "KILL"); }
+  // A site that refuses framing (X-Frame-Options / CSP frame-ancestors) is never forced into an iframe: a compact
+  // fallback with the stored hero image and an Open Website button is shown instead. "unconfirmed" still tries.
+  function canEmbed(task, mk) { return Boolean(mk && mk.embeddable && mk.secureUrl && mk.embedPolicy !== "restricted" && U.statusKey(task.status) !== "KILL"); }
+  function fallbackKind(task, m) { return !m.available ? "missing" : U.statusKey(task.status) === "KILL" ? "na" : m.embeddable && m.embedPolicy === "restricted" ? "restricted" : "insecure"; }
 
   /* ---------------- controlled iframe queue: lazy, limited concurrency, no reload unless asked ---------------- */
   function createQueue(maxConcurrent) {
@@ -222,7 +239,7 @@
         if (frame.getAttribute("src") !== m.secureUrl) frame.setAttribute("src", m.secureUrl); else frame.contentWindow && frame.setAttribute("src", m.secureUrl);
       } else {
         frame.removeAttribute("src");
-        setOverlay(!m.available ? overlayHtml("missing") : U.statusKey(task.status) === "KILL" ? overlayHtml("na", m) : overlayHtml("insecure", m));
+        setOverlay(overlayHtml(fallbackKind(task, m), m));
       }
     }
     function applyMarket() {
@@ -306,7 +323,7 @@
       var item = task(), mk = item.markets[m], frame = root.querySelector("#cmp-frame-" + m), overlay = root.querySelector("#cmp-overlay-" + m);
       if (!frame || !overlay) return;
       clearTimeout(st.timers[m]);
-      if (!canEmbed(item, mk)) { frame.removeAttribute("src"); overlay.hidden = false; overlay.innerHTML = !mk.available ? overlayHtml("missing") : U.statusKey(item.status) === "KILL" ? overlayHtml("na", mk) : overlayHtml("insecure", mk); return; }
+      if (!canEmbed(item, mk)) { frame.removeAttribute("src"); overlay.hidden = false; overlay.innerHTML = overlayHtml(fallbackKind(item, mk), mk); return; }
       overlay.hidden = false; overlay.innerHTML = overlayHtml("loading");
       frame.onload = function () { if (!frame.getAttribute("src")) return; clearTimeout(st.timers[m]); overlay.hidden = true; };
       st.timers[m] = setTimeout(function () { overlay.hidden = false; overlay.innerHTML = overlayHtml("blocked", mk); }, Number(CFG.previewTimeoutMs) || 13000);

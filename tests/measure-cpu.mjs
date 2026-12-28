@@ -10,7 +10,7 @@ import { MockWeb } from "./mocks.mjs";
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, all) => a.startsWith("--") ? [a.slice(2), all[i + 1]] : null).filter(Boolean));
 const COUNT = Number(args.count || 881), RUNS = Number(args.runs || 120);
-const WORKER = new URL("../integration/worker.js", import.meta.url).pathname;
+const WORKER = process.env.WORKER || new URL("../integration/worker.js", import.meta.url).pathname;
 const FRONTEND = new URL("../frontend", import.meta.url).pathname;
 
 const RealDate = Date; let offset = 0;
