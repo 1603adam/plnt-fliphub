@@ -127,6 +127,7 @@
     var hero = heroSrcOf(mk);
     var media = function (iconName) { return hero ? '<img class="frame-fallback-img" src="' + esc(hero) + '" alt="" loading="lazy">' : U.icon(iconName); };
     if (kind === "loading") return '<div class="frame-msg"><span class="pulse-dot" aria-hidden="true"></span><span>' + esc(t("preview.loading")) + "</span></div>";
+    if (kind === "unconfirmed") return '<div class="frame-msg frame-fallback">' + media("info") + "<strong>" + esc(t("preview.unconfirmedNote")) + "</strong>" + open + "</div>";
     if (kind === "restricted") return '<div class="frame-msg frame-fallback">' + media("shield") + "<strong>" + esc(t("preview.restricted")) + "</strong><span>" + esc(t("preview.restrictedCopy")) + '</span><span class="t-mono t-meta">' + esc((mk && mk.domain) || "") + "</span>" + open + "</div>";
     if (kind === "missing") return '<div class="frame-msg">' + U.icon("globe") + "<strong>" + esc(t("health.noUrl")) + "</strong></div>";
     if (kind === "na") return '<div class="frame-msg' + (hero ? " frame-fallback" : "") + '">' + media("package") + "<strong>" + esc(t("preview.notLoaded")) + "</strong><span>" + esc(t("preview.notLoadedCopy")) + "</span>" + open + "</div>";
@@ -183,7 +184,7 @@
         pump();
       };
       item.timer = setTimeout(function () { done(false); }, Number(CFG.previewTimeoutMs) || 13000);
-      item.iframe.onload = function () { if (item.iframe.getAttribute("src")) done(true); };
+      item.iframe.onload = function () { if (item.iframe.getAttribute("src")) done(item.market && item.market.embedPolicy === "allowed"); };
       item.iframe.onerror = function () { done(false); };
       item.iframe.setAttribute("src", item.url);
     }
@@ -266,7 +267,6 @@
         U.showMenu(more, [
           { label: t("common.details"), icon: "info", href: U.buildUrl("task-details.html", { id: task.id, market: st.market }) },
           { label: t("nav.compare"), icon: "columns", href: U.buildUrl("compare.html", { id: task.id }) },
-          { label: t("nav.quickQa"), icon: "clipboard", href: U.buildUrl("qa.html", { id: task.id, market: st.market }) },
           cu ? { label: t("tasks.openInClickUp"), icon: "external", href: cu, external: true } : null
         ]);
       };
@@ -440,7 +440,14 @@
       st.loadedUrls[m] = target;
       overlay.hidden = false; overlay.innerHTML = overlayHtml("loading");
       var gen = st.gens[m] = (st.gens[m] || 0) + 1;
-      frame.onload = function () { if (gen !== st.gens[m] || !frame.getAttribute("src")) return; clearTimeout(st.timers[m]); overlay.hidden = true; };
+      frame.onload = function () {
+        if (gen !== st.gens[m] || !frame.getAttribute("src")) return;
+        clearTimeout(st.timers[m]);
+        // A load event is not proof the page is visible. Hide the fallback only when headers confirmed embedding.
+        if (mk.embedPolicy === "allowed") { overlay.hidden = true; return; }
+        overlay.hidden = false;
+        overlay.innerHTML = overlayHtml("unconfirmed", mk);
+      };
       frame.onerror = function () { if (gen !== st.gens[m]) return; clearTimeout(st.timers[m]); overlay.hidden = false; overlay.innerHTML = overlayHtml("blocked", mk); };
       st.timers[m] = setTimeout(function () { if (gen !== st.gens[m]) return; overlay.hidden = false; overlay.innerHTML = overlayHtml("blocked", mk); }, Number(CFG.previewTimeoutMs) || 13000);
       frame.setAttribute("src", target);

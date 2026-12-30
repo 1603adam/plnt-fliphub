@@ -1,3 +1,49 @@
+## 2.4.1 — completion and reliability (30 Dec 2026)
+
+Same Workers, bucket, Access and cron as 2.4.0. Nothing in R2 was deleted. Details, tests and Windows CMD steps: `COMPLETION_2.4.1.md`.
+
+- Public catalogue names and categories refresh when the admin view changes, not only when a name is missing. Publication is triggered by that view version, so a rename is published even if the RUNNING count does not change.
+- `public/catalogue.json` and `public/images.json` share a generation. The public Worker serves an image only when the product is still published and the generations match.
+- Website comparison no longer strips `www` or lowercases the path. It ignores hostname case and a trailing slash, keeps the query, and treats `http`/`https` of the same page as one website. Verification grouping and hero validity use the same rule.
+- Hero jobs written before logic version 2, and not already a stored image, are retried once with the current extractor. Successful and administrator-chosen images are not reset.
+- Public and Compare previews no longer treat an iframe `load` event as proof the page rendered. A known embedding block never loads the frame.
+- Website Directory and gallery: 5 cards from 1280 px, 6 from 1680 px.
+- Quick QA stays removed. Tests that still expected it were updated.
+
+Tests run here: `v241` 4/4, `v233` 7/7, `v232` 7/7, `worker.test` 21/21. Chromium suites were updated but not executed (Playwright is not installed). Production R2 coverage is not claimed.
+
+## 2.4.0 — production stabilisation: hero images, Quick QA removal, customer portal (30 Dec 2026)
+
+Same folders, Worker names, R2 bucket, Access, secrets and cron as 2.3.3. Nothing in R2 was deleted. Full report,
+evidence, tests and Windows deployment steps: `STABILISATION_2.4.0.md`.
+
+### Root causes fixed
+- **Hero images waited for HTTPS verification.** `heroPhase` skipped every link without a verified HTTPS record, so
+  never-checked links were never imaged. Extraction now uses the verified URL or the HTTPS candidate of an approved-domain link.
+- **`http://` image URLs on approved hosts were rejected** (WordPress markup). Baja Yaramila Subur (MY, SG) and Acai Berry
+  Beauty (SG) had zero candidates. They are now fetched over HTTPS (approved hosts only).
+- **Raw URL comparisons** for stored heroes (trailing slash, `www.`, case) could hide a valid image. Now compared by website.
+- **Customer Portal MY/SG chips had no click handler**, so SG kept the MY website (Buttercream Latte 1KG). Fixed; a stale
+  preview timer can no longer show a false message.
+
+### Quick QA removed
+- Worker: API route, handler and key helpers removed. `/qa.html` and `/qa` redirect (302) to `/websites.html`.
+- Frontend: module, navigation, route, page registry, buttons on cards / task menu / preview, API calls, helper, CSS,
+  translations and script tags removed. `qa.html` is now a redirect page. Login text no longer mentions QA.
+
+### Customer Portal
+- Five product cards per row from 1280 px, six from 1600 px; Bahasa Melayu category names where translated.
+
+### Tests
+- Real landing pages (live sites, production extraction code): 12 of 12 markets HERO-OK for 7 published products
+  (`tests/real-landing-pages.mjs`). Before the fix, Baja and Acai had zero candidates.
+- Syntax of all changed JavaScript; runtime load of all 13 employee scripts; translation completeness; worker redirect
+  and removed-endpoint routing. Legacy Node/Chromium suites not run (see `STABILISATION_2.4.0.md` section 6).
+
+### Not yet verified / not done
+- Stored hero counts and public image counts after production runs; Free-plan backlog drain rate; rendered-page extraction;
+  ClickUp sync audit changes; requested Directory / Compare / Team / Asset Library simplifications.
+
 ## 2.3.3 — production bug fix and asset recovery (30 Dec 2026)
 
 Targeted stabilisation based on the production observations (929 tasks, 1,638 links, 192 verified, 542 pending,

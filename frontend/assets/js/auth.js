@@ -6,10 +6,10 @@
   var CFG = window.FLIPHUB_CONFIG || {};
   var AUTH_TIMEOUT_MS = 5000;
   var ALL_ROLES = ["admin", "marketer", "website_team"];
-  var EMPLOYEE_PAGES = ["dashboard", "websites", "tasks", "task-details", "preview", "compare", "qa", "team", "resources", "settings", "integration", "assets"];
+  var EMPLOYEE_PAGES = ["dashboard", "websites", "tasks", "task-details", "preview", "compare", "team", "resources", "settings", "integration", "assets"];
   var PAGE_ROLES = {
     dashboard: ALL_ROLES, websites: ALL_ROLES, tasks: ALL_ROLES, "task-details": ALL_ROLES,
-    preview: ALL_ROLES, compare: ALL_ROLES, qa: ALL_ROLES, team: ALL_ROLES,
+    preview: ALL_ROLES, compare: ALL_ROLES, team: ALL_ROLES,
     resources: ALL_ROLES, settings: ALL_ROLES, integration: ["admin"], assets: ["admin"]
   };
   var loginState = { checking: false, user: null, error: null };
@@ -63,7 +63,7 @@
     if (!root) return null;
     var t = FH.i18n.t;
     root.innerHTML = '<div class="login-shell"><section class="login-visual" aria-hidden="true"><div>' + FH.app.brandHtml("index.html") + '</div><div class="login-visual-copy"><h1>' + U.escapeHtml(t("login.headline")) + "</h1><p>" + U.escapeHtml(t("login.visualCopy")) + '</p></div><div class="login-points">' +
-      '<span>' + U.icon("globe", "icon-sm") + U.escapeHtml(t("page.websites")) + "</span><span>" + U.icon("columns", "icon-sm") + U.escapeHtml(t("nav.compare")) + "</span><span>" + U.icon("clipboard", "icon-sm") + U.escapeHtml(t("qa.title")) + "</span></div></section>" +
+      '<span>' + U.icon("globe", "icon-sm") + U.escapeHtml(t("page.websites")) + "</span><span>" + U.icon("columns", "icon-sm") + U.escapeHtml(t("nav.compare")) + "</span></div></section>" +
       '<section class="login-pane"><div class="login-box"><div class="row-between"><a class="btn btn-sm btn-ghost" href="index.html">' + U.icon("arrowLeft", "icon-sm") + "<span>" + U.escapeHtml(t("login.back")) + "</span></a>" + FH.app.languageButtons() + "</div>" + contentHtml + "</div></section></div>";
     return root;
   }

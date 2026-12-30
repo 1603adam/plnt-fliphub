@@ -25,7 +25,7 @@
 import { PSL_BY_TLD, PSL_VERSION } from "./psl.js";
 
 const SERVICE = "plnt-fliphub-api";
-const VERSION = "2.3.3";
+const VERSION = "2.4.1";
 const CLICKUP_BASE = "https://api.clickup.com/api/v2";
 const MAX_RETRIES = 2;
 const CLICKUP_TIMEOUT_MS = 15000;
@@ -77,13 +77,13 @@ const EMPLOYEE_ROLES = ["marketer", "website_team", "admin"];
 const PRIVATE_PAGE_ROLES = {
   "/dashboard.html": EMPLOYEE_ROLES, "/websites.html": EMPLOYEE_ROLES,
   "/tasks.html": EMPLOYEE_ROLES, "/task-details.html": EMPLOYEE_ROLES,
-  "/preview.html": EMPLOYEE_ROLES, "/compare.html": EMPLOYEE_ROLES, "/qa.html": EMPLOYEE_ROLES,
+  "/preview.html": EMPLOYEE_ROLES, "/compare.html": EMPLOYEE_ROLES,
   "/team.html": EMPLOYEE_ROLES, "/resources.html": EMPLOYEE_ROLES, "/settings.html": EMPLOYEE_ROLES,
   "/links.html": EMPLOYEE_ROLES, "/customer-view.html": EMPLOYEE_ROLES,
   "/integration.html": ["admin"], "/assets.html": ["admin"], "/domains.html": ["admin"]
 };
 const PRIVATE_ASSETS = new Set([
-  "/assets/js/dashboard.js", "/assets/js/qa.js", "/assets/js/workspace-extra.js", "/assets/js/shell.js", "/assets/js/insights.js"
+  "/assets/js/dashboard.js", "/assets/js/workspace-extra.js", "/assets/js/shell.js", "/assets/js/insights.js"
 ]);
 
 let jwksCache = { domain: "", keys: [], at: 0 };
@@ -1497,6 +1497,32 @@ function pickSrcset(raw) {
   });
   return best;
 }
+/* 2.4: WordPress/Luxana markup often writes http:// image URLs on approved hosts; the HTTPS equivalent is fetched
+   instead of the candidate being dropped (the real Baja Yaramila Subur and Acai Berry Beauty pages were lost this way). */
+function upgradeHttpsImage(raw, env) {
+  let u;
+  try { u = new URL(String(raw)); } catch (err) { return raw; }
+  if (u.protocol !== "http:") return raw;
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (!hostMatches(host, approvedDomains(env)) && !hostMatches(host, approvedImageHosts(env))) return raw;
+  u.protocol = "https:";
+  if (u.port === "80") u.port = "";
+  return u.toString();
+}
+/* 2.4.1: equivalent formatting only. Hostname letter case and a trailing slash do not make a different website.
+   Path case, the query string and a www host are kept, so two product pages are never merged.
+   http and https of the same host, path and query are the same website (ClickUp often stores http). */
+function websiteKey(raw) {
+  const text = String(raw || "").trim();
+  try {
+    const u = new URL(text);
+    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    let path = u.pathname || "/";
+    if (path.length > 1) path = path.replace(/\/+$/, "");
+    return host + path + (u.search || "");
+  } catch (err) { return text; }
+}
+function sameWebsite(stored, current) { return !stored || websiteKey(stored) === websiteKey(current); }
 function extractHeroCandidates(html, baseUrl, env) {
   const candidates = new Map();
   let order = 0, eligibleImages = 0;
@@ -1505,6 +1531,7 @@ function extractHeroCandidates(html, baseUrl, env) {
     if (!rawUrl) return;
     let resolved;
     try { resolved = new URL(decodeEntities(rawUrl).trim(), baseUrl).toString(); } catch (err) { return; }
+    resolved = upgradeHttpsImage(resolved, env);
     if (/^data:/i.test(resolved) || /\.(svg|gif)(\?|#|$)/i.test(resolved)) { excluded.push("vector-or-animated"); return; }
     if (!isApprovedImageUrl(resolved, env)) { excluded.push("host-not-approved"); return; }
     const existing = candidates.get(resolved);
@@ -1527,7 +1554,7 @@ function extractHeroCandidates(html, baseUrl, env) {
     const attrs = {};
     for (const am of tag.matchAll(/([a-zA-Z0-9_:-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/g)) attrs[am[1].toLowerCase()] = (am[3] !== undefined ? am[3] : am[4] !== undefined ? am[4] : am[5] || "");
     const slot = builderSlotName(attrs);
-    const src = attrs["data-orig-file"] || attrs["data-large-file"] || attrs["data-lazy-src"] || attrs["data-src"] || attrs["data-original"] || pickSrcset(attrs["data-srcset"] || attrs["data-lazy-srcset"]) || pickSrcset(attrs.srcset) || attrs.src;
+    const src = attrs["data-orig-file"] || attrs["data-large-file"] || attrs["data-large_image"] || attrs["data-lazy-src"] || attrs["data-src"] || attrs["data-original"] || attrs["data-bg"] || attrs["data-background"] || pickSrcset(attrs["data-srcset"] || attrs["data-lazy-srcset"]) || pickSrcset(attrs.srcset) || attrs.src;
     if (!src || /^data:/i.test(src)) continue;
     const w = safeNumber(attrs.width), h = safeNumber(attrs.height);
     if ((w && w <= 2) || (h && h <= 2)) { excluded.push("tracking-pixel"); continue; }
@@ -1696,7 +1723,7 @@ function verificationView(task, market, vIndex, env) {
   // 2.3.1: an https:// scheme is NOT proof of health. The stored verification record is the only source of truth
   // for every market URL (HTTP or HTTPS). A known failure is never overridden by the scheme.
   const rec = vIndex && vIndex.entries ? vIndex.entries[`${task.id}::${market}`] : null;
-  if (rec && rec.original_url === url) {
+  if (rec && sameWebsite(rec.original_url, url)) {
     const base = { checked_at: rec.checked_at || null, http_status: rec.http_status || null, response_ms: rec.response_ms === undefined ? null : rec.response_ms, reason: rec.reason || null, attempts: rec.attempts || 0, next_attempt_at: rec.next_attempt_at || null, embed: rec.embed || null, embed_reason: rec.embed_reason || null };
     if (rec.status === "verified" && isEmbeddableUrl(rec.verified_url, env)) return Object.assign({ status: "verified", https_url: rec.verified_url }, base);
     if (rec.status === "failed") return Object.assign({ status: "failed", https_url: null, category: failureCategory(rec.reason) }, base);
@@ -1722,7 +1749,7 @@ function heroView(task, market, hIndex, verify, env) {
   }
   const diag = entry ? { reason: entry.reason || null, attempts: entry.attempts || 0, checked_at: entry.checked_at || null, next_attempt_at: entry.next_attempt_at || null } : {};
   if (entry && entry.state === "review") return Object.assign({ state: "review" }, diag, { reason: entry.reason || "AMBIGUOUS" });
-  if (entry && entry.state === "unavailable" && entry.website_url === url) return Object.assign({ state: "unavailable" }, diag, { next_attempt_at: entry.checked_at ? new Date(Date.parse(entry.checked_at) + 3 * 86400000).toISOString() : null });
+  if (entry && entry.state === "unavailable" && sameWebsite(entry.website_url, url)) return Object.assign({ state: "unavailable" }, diag, { next_attempt_at: entry.checked_at ? new Date(Date.parse(entry.checked_at) + 3 * 86400000).toISOString() : null });
   if (entry && entry.state === "importing" && entry.claimed_at && Date.now() - Date.parse(entry.claimed_at) < 10 * 60000) return { state: "importing" };
   if (verify.status === "failed") return { state: "unavailable", reason: "HTTPS_UNAVAILABLE", next_attempt_at: verify.next_attempt_at || null };
   if (entry && entry.state === "pending" && entry.attempts > 0 && entry.next_attempt_at && Date.parse(entry.next_attempt_at) > Date.now()) return Object.assign({ state: "retry" }, diag);
@@ -1763,7 +1790,7 @@ function encodeH(e, taskKey) {
   // read a 2.3 index after a rollback and 2.3 reads every existing 2.2 entry exactly as before.
   const stdKey = e.format ? `heroes/${id}/${market}/original.${e.format}` : null;
   const stdThumb = `thumbnails/${id}/${market}/thumbnail.webp`;
-  return { s: H_CODE[e.state] || e.state, k: e.key && e.key !== stdKey ? e.key : undefined, f: e.format || undefined, z: e.size || undefined, t: e.thumb_key ? (e.thumb_key === stdThumb ? 1 : e.thumb_key) : undefined, hs: e.hash || undefined, wd: e.width || undefined, ht: e.height || undefined, u: e.source_url || undefined, w: e.website_url || undefined, d: sec(e.updated_at), c: sec(e.checked_at), me: e.method || undefined, mk: e.markup_source || undefined, sl: e.slot || undefined, a: e.attempts || undefined, n: sec(e.next_attempt_at), r: e.reason || undefined, ca: sec(e.claimed_at), e: e.excluded || undefined, x: e.retry_requested ? 1 : undefined, cf: typeof e.confidence === "number" ? Math.round(e.confidence * 100) : undefined, mn: e.manual ? 1 : undefined, sp: e.suspect ? 1 : undefined, as: sec(e.assessed_at), sf: e.shared_from || undefined, pk: e.previous_key || undefined };
+  return { s: H_CODE[e.state] || e.state, k: e.key && e.key !== stdKey ? e.key : undefined, f: e.format || undefined, z: e.size || undefined, t: e.thumb_key ? (e.thumb_key === stdThumb ? 1 : e.thumb_key) : undefined, hs: e.hash || undefined, wd: e.width || undefined, ht: e.height || undefined, u: e.source_url || undefined, w: e.website_url || undefined, d: sec(e.updated_at), c: sec(e.checked_at), me: e.method || undefined, mk: e.markup_source || undefined, sl: e.slot || undefined, a: e.attempts || undefined, n: sec(e.next_attempt_at), r: e.reason || undefined, ca: sec(e.claimed_at), e: e.excluded || undefined, x: e.retry_requested ? 1 : undefined, cf: typeof e.confidence === "number" ? Math.round(e.confidence * 100) : undefined, mn: e.manual ? 1 : undefined, sp: e.suspect ? 1 : undefined, as: sec(e.assessed_at), sf: e.shared_from || undefined, pk: e.previous_key || undefined, lv: e.logic || undefined };
 }
 function decodeH(c, taskKey) {
   if (!c || c.state !== undefined) return c;
@@ -1771,7 +1798,7 @@ function decodeH(c, taskKey) {
   const state = H_NAME[c.s] || c.s;
   const format = c.f || null;
   const key = c.k || (state === "available" && format ? `heroes/${id}/${market}/original.${format}` : null);
-  return { state, key, format, hash: c.hs || null, width: c.wd || null, height: c.ht || null, content_type: format ? `image/${format === "jpg" ? "jpeg" : format}` : null, size: c.z || null, thumb_key: c.t === 1 ? `thumbnails/${id}/${market}/thumbnail.webp` : (c.t || null), source_url: c.u || null, website_url: c.w || null, updated_at: iso(c.d), checked_at: iso(c.c), method: c.me || null, markup_source: c.mk || null, slot: c.sl || null, attempts: c.a || 0, next_attempt_at: iso(c.n), reason: c.r || null, claimed_at: iso(c.ca), excluded: c.e || 0, retry_requested: Boolean(c.x), confidence: c.cf !== undefined ? c.cf / 100 : null, manual: Boolean(c.mn), suspect: Boolean(c.sp), assessed_at: iso(c.as), shared_from: c.sf || null, previous_key: c.pk || null };
+  return { state, key, format, hash: c.hs || null, width: c.wd || null, height: c.ht || null, content_type: format ? `image/${format === "jpg" ? "jpeg" : format}` : null, size: c.z || null, thumb_key: c.t === 1 ? `thumbnails/${id}/${market}/thumbnail.webp` : (c.t || null), source_url: c.u || null, website_url: c.w || null, updated_at: iso(c.d), checked_at: iso(c.c), method: c.me || null, markup_source: c.mk || null, slot: c.sl || null, attempts: c.a || 0, next_attempt_at: iso(c.n), reason: c.r || null, claimed_at: iso(c.ca), excluded: c.e || 0, retry_requested: Boolean(c.x), confidence: c.cf !== undefined ? c.cf / 100 : null, manual: Boolean(c.mn), suspect: Boolean(c.sp), assessed_at: iso(c.as), shared_from: c.sf || null, previous_key: c.pk || null, logic: c.lv || 0 };
 }
 function decodeIndex(data, kind, env) {
   if (!data || !data.entries) return { version: "0", entries: {} };
@@ -1815,7 +1842,7 @@ async function runPool(items, concurrency, fn) {
 const VERIFY_BACKOFF_MS = [60 * 60000, 6 * 3600000, 24 * 3600000];
 function failedRecheckMs(env) { return numEnv(env, "VERIFY_FAILED_RECHECK_HOURS", 24, 1, 720) * 3600000; }
 function verificationDue(task, market, url, rec, env, now) {
-  if (!rec || rec.original_url !== url) return true;
+  if (!rec || !sameWebsite(rec.original_url, url)) return true;
   if (rec.retry_requested) return true;
   if (rec.status === "verified") return now - Date.parse(rec.checked_at || 0) > numEnv(env, "VERIFY_TTL_HOURS", 168, 1, 2160) * 3600000;
   // Failed links are rechecked on a schedule (sites get repaired); default every 24 hours.
@@ -1836,7 +1863,7 @@ async function verificationPhase(tick) {
   const freshByUrl = new Map();
   for (const k in index.entries) {
     const e = index.entries[k];
-    if (e && e.status === "verified" && e.original_url && now - Date.parse(e.checked_at || 0) <= ttlMs && !freshByUrl.has(e.original_url)) freshByUrl.set(e.original_url, e);
+    if (e && e.status === "verified" && e.original_url && now - Date.parse(e.checked_at || 0) <= ttlMs && !freshByUrl.has(websiteKey(e.original_url))) freshByUrl.set(websiteKey(e.original_url), e);
   }
   const groups = new Map();
   let eligible = 0, runningDue = 0;
@@ -1852,9 +1879,10 @@ async function verificationPhase(tick) {
       if (!verificationDue(task, market, url, rec, env, now)) continue;
       const priority = viewed.has(key) ? -1 : priorityOf(task.status, task.updated_ms);
       if (normStatus(task.status) === "RUNNING") runningDue += 1;
-      const lastTry = rec && rec.original_url === url ? Date.parse(rec.checked_at || 0) || 0 : 0;
-      let g = groups.get(url);
-      if (!g) { g = { url, items: [], priority, lastTry, updated: task.updated_ms || 0 }; groups.set(url, g); }
+      const lastTry = rec && sameWebsite(rec.original_url, url) ? Date.parse(rec.checked_at || 0) || 0 : 0;
+      const groupKey = websiteKey(url);
+      let g = groups.get(groupKey);
+      if (!g) { g = { url, items: [], priority, lastTry, updated: task.updated_ms || 0 }; groups.set(groupKey, g); }
       g.items.push({ task, market, url, rec, key });
       if (priority < g.priority) g.priority = priority;
       if (lastTry < g.lastTry) g.lastTry = lastTry;
@@ -1871,7 +1899,7 @@ async function verificationPhase(tick) {
   let reused = 0;
   const pending = [];
   for (const g of due) {
-    const fresh = freshByUrl.get(g.url);
+    const fresh = freshByUrl.get(websiteKey(g.url));
     if (fresh && canSpend(tick, 0.02)) {
       for (const it of g.items) { changes[it.key] = { original_url: it.url, status: "verified", verified_url: fresh.verified_url, http_status: fresh.http_status, response_ms: fresh.response_ms, reason: null, checked_at: fresh.checked_at, attempts: 0, next_attempt_at: null, embed: fresh.embed || null, embed_reason: fresh.embed_reason || null }; reused += 1; }
       spend(tick, 0.02);
@@ -1903,7 +1931,7 @@ async function verificationPhase(tick) {
     spend(tick, COST.verifyLink);
     if (check.verified) ok += 1; else fail += 1;
     for (const it of g.items) {
-      const prevAttempts = it.rec && it.rec.original_url === it.url && !it.rec.retry_requested ? it.rec.attempts || 0 : 0;
+      const prevAttempts = it.rec && sameWebsite(it.rec.original_url, it.url) && !it.rec.retry_requested ? it.rec.attempts || 0 : 0;
       const failedNow = prevAttempts + 1 >= VERIFY_BACKOFF_MS.length + 1;
       const at = new Date().toISOString();
       const record = {
@@ -1916,7 +1944,7 @@ async function verificationPhase(tick) {
         embed: check.embed || null, embed_reason: check.embedReason || null
       };
       await writeJson(bucket, `verification/${it.task.id}/${it.market}.json`, record);
-      const was = it.rec && it.rec.original_url === it.url ? it.rec.status : null;
+      const was = it.rec && sameWebsite(it.rec.original_url, it.url) ? it.rec.status : null;
       if (was === "verified" && record.status !== "verified") note(tick, { kind: "availability_lost", task_id: it.task.id, market: it.market, reason: record.reason });
       else if ((was === "failed" || was === "retry") && record.status === "verified") note(tick, { kind: "availability_restored", task_id: it.task.id, market: it.market });
       changes[it.key] = { original_url: record.original_url, status: record.status, verified_url: record.verified_url, http_status: record.http_status, response_ms: record.response_ms, reason: record.reason, checked_at: at, attempts: record.attempts, next_attempt_at: record.next_attempt_at, embed: record.embed, embed_reason: record.embed_reason };
@@ -2056,6 +2084,7 @@ const HERO_RETRY_MS = [30 * 60000, 6 * 3600000, 24 * 3600000];
 /* Confidence model (0–1). Images stored before 2.3.3 get the value implied by the rule that selected them. */
 const HERO_CONF = { "builder-hero-slot": 0.95, "dominant-hero": 0.75, "first-large-image": 0.6, "single-candidate": 0.55, "open-graph-only": 0.4, "alternate-candidate": 0.3, "same-creative": 0.7, "legacy-import": 0.5 };
 const HERO_STORE_MIN = 0.5, HERO_REPLACE_MIN = 0.8;
+const HERO_LOGIC = 2; // 2.4.1. Failed jobs stored by older logic are retried once; successful images are not reset.
 function heroIsManual(e) { return Boolean(e && (e.manual || /^admin-/.test(String(e.method || "")))); }
 function heroConfidence(e) {
   if (!e) return 0;
@@ -2068,7 +2097,9 @@ function heroWeak(e) { return Boolean(e && e.state === "available" && !heroIsMan
 function heroDue(entry, url, now, env) {
   if (!entry) return true;
   if (entry.retry_requested) return true;
-  if (entry.website_url && entry.website_url !== url) return true;
+  if (entry.website_url && !sameWebsite(entry.website_url, url)) return true;
+  // Older extraction (before HTTP-image upgrade and the HTTPS-queue decoupling) left recoverable failures. One retry, then normal backoff.
+  if ((entry.logic || 0) < HERO_LOGIC && entry.state !== "available" && !heroIsManual(entry)) return true;
   if (entry.state === "available") {
     if (heroIsManual(entry)) return false;                     // administrator choices are never re-extracted (missing objects are still repaired)
     if (!entry.assessed_at && heroWeak(entry)) return true;    // images chosen by weaker rules are reassessed (rotating, batch-limited)
@@ -2131,8 +2162,11 @@ async function heroPhase(tick) {
       const isRepair = repair.has(key);
       if (!isRepair && !heroDue(entry, url, now, env)) continue;
       const verify = verificationView(task, market, vIndex, env);
-      if (!verify.https_url) continue;
-      const hasImage = entry && entry.state === "available" && entry.key && (!entry.website_url || entry.website_url === url);
+      // 2.4: hero extraction no longer waits for the HTTPS verification queue (871 never-checked links were never imaged).
+      // The landing page is fetched over HTTPS on an approved domain; a successful extraction is itself evidence the page answers.
+      const landing = verify.https_url || (domainStateOf(url, env) === "approved" ? httpsCandidateFrom(url, env) : null);
+      if (!landing) continue;
+      const hasImage = entry && entry.state === "available" && entry.key && sameWebsite(entry.website_url, url);
       // 0 viewed/repair · 1 RUNNING without image · 2 RUNNING low-confidence image · 3 READY without · 4 PAUSE without ·
       // 5 other built without · 6 READY/PAUSE/other low-confidence · 7 periodic reassessment of confident images
       let cls;
@@ -2140,7 +2174,7 @@ async function heroPhase(tick) {
       else if (!hasImage) cls = st === "RUNNING" ? 1 : st === "READY" ? 3 : st === "PAUSE" ? 4 : 5;
       else if (heroWeak(entry)) cls = st === "RUNNING" ? 2 : 6;
       else cls = 7;
-      due.push({ task, market, url, landing: verify.https_url, entry, repair: isRepair, cls, recent: st === "RUNNING" && task.updated_ms && now - task.updated_ms < 7 * 86400000 ? 0 : 1, last: entry ? Date.parse(entry.assessed_at || entry.checked_at || 0) || 0 : 0 });
+      due.push({ task, market, url, landing, entry, repair: isRepair, cls, recent: st === "RUNNING" && task.updated_ms && now - task.updated_ms < 7 * 86400000 ? 0 : 1, last: entry ? Date.parse(entry.assessed_at || entry.checked_at || 0) || 0 : 0 });
     }
   }
   due.sort((a, b) => a.cls - b.cls || a.recent - b.recent || (a.entry ? 1 : 0) - (b.entry ? 1 : 0) || a.last - b.last || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
@@ -2159,7 +2193,7 @@ async function heroPhase(tick) {
     if (Date.now() > tick.deadline - 5000) return;
     const key = `${item.task.id}::${item.market}`;
     const other = item.market === "MY" ? "SG" : "MY";
-    const sameSite = item.entry && (!item.entry.website_url || item.entry.website_url === item.url);
+    const sameSite = item.entry && sameWebsite(item.entry.website_url, item.url);
     const prev = item.entry && sameSite && (item.entry.state === "available" || !item.entry.retry_requested) ? item.entry : null;
     const keepImage = prev && prev.state === "available" && prev.key ? prev : null;
     const manualOld = item.entry && item.entry.state === "available" && item.entry.key && heroIsManual(item.entry) ? item.entry : null;
@@ -2172,7 +2206,7 @@ async function heroPhase(tick) {
       const choice = chooseHero(candidates);
       const conf = choice.decision === "auto" ? choice.confidence || 0 : 0;
       if (manualOld) {   // administrator choice: never replaced automatically; flagged when the website link changed
-        changes[key] = Object.assign({}, manualOld, { checked_at: stamp, assessed_at: stamp, website_url: item.url, retry_requested: false, suspect: Boolean(item.entry.website_url && item.entry.website_url !== item.url) });
+        changes[key] = Object.assign({}, manualOld, { checked_at: stamp, assessed_at: stamp, website_url: item.url, retry_requested: false, suspect: Boolean(item.entry.website_url && !sameWebsite(item.entry.website_url, item.url)) });
         return;
       }
       if (choice.decision === "auto" && keepImage && keepImage.source_url === choice.pick.url && !item.repair) {
@@ -2251,6 +2285,7 @@ async function heroPhase(tick) {
     if (c && c.candidates && c.candidates.length) await writeJson(bucket, `state/hero-review/${k.replace("::", "-")}.json`, { candidates: c.candidates, checked_at: c.checked_at || null });
     if (c) delete c.candidates;
   }
+  for (const ck of Object.keys(changes)) if (changes[ck] && typeof changes[ck] === "object") changes[ck].logic = HERO_LOGIC;
   const committed = await commitIndex(bucket, KEYS.heroIndex, changes, env, index);
   if (committed) tick.hIndex = committed;
   await renewLock(bucket, tick.lock);
@@ -2536,7 +2571,8 @@ function runTick(env, opts) {
           if (pubMeta.publicSig !== "off") { await clearPublicFeed(tick); tick.metaPatch.publicSig = "off"; }
         } else {
           const structural = (pubMeta.dataVersion || "") + "|" + domainState.version;
-          const pubSig = structural + "|" + (tick.metaPatch.stateVersion || pubMeta.stateVersion || "0");
+          const adminView = (pubMeta.viewVersions && pubMeta.viewVersions.admin) || "";
+          const pubSig = structural + "|" + adminView + "|" + (tick.metaPatch.stateVersion || pubMeta.stateVersion || "0");
           const prevStructural = String(pubMeta.publicSig || "").split("|").slice(0, 2).join("|");
           const lastAt = pubMeta.publicUpdatedAt ? Date.parse(pubMeta.publicUpdatedAt) : 0;
           const due = pubMeta.publicSig !== pubSig && (structural !== prevStructural || limits.mode === "paid" || Date.now() - lastAt >= 10 * 60000);
@@ -2558,45 +2594,6 @@ function runTick(env, opts) {
   return activeTick;
 }
 
-/* ---------------- Quick QA persistence (private R2, per product and market) ---------------- */
-const QA_CHECK_KEYS = ["open", "hero", "mobile", "product", "form", "market"];
-const QA_VALUES = new Set(["pass", "issue", "na"]);
-function qaKey(taskId, market) { return `state/qa/${taskId}-${market}.json`; }
-async function handleQaReviews(request, env, url) {
-  const user = await authed(request, env);
-  assertRecordRoleMapping(user);
-  const bucket = assetBucket(env);
-  if (!bucket) throw new WorkerError(503, "R2_NOT_CONFIGURED", "Storage is not configured.");
-  if (request.method === "POST") {
-    let body = {};
-    try { body = await request.json(); } catch (err) { throw new WorkerError(400, "INVALID_BODY", "JSON body required."); }
-    const taskId = String(body.taskId || body.id || "").trim();
-    const market = String(body.market || "MY").toUpperCase() === "SG" ? "SG" : "MY";
-    const task = await getTaskRecord(env, taskId);
-    if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted.");
-    const urlOnMarket = marketUrl(task, market);
-    if (!urlOnMarket) throw new WorkerError(422, "QA_NO_URL", "This product has no website link for the selected market.");
-    const checks = {};
-    const rawChecks = body.checks && typeof body.checks === "object" ? body.checks : {};
-    QA_CHECK_KEYS.forEach((k) => { if (QA_VALUES.has(rawChecks[k])) checks[k] = rawChecks[k]; });
-    const rec = {
-      taskId: task.id, product: task.name, market, url: urlOnMarket,
-      websiteVersion: task.date_updated || null, checks, notes: safeText(body.notes, 2000),
-      reviewedBy: safeText(user.name || "admin", 120), reviewedAt: new Date().toISOString(), version: VERSION
-    };
-    await writeJson(bucket, qaKey(task.id, market), rec);
-    return json({ success: true, review: rec }, 200);
-  }
-  const idParam = String(url.searchParams.get("id") || "").trim();
-  if (idParam) {
-    const task = await getTaskRecord(env, idParam);
-    if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted.");
-    const out = {};
-    for (const m of ["MY", "SG"]) out[m] = (await readJson(bucket, qaKey(task.id, m))).data || null;
-    return json({ success: true, taskId: task.id, reviews: out }, 200);
-  }
-  return json({ success: true, reviews: {} }, 200);
-}
 
 /* Administrator manual original-image upload (multipart/form-data `file` or JSON dataBase64). Stored bytes are validated. */
 async function handleHeroUpload(request, env, ctx) {
@@ -2730,8 +2727,11 @@ async function publicPhase(tick, opts) {
   spend(tick, namesRead.kb * COST.parsePerKB);
   let names = (namesRead.data && namesRead.data.names) || null;
   const adminVersion = (meta.viewVersions && meta.viewVersions.admin) || meta.version || null;
+  // 2.4.1: refresh whenever the admin view changed, not only when a name is missing. A renamed or
+  // re-categorised RUNNING product already has a cached name, so the old condition left the public catalogue stale.
+  const staleNames = !namesRead.data || namesRead.data.viewVersion !== adminVersion;
   const missing = running.some((t) => !(names && names[t.id]));
-  if (!names || (missing && namesRead.data.viewVersion !== adminVersion)) {
+  if (!names || staleNames || missing) {
     const sizeKb = ((meta.viewSizes && meta.viewSizes.admin) || 600 * 1024) / 1024;
     if (tick.limits.mode === "paid" || opts && opts.queuesOnly || canSpend(tick, sizeKb * COST.parsePerKB + 0.3)) {
       const viewObj = await bucket.get("snapshot/views/admin.json");
@@ -2757,19 +2757,25 @@ async function publicPhase(tick, opts) {
     if (!nm || !nm[0]) { awaitingName += 1; continue; }
     const pid = await publicPid(t.id);
     const heM = hIndex.entries && hIndex.entries[`${t.id}::MY`], heS = hIndex.entries && hIndex.entries[`${t.id}::SG`];
-    const okM = heM && heM.state === "available" && heM.key && (!heM.website_url || heM.website_url === t.my_link);
-    const okS = heS && heS.state === "available" && heS.key && (!heS.website_url || heS.website_url === t.sg_link);
+    const okM = heM && heM.state === "available" && heM.key && sameWebsite(heM.website_url, t.my_link);
+    const okS = heS && heS.state === "available" && heS.key && sameWebsite(heS.website_url, t.sg_link);
     const use = okM ? heM : okS ? heS : null;
     if (use) images[pid] = { key: use.key, ct: use.content_type || (use.format === "png" ? "image/png" : use.format === "jpg" ? "image/jpeg" : use.format === "avif" ? "image/avif" : "image/webp") };
     const markets = {};
-    Object.keys(d.markets).forEach((m) => { markets[m] = { url: d.markets[m] }; });
+    Object.keys(d.markets).forEach((m) => {
+      const embed = d.states[m] && d.states[m].embed;
+      markets[m] = { url: d.markets[m], embed: embed === "restricted" || embed === "allowed" ? embed : "unconfirmed" };
+    });
     products.push({ pid, name: nm[0], category: nm[1] || "", markets, available: Object.keys(markets), image: Boolean(use), heroMarket: use ? (use === heM ? "MY" : "SG") : null });
   }
   spend(tick, running.length * 0.004 + products.length * 0.003);
   products.sort((a, b) => a.name.localeCompare(b.name));
   const nowIso = new Date().toISOString();
-  await writeJson(bucket, KEYS.publicCatalogue, { schema: 1, enabled: true, policy: "RUNNING", updatedAt: nowIso, products });
-  await writeJson(bucket, KEYS.publicImages, { schema: 1, updatedAt: nowIso, images });
+  const generation = nowIso;
+  // Catalogue first: a removed product stops being public before its image mapping is dropped.
+  // The public Worker serves an image only when both files carry this same generation.
+  await writeJson(bucket, KEYS.publicCatalogue, { schema: 2, enabled: true, policy: "RUNNING", generation, updatedAt: nowIso, products });
+  await writeJson(bucket, KEYS.publicImages, { schema: 2, generation, updatedAt: nowIso, images });
   tick.metaPatch.publicUpdatedAt = nowIso;
   tick.metaPatch.publicCount = products.length;
   tick.result.publicPublished = products.length;
@@ -3478,7 +3484,10 @@ async function handleCustomerView(request, env) {
     // Customer-safe fields only: no employees, SKU, cost, ClickUp IDs or internal notes.
     products.push({ ref: (await sha("c:" + t.id)).slice(0, 12), id: t.id, name: t.name, category: t.niche || null, markets });
   }
-  return json({ success: true, mode: "demo", note: "Authenticated demonstration of the customer catalogue. Not public.", count: products.length, products }, 200);
+  const bucket = assetBucket(env);
+  const feed = bucket ? (await readJson(bucket, KEYS.publicCatalogue)).data : null;
+  const published = feed && feed.enabled !== false && Array.isArray(feed.products) ? feed.products.length : 0;
+  return json({ success: true, mode: "demo", note: "Authenticated demonstration of the customer catalogue. Not public.", count: products.length, products, publishedCount: published, feedUpdatedAt: feed ? feed.updatedAt || null : null, feedGeneration: feed ? feed.generation || null : null }, 200);
 }
 
 /* ---- measured queue throughput for remaining-work estimates (no invented estimates) ---- */
@@ -3555,7 +3564,7 @@ async function handleAdminOverview(request, env) {
         if (!url || domainStateOf(url, env) !== "approved") continue;
         q.eligibleLinks += 1;
         const rec = vIndex.entries && vIndex.entries[`${t.id}::${m}`];
-        const fresh = Boolean(rec && rec.original_url === url);
+        const fresh = Boolean(rec && sameWebsite(rec.original_url, url));
         if (!fresh) q.neverChecked += 1; else if (rec.status === "retry") q.retryScheduled += 1; else if (rec.status === "failed") q.failed += 1; else if (rec.status === "verified") q.verified += 1;
         if (verificationDue(t, m, url, rec, env, nowMs)) {
           q.dueNow += 1;
@@ -3572,7 +3581,7 @@ async function handleAdminOverview(request, env) {
     const d = publicationDecision(t, vIndex, env);
     if (d.publish) {
       pub.runningWithVerified += 1; pub.eligible += 1;
-      const hasHero = ["MY", "SG"].some((m) => { const e = hIndex.entries && hIndex.entries[`${t.id}::${m}`]; return e && e.state === "available" && e.key && (!e.website_url || e.website_url === marketUrl(t, m)); });
+      const hasHero = ["MY", "SG"].some((m) => { const e = hIndex.entries && hIndex.entries[`${t.id}::${m}`]; return e && e.state === "available" && e.key && sameWebsite(e.website_url, marketUrl(t, m)); });
       if (hasHero) pub.withHero += 1; else pub.withoutHero += 1;
       continue;
     }
@@ -3584,6 +3593,9 @@ async function handleAdminOverview(request, env) {
   const feedDoc = (await readJson(bucket, KEYS.publicCatalogue)).data;
   pub.publishedInFeed = feedDoc && feedDoc.enabled !== false ? (feedDoc.products || []).length : 0;
   pub.feedUpdatedAt = feedDoc ? feedDoc.updatedAt || null : null;
+  pub.feedGeneration = feedDoc ? feedDoc.generation || null : null;
+  pub.imagesGeneration = ((await readJson(bucket, KEYS.publicImages)).data || {}).generation || null;
+  pub.generationsMatch = !pub.feedGeneration || pub.feedGeneration === pub.imagesGeneration;
   pub.excludedCount = pub.running - pub.eligible;
   const lt = (meta && meta.lastTick) || {};
   q.lastRun = { at: (meta && meta.lastTickAt) || null, processed: lt.verified || 0, requests: lt.verifyRequests || 0, ok: lt.verifyOk || 0, fail: lt.verifyFail || 0, reused: lt.verifyReused || 0, stop: lt.verifyStop || null, limit: lt.verifyLimit === undefined ? null : lt.verifyLimit, backlog: lt.verifyBacklog === undefined ? null : lt.verifyBacklog, cpuEstimateMs: lt.cpuEstimateMs || null, heroes: lt.heroes || 0, heroBacklog: lt.heroBacklog === undefined ? null : lt.heroBacklog };
@@ -3676,7 +3688,6 @@ export default {
         if (path === "/api/fh/private/task" && method === "GET") return await handleTaskDetail(request, env, url);
         if (path === "/api/fh/private/meta" && method === "GET") return await handleMeta(request, env);
         if (path === "/api/fh/private/assets" && method === "GET") return await handleAssetLibrary(request, env);
-        if (path === "/api/fh/private/qa" && (method === "GET" || method === "POST")) return await handleQaReviews(request, env, url);
         if (path === "/api/fh/private/hero/upload" && method === "POST") return await handleHeroUpload(request, env, ctx);
         if (path === "/api/fh/private/hero/retry-one" && method === "POST") return await handleHeroRetryOne(request, env, ctx);
         if (path === "/api/fh/private/hero/confirm" && method === "POST") return await handleHeroConfirm(request, env, ctx);
@@ -3693,6 +3704,9 @@ export default {
         if (path === "/api/fh/private/admin/retry" && method === "POST") return await handleAdminRetry(request, env, ctx);
         return jsonError(method === "GET" ? 404 : 405, method === "GET" ? "NOT_FOUND" : "METHOD_NOT_ALLOWED", "Endpoint not approved.");
       }
+
+      /* 2.4: Quick QA was removed. Legacy bookmarks go to the Website Directory (the destination is still Access-protected). */
+      if (path === "/qa.html" || path === "/qa") return Response.redirect(new URL("/websites.html", request.url).toString(), 302);
 
       /* Protected employee pages and private script assets */
       const pageRoles = PRIVATE_PAGE_ROLES[path];
@@ -3726,3 +3740,4 @@ export default {
     ctx.waitUntil(runScheduledTick(env, { source: "cron", budgetMs: numEnv(env, "TICK_BUDGET_MS", 25000, 5000, 600000) }).catch(() => {}));
   }
 };
+export { websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, HERO_LOGIC };

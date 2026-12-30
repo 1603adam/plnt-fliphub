@@ -1,35 +1,28 @@
 # PLNT FlipHub — project state
 
-_Last updated: 30 Dec 2026 — version **2.3.3** (targeted production fix; prepared in a sandbox, not deployed by this session)._
+_Last updated: 30 Dec 2026 — version **2.4.1** (completion and reliability). Prepared in a sandbox; deployment and production R2 verification are still pending. See `COMPLETION_2.4.1.md`._
 _No tokens, passwords, cookies or employee e-mails are stored in this repository._
 
-## Production observations that drove 2.3.3 (reported by the administrator, not measured here)
-929 tasks · 1,638 links · 454 built products · 90 published · 192 verified · 542 pending · 871 not checked · 21 failed ·
-160 stored heroes · 1,858 asset records. Root causes and fixes: `CHANGELOG.md` (2.3.3).
-
 ## Architecture (unchanged)
-- `integration/worker.js` — private Worker `plnt-fliphub-api` (Access, ClickUp GET-only, R2 `FLIPHUB_ASSETS`, cron */5).
-- `integration/public-worker.js` + `wrangler.public.jsonc` + `public-portal/` — public Worker `plnt-fliphub-public`.
-- `frontend/` — employee app (HTML5, CSS3, vanilla JS). `tests/` — mock harness, Node suites, Chromium suites.
+- `integration/worker.js` — private Worker `plnt-fliphub-api` (Cloudflare Access, ClickUp GET-only, R2 `FLIPHUB_ASSETS`, cron every 5 minutes).
+- `integration/public-worker.js` + `wrangler.public.jsonc` + `public-portal/` — public Worker `plnt-fliphub-public` (no login, sanitised RUNNING catalogue only).
+- `frontend/` — employee app (HTML5, CSS3, vanilla JS). Quick QA was removed in 2.4.0.
+- `tests/` — mock harness (2.3.x suites), `real-landing-pages.mjs` (live landing-page check, 2.4.0).
+- `src/`, `package.json`, `next.config.ts` — Next.js release-package page only (not served by Cloudflare).
 
-## Verification status (local mocks + real Chromium; NOT production)
-Node 70/70 (worker 21, free-plan 9, v23 11, v231 15, v232 7, v233 7) · browser 76/76 + 42/42 + 17/17.
+## Verified where (2.4.0)
+| Area | Implemented | Tested locally | Tested against real landing pages | Needs production deployment |
+|---|---|---|---|---|
+| Hero extraction (`http://` upgrade, extraction decoupled from HTTPS verification) | yes | syntax, logic | 12 / 12 markets HERO-OK (7 products) | yes (private Worker) |
+| Quick QA removal and `/qa.html` redirect | yes | runtime load, routing | — | yes |
+| Customer Portal MY/SG switch, categories, grid | yes | syntax, logic | — | yes (public Worker) |
+| Stored-hero and publication URL comparison | yes | logic | — | yes |
 
-## New R2 objects / fields (created automatically, nothing deleted)
-`state/public-names.json`; hero index fields `cf` (confidence), `mn` (manual), `sp` (suspect), `as` (assessed),
-`sf` (shared from), `pk` (previous key); verification records keep `reason` and add `category`.
+Full detail: `STABILISATION_2.4.0.md`.
 
-## Configuration
-Unchanged: `PUBLIC_AUTO_PUBLISH`, secrets, bindings, cron. Optional new variables (private Worker):
-`HERO_REASSESS_DAYS` (21), `HERO_REASSESS_WEAK_DAYS` (7).
-
-## After deploying — read these numbers in Integration (do not estimate them)
-| Item | Where |
-|---|---|
-| Verification: eligible, never checked, due, retry, processed last run, stop reason | Integration → Verification queue |
-| Throughput + ETA (after ~30 min of runs) | Integration → Verification queue |
-| RUNNING / with verified market / published / excluded + reasons | Integration → Public customer catalogue |
-| Product coverage and market asset coverage | Asset Library |
+## Numbers
+- Not measured in this sandbox. Read them in **Integration** after deployment (ClickUp, HTTPS verification, hero processing, public publishing, scheduled processing).
+- Public catalogue observed on 30 Dec 2026 07:00 UTC (before 2.4.0): 124 published products, 43 with images, 81 without.
 
 ## Open items
 See `TODO.md`.

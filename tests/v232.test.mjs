@@ -207,25 +207,15 @@ test("hero recovery backoff: temporary source failures retry automatically; ambi
   assert.ok(cand.body.candidates.length >= 2, "Choose image lists page candidates (Luxana page data, not the empty shell)");
 });
 
-test("Quick QA: save and read reviews in private R2, scoped by role, no real-order side effects", async () => {
+test("Quick QA remains removed: the private review API is not available", async () => {
   const h = await fresh();
   await h.cron(); await settle(h, 2);
   const admin = (await api(h, "/api/fh/private/snapshot", "admin@plnt.test")).body.view.tasks;
   const t = admin.find((x) => x.status === "RUNNING" && x.markets.MY.url);
-  const save = await api(h, "/api/fh/private/qa", "admin@plnt.test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskId: t.id, market: "MY", checks: { open: "pass", hero: "issue", mobile: "na", product: "pass", form: "pass", market: "pass", bogus: "pass" }, notes: "Price typo on pack B" }) });
-  assert.equal(save.status, 200, save.text);
-  assert.equal(save.body.review.checks.hero, "issue");
-  assert.equal(save.body.review.checks.bogus, undefined, "unknown check keys are dropped");
-  assert.equal(save.body.review.notes, "Price typo on pack B");
-  assert.ok(h.bucket.textOf(`state/qa/${t.id}-MY.json`), "stored in private R2");
-  const read = await api(h, "/api/fh/private/qa?id=" + t.id, "admin@plnt.test");
-  assert.equal(read.status, 200);
-  assert.equal(read.body.reviews.MY.checks.open, "pass");
-  assert.equal(read.body.reviews.SG, null);
-  // role scoping: a marketer cannot read or write QA for another marketer's product
-  const other = admin.find((x) => x.markets.MY.url && !x.marketers.some((m) => m.key === "helmi"));
-  assert.equal((await api(h, "/api/fh/private/qa?id=" + other.id, "helmi@plnt.test")).status, 404);
-  assert.equal((await api(h, "/api/fh/private/qa", "helmi@plnt.test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskId: other.id, market: "MY", checks: { open: "pass" } }) })).status, 404);
-  assert.equal((await api(h, "/api/fh/private/qa?id=" + t.id)).status, 401, "no session → 401");
-  assert.equal(h.clickup.writeCalls().length, 0, "QA never writes to ClickUp");
+  const save = await api(h, "/api/fh/private/qa", "admin@plnt.test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskId: t.id, market: "MY", checks: { open: "pass" }, notes: "removed" }) });
+  assert.equal(save.status, 405, save.text);
+  assert.equal((await api(h, "/api/fh/private/qa?id=" + t.id, "admin@plnt.test")).status, 404);
+  assert.equal((await api(h, "/api/fh/private/qa?id=" + t.id)).status, 404, "removed endpoint, not a session challenge");
+  assert.equal(h.bucket.keys("state/qa/").length, 0, "nothing new is written for QA");
+  assert.equal(h.clickup.writeCalls().length, 0, "the removed endpoint never writes to ClickUp");
 });

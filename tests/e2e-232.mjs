@@ -98,14 +98,16 @@ const ready = "window.FH && FH.data && FH.data.getState().loaded && document.que
 /* ---------- 2. private routes stay protected (unauthenticated browser) ---------- */
 {
   const c = await ctxNew(); const p = await c.newPage();
-  for (const path of ["/dashboard.html", "/websites.html", "/assets.html", "/qa.html"]) {
+  for (const path of ["/dashboard.html", "/websites.html", "/assets.html"]) {
     const r = await p.goto(url + path);
     check("private page requires Cloudflare Access: " + path, r.status() === 401 || r.status() === 403, String(r.status()));
   }
+  const qaPage = await p.goto(url + "/qa.html");
+  check("legacy Quick QA URL redirects toward the Website Directory", /websites\.html/.test(p.url()), p.url() + " " + qaPage.status());
   const apiRes = await p.evaluate(async (u) => { const r = await fetch(u + "/api/fh/private/snapshot"); return r.status; }, url);
   check("private API without session → 401", apiRes === 401, String(apiRes));
   const qaRes = await p.evaluate(async (u) => { const r = await fetch(u + "/api/fh/private/qa?id=x"); return r.status; }, url);
-  check("QA API without session → 401", qaRes === 401, String(qaRes));
+  check("removed Quick QA API is unavailable", qaRes === 404, String(qaRes));
   await c.close();
 }
 
@@ -147,24 +149,11 @@ const ready = "window.FH && FH.data && FH.data.getState().loaded && document.que
   const cmpOk = await p.evaluate(() => [...document.querySelectorAll("#cmp-task option")].every((o) => { const t = FH.data.getTaskById(o.value); return t && FH.eligibility.compareEligibility(t).ok && !/KILL|REQUEST|PLANNING|PENDING FORM/.test(t.status); }));
   check("Compare dropdown lists only eligible RUNNING/READY products with two verified distinct websites", cmpOk);
   check("Compare shows two equal panels (Malaysia / Singapore)", (await p.locator(".cmp2-panel").count()) === 2);
-  // Quick QA: save → navigate away → reopen keeps the review
-  const qaTask = await p.evaluate(() => FH.data.getTasks().find((t) => t.status === "RUNNING" && t.markets.MY.verify.status === "verified").id);
-  await p.goto(url + "/qa.html?id=" + qaTask + "&market=MY"); await p.waitForSelector('[data-qa-check="open"]', { timeout: 15000 });
-  await p.click('[data-qa-check="open"][data-qa-val="pass"]');
-  await p.click('[data-qa-check="product"][data-qa-val="issue"]');
-  await p.fill("#qa-notes", "Harga pakej B perlu dibetulkan");
-  p.on("response", (r) => { if (r.url().includes("/private/qa")) log.push("QA " + r.request().method() + " " + r.status()); });
-  await p.click("#qa-save");
-  await p.waitForFunction(() => { const el = document.querySelector("#qa-last-saved"); return el && /Last saved|Terakhir disimpan/.test(el.textContent || ""); }, null, { timeout: 15000 }).catch(async () => {
-    console.log("QA DEBUG toasts:", await p.evaluate(() => [...document.querySelectorAll(".toast")].map((e) => e.textContent)), "log:", log.filter((x) => /QA |PAGEERROR/.test(x)), "last:", await p.evaluate(() => (document.querySelector("#qa-last-saved") || {}).textContent), "saveBtn:", await p.evaluate(() => (document.querySelector("#qa-save") || {}).outerHTML));
-  });
-  check("Quick QA: Save review writes the result (confirmation shown)", true);
-  await p.goto(url + "/dashboard.html"); await p.waitForFunction(ready);
-  await p.goto(url + "/qa.html?id=" + qaTask + "&market=MY"); await p.waitForSelector('[data-qa-check="open"]', { timeout: 15000 });
-  await p.waitForFunction(() => document.querySelector('[data-qa-check="open"][data-qa-val="pass"]').classList.contains("is-active"), null, { timeout: 10000 }).catch(() => {});
-  const restored = await p.evaluate(() => ({ open: document.querySelector('[data-qa-check="open"][data-qa-val="pass"]').classList.contains("is-active"), product: document.querySelector('[data-qa-check="product"][data-qa-val="issue"]').classList.contains("is-active"), notes: document.querySelector("#qa-notes").value }));
-  check("Quick QA review persists after navigation and reopening", restored.open && restored.product && /pakej B/.test(restored.notes), JSON.stringify(restored));
-  check("Quick QA has six checks and an export button", (await p.locator("[data-qa-row]").count()) === 6 && (await p.locator("#qa-export").count()) === 1);
+  // Quick QA was removed. A signed-in bookmark must land on the Website Directory, with no QA controls left.
+  await p.goto(url + "/qa.html?id=legacy");
+  await p.waitForFunction(() => /websites\.html/.test(location.pathname), null, { timeout: 15000 });
+  check("signed-in Quick QA bookmark redirects to the Website Directory", /websites\.html/.test(p.url()));
+  check("no Quick QA controls remain in the employee shell", (await p.locator("[data-qa-check], #qa-save, a[href*='qa.html']").count()) === 0);
   // Asset Library: real statistics, coverage bar, filters, retry/choose actions
   await p.goto(url + "/assets.html"); await p.waitForSelector(".al-bar", { timeout: 20000 });
   const al = await p.evaluate(() => ({ pct: document.querySelector(".al-cov-pct").textContent, rows: document.querySelectorAll(".al-table tbody tr").length, retry: document.querySelectorAll("[data-al-retry]").length, tabs: document.querySelectorAll("[data-al-tab]").length }));

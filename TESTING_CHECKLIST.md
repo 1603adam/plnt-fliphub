@@ -1,4 +1,17 @@
-# Testing Checklist — PLNT FlipHub 2.3.3
+# Testing Checklist — PLNT FlipHub 2.4.1
+
+## 2.4.1 — tested in this sandbox (mocks; NOT production R2)
+- `cd tests && node --test --test-concurrency=1 v241.test.mjs` → **4/4**
+- `v233.test.mjs` → **7/7** · `v232.test.mjs` → **7/7** · `worker.test.mjs` → **21/21**
+- [x] Public rename and niche change update the same pid; PAUSE removes it; RUNNING publishes it again
+- [x] Trailing-slash URL change does not unpublish a verified product
+- [x] `www`, path case and query string stay distinct; unapproved `http://` image hosts are not upgraded
+- [x] Quick QA page redirects; GET API 404; POST API 405; `qa.js` is not served
+- [x] Translation completeness after the Customer View published-count string
+- [ ] Chromium suites (`e2e.mjs`, `e2e-232.mjs`, `e2e-233.mjs`) were updated for the QA removal and were **not run** (Playwright is not installed here)
+- [ ] Live ClickUp count, live R2 hero count and the public image percentage after deployment
+
+## 2.3.3 — historical
 
 ## 2.3.3 — tested locally (mocks at production size + real Chromium; NOT production)
 - `cd tests && node --test --test-concurrency=1 v231.test.mjs v232.test.mjs v233.test.mjs worker.test.mjs v23.test.mjs free-plan.test.mjs` → **70/70**

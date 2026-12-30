@@ -1,4 +1,21 @@
-# Deployment Checklist — PLNT FlipHub 2.3.3
+# Deployment Checklist — PLNT FlipHub 2.4.1
+
+## 2.4.1 — what to deploy
+**Both Workers need a redeploy.** No new bindings, secrets or variables. Do not delete R2 objects or reset synchronisation. `PUBLIC_AUTO_PUBLISH` stays as it is.
+
+```bat
+cd /d C:\Users\1603a\plnt-fliphub
+git add -A
+git commit -m "PLNT FlipHub 2.4.1"
+git push origin main
+npx wrangler deploy --config wrangler.public.jsonc
+```
+
+Push deploys the private Worker through GitHub Workers Builds. The public command is required because portal files changed.
+
+After deploy: `/api/fh/health` shows 2.4.1; `/qa.html` redirects; Integration hero backlog falls over subsequent cron runs; a ClickUp rename appears in the public catalogue without a duplicate card. Full checks: `COMPLETION_2.4.1.md` §5.
+
+## 2.3.3 — historical
 
 ## 2.3.3 — what to deploy
 **Both Workers need a redeploy.** No new bindings, secrets or variables are required; `PUBLIC_AUTO_PUBLISH` and every

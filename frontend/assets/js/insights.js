@@ -177,7 +177,7 @@
       var cats = {}; st.data.products.forEach(function (p) { if (p.category) cats[p.category] = 1; });
       var q = st.q.trim().toLowerCase();
       var list = st.data.products.filter(function (p) { return p.markets[st.market] && (!st.cat || p.category === st.cat) && (!q || p.name.toLowerCase().indexOf(q) >= 0); });
-      root.innerHTML = '<div class="cv-banner">' + U.icon("eye", "icon-sm") + "<span>" + esc(t("cv.banner")) + "</span></div>" + head(t("cv.title"), t("cv.count", { n: list.length })) +
+      root.innerHTML = '<div class="cv-banner">' + U.icon("eye", "icon-sm") + "<span>" + esc(t("cv.banner")) + (typeof st.data.publishedCount === "number" ? " " + esc(t("cv.published", { n: st.data.publishedCount })) : "") + "</span></div>" + head(t("cv.title"), t("cv.count", { n: list.length })) +
         '<div class="filterbar" role="search"><label class="search">' + U.icon("search", "icon-sm") + '<input type="search" id="cv-q" value="' + esc(st.q) + '" placeholder="' + esc(t("cv.search")) + '" aria-label="' + esc(t("cv.search")) + '"></label>' +
         '<select class="select" id="cv-cat" aria-label="' + esc(t("cv.category")) + '"><option value="">' + esc(t("cv.allCategories")) + "</option>" + Object.keys(cats).sort().map(function (c) { return '<option' + (c === st.cat ? " selected" : "") + ">" + esc(c) + "</option>"; }).join("") + "</select>" +
         '<div class="seg" role="group"><button type="button" class="seg-btn' + (st.market === "MY" ? " is-active" : "") + '" data-cv-m="MY">' + esc(t("market.MY")) + '</button><button type="button" class="seg-btn' + (st.market === "SG" ? " is-active" : "") + '" data-cv-m="SG">' + esc(t("market.SG")) + "</button></div></div>" +

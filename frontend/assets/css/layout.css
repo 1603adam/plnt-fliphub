@@ -65,6 +65,8 @@
 
 /* ---------- gallery (internal homepage) ---------- */
 .g-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+@media (min-width: 1280px) { .g-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@media (min-width: 1680px) { .g-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
 .g-card { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; min-width: 0; transition: border-color var(--t-fast), transform var(--t-fast); }
 .g-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
 .g-media { position: relative; display: block; aspect-ratio: 1 / 1; background: var(--surface-2); border-bottom: 1px solid var(--border-subtle); overflow: hidden; }
@@ -145,17 +147,6 @@ html[data-color-mode="dark"] .site-url { color: var(--brand); }
 .cmp-frame iframe { width: 100%; height: 100%; background: #fff; }
 .cmp-tabs { display: none; }
 
-/* ---------- QA ---------- */
-.qa-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 440px); gap: 12px; align-items: start; }
-.qa-preview { position: sticky; top: calc(var(--topbar-h) + 12px); }
-.qa-frame-wrap { position: relative; padding: 8px; overflow: hidden; background: var(--surface-2); display: flex; justify-content: center; }
-.qa-frame { position: relative; height: 720px; transform-origin: top center; background: #fff; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; flex: 0 0 auto; }
-.qa-frame iframe { width: 100%; height: 100%; }
-.qa-list { display: flex; flex-direction: column; }
-.qa-check { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border-subtle); }
-.qa-check:last-child { border-bottom: 0; }
-.qa-check > div:first-child, .qa-check > div > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.qa-check > div.row-sm { flex-direction: row; }
 
 /* ---------- status / login / public ---------- */
 .status-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--bg); }

@@ -1,19 +1,21 @@
-# TODO — PLNT FlipHub
+# TODO — PLNT FlipHub 2.4.1
 
-## Deploy 2.3.3 (both Workers — see DEPLOYMENT_CHECKLIST.md)
-- [ ] Private Worker: push to GitHub (Workers Builds) or `npx wrangler deploy`.
-- [ ] Public Worker: `npx wrangler deploy --config wrangler.public.jsonc` (portal CSS/JS changed).
-- [ ] Keep `PUBLIC_AUTO_PUBLISH=1` as it is (kept by `keep_vars`).
+## Deploy (see COMPLETION_2.4.1.md §4)
+- [ ] Private Worker: `git push origin main` (Workers Builds) or `npx wrangler deploy`.
+- [ ] Public Worker: `npx wrangler deploy --config wrangler.public.jsonc`.
+- [ ] Do not delete R2 objects or reset synchronisation.
 
-## Check in production after 1–2 hours
-- [ ] Integration → Verification queue: "processed last run" > 0 on most runs; stop reason shown; ETA appears.
-- [ ] Integration → category check line says all links are accounted for.
-- [ ] Integration → Public customer catalogue: published = eligible; every excluded RUNNING product has a reason.
-- [ ] Team: confirm the suggested identities (e.g. "Adam Iskandar" → Iskandar, "ARISHA ZULFAH …" → Arisya) only if
-      they are the same people.
-- [ ] Asset Library → Low confidence: confirm or replace the flagged heroes; record coverage in PROJECT_STATE.md.
+## Confirm in production (not possible from the sandbox)
+- [ ] `/api/fh/health` shows 2.4.1.
+- [ ] Integration hero backlog falls; old failed jobs are retried once.
+- [ ] Public catalogue image count rises above the 30 Dec 2026 baseline (43 of 124).
+- [ ] A ClickUp rename and niche change appear in the public catalogue without a duplicate.
+- [ ] `/qa.html` redirects to the Website Directory.
+- [ ] Buttercream Latte 1KG MY/SG switch changes the website in an incognito window.
 
-## Known limits (not code defects)
-- Websites returning 525/526/530 must be fixed at their origin; FlipHub only reports and retries.
-- No rendered-page (browser) hero detection: Cloudflare Browser Rendering is not configured on this account.
-- Workers Free throughput is bounded by the 10 ms CPU limit; the Integration page shows the real rate.
+## Still open, and not a code defect in this release
+- [ ] Caramel Macchiato 1KG, Kopi Hazelnut 1KG and the other named products that are not in the published catalogue: find them in ClickUp, then `node tests/real-landing-pages.mjs --names "…"`.
+- [ ] Workers Free throughput: measure in Integration before considering `FLIPHUB_PLAN=paid`.
+- [ ] Chromium suites need Playwright installed before they can be a gate: `cd tests && npm install && npx playwright install chromium`.
+- [ ] JavaScript-only pages with no Luxana page data cannot be extracted without a browser renderer. Manual selection in Asset Library remains the fallback.
+- [ ] Origin 525/526/530 must be repaired on the website, not in FlipHub.

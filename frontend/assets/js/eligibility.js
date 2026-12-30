@@ -1,5 +1,5 @@
 /* PLNT FlipHub 2.3.1 — one website eligibility policy for every page.
-   Websites, Website Links, Compare, Quick QA, Customer view and Asset Library all read these rules, so they cannot disagree.
+   Websites, Website Links, Compare, Customer view and Asset Library all read these rules, so they cannot disagree.
    Three independent axes are kept apart:
      BUSINESS STATUS  — the original ClickUp status (name and colour are shown exactly as ClickUp defines them).
      WEBSITE HEALTH   — verified reachability, HTTPS and embedding policy (from the verification record).
@@ -92,8 +92,6 @@
     if (heroMarketAvailable(task, other)) return { m: other, fallback: true };
     return { m: ask, fallback: false };
   }
-  /* Quick QA picker: every built website with a link, including KILL only when opened directly by id. */
-  function qaEligible(task) { return isBuilt(task) && hasAnyLink(task); }
   /* Compare: status in POLICY.compare, both markets present, both verified and embeddable, distinct URLs. */
   function compareEligibility(task) {
     var reasons = [];
@@ -129,7 +127,7 @@
   FH.eligibility = {
     POLICY: POLICY, normKey: normKey, classify: classify, isBuilt: isBuilt, marketAvailable: marketAvailable,
     hasAnyLink: hasAnyLink, marketPreviewable: marketPreviewable, previewMarket: previewMarket,
-    normalizeUrl: normalizeUrl, isBuiltWebsite: isBuiltWebsite, qaEligible: qaEligible, bestHeroMarket: bestHeroMarket,
+    normalizeUrl: normalizeUrl, isBuiltWebsite: isBuiltWebsite, bestHeroMarket: bestHeroMarket,
     compareEligibility: compareEligibility, heroEligibleStatus: heroEligibleStatus, matchMarketer: matchMarketer, suggestIdentity: suggestIdentity
   };
 })(window);

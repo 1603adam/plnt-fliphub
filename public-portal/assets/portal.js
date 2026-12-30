@@ -12,7 +12,7 @@
       emptyTitle: "Our product catalogue is being refreshed", emptySub: "Please check back shortly.", foot: "Product websites catalogue for Malaysia & Singapore.",
       viewWebsite: "View Website", preview: "Preview", all: "All categories", shown: "{n} products", backCat: "Back to catalogue",
       notListed: "This product is not currently listed", notListedSub: "It may no longer be available right now. Browse our live catalogue.",
-      myShort: "Malaysia", sgShort: "Singapore", sortLabel: "Sort", sortImages: "Images first", sortAz: "A–Z", noImage: "Image coming soon" },
+      myShort: "Malaysia", sgShort: "Singapore", sortLabel: "Sort", sortImages: "Images first", sortAz: "A–Z", noImage: "Image coming soon", previewBlocked: "Preview cannot be shown here", previewBlockedSub: "This website does not allow embedded previews. Open the website to view it.", previewUnconfirmed: "Embedding is not confirmed. If the preview stays blank, open the website.", previewLoading: "Loading preview…" },
     bm: { brandSub: "Katalog Malaysia & Singapura", navCatalogue: "Katalog Produk", empAccess: "Akses pekerja",
       eyebrow: "Laman web produk rasmi", title: "Terokai Laman Web Produk Kami", subtitle: "Temui produk yang tersedia di Malaysia dan Singapura.",
       searchLabel: "Cari produk", searchPh: "Cari produk...", marketLabel: "Pasaran", allMarkets: "Semua pasaran",
@@ -20,9 +20,12 @@
       emptyTitle: "Katalog produk sedang dikemas kini", emptySub: "Sila semak semula tidak lama lagi.", foot: "Katalog laman web produk untuk Malaysia & Singapura.",
       viewWebsite: "Lihat Laman Web", preview: "Pratonton", all: "Semua kategori", shown: "{n} produk", backCat: "Kembali ke katalog",
       notListed: "Produk ini tidak disenaraikan buat masa ini", notListedSub: "Mungkin tidak tersedia buat masa ini. Lihat katalog kami.",
-      myShort: "Malaysia", sgShort: "Singapura", sortLabel: "Susun", sortImages: "Bergambar dahulu", sortAz: "A–Z", noImage: "Imej akan datang" }
+      myShort: "Malaysia", sgShort: "Singapura", sortLabel: "Susun", sortImages: "Bergambar dahulu", sortAz: "A–Z", noImage: "Imej akan datang", previewBlocked: "Pratonton tidak dapat dipaparkan di sini", previewBlockedSub: "Laman web ini tidak membenarkan paparan terbenam. Buka laman web untuk melihatnya.", previewUnconfirmed: "Pembenaman tidak disahkan. Jika pratonton kosong, buka laman web.", previewLoading: "Memuatkan pratonton…" }
   };
   function t(k) { return DICT[lang][k] || DICT.en[k] || k; }
+  /* 2.4: ClickUp category names are kept as stored; Bahasa Melayu labels are shown when a translation exists (EN fallback). */
+  var CAT_BM = { "Beauty": "Kecantikan", "Health": "Kesihatan", "Food & Grocery": "Makanan & Barangan Runcit", "Home Appliances": "Perkakas Rumah", "Book": "Buku", "Agriculture": "Pertanian", "Cleaning Supplies": "Barangan Pembersihan", "Home & Living": "Rumah & Gaya Hidup", "Personal Care": "Penjagaan Diri", "Supplements": "Suplemen", "Fashion": "Fesyen", "Baby": "Bayi", "Kitchen": "Dapur", "Pet": "Haiwan Peliharaan" };
+  function catLabel(c) { return lang === "bm" && CAT_BM[c] ? CAT_BM[c] : c; }
   function esc(v) { return String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function applyTexts() {
     document.querySelectorAll("[data-i]").forEach(function (el) { el.textContent = t(el.getAttribute("data-i")); });
@@ -46,7 +49,7 @@
     var map = {};
     products.forEach(function (p) { if (p.category) map[p.category] = (map[p.category] || 0) + 1; });
     var cats = Object.keys(map).sort(function (a, b) { return a.localeCompare(b); });
-    var items = [{ v: "", label: t("all") + " (" + products.length + ")" }].concat(cats.map(function (c) { return { v: c, label: c + " (" + map[c] + ")" }; }));
+    var items = [{ v: "", label: t("all") + " (" + products.length + ")" }].concat(cats.map(function (c) { return { v: c, label: catLabel(c) + " (" + map[c] + ")" }; }));
     box.innerHTML = items.map(function (c) { return '<button type="button" class="pub-chip' + (cat === c.v ? " is-active" : "") + '" data-cat="' + esc(c.v) + '">' + esc(c.label) + "</button>"; }).join("");
   }
   function renderHome() {
@@ -71,7 +74,7 @@
         : '<div class="pub-ph" aria-hidden="true"><svg viewBox="0 0 64 64" width="46" height="46" fill="none"><path d="M18 46c0-18 14-28 30-28 0 18-10 30-28 30Z" fill="currentColor" opacity=".35"/><path d="M14 50c6-12 14-20 26-25" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span class="pub-ph-text">' + esc(t("noImage")) + "</span></div>";
       return '<article class="pub-card" data-pid="' + esc(p.pid) + '">' +
         '<a class="pub-media" href="' + esc(pick.url) + '" target="_blank" rel="noopener noreferrer">' + media + '<span class="pub-mkt-badges">' + badges + "</span></a>" +
-        '<div class="pub-card-b">' + (p.category ? '<span class="pub-cat">' + esc(p.category) + "</span>" : "") +
+        '<div class="pub-card-b">' + (p.category ? '<span class="pub-cat">' + esc(catLabel(p.category)) + "</span>" : "") +
         '<h2 class="pub-name">' + esc(p.name) + "</h2>" +
         '<div class="pub-actions"><a class="pub-btn pub-btn-primary" href="' + esc(pick.url) + '" target="_blank" rel="noopener noreferrer">' + esc(t("viewWebsite")) + '</a><a class="pub-btn pub-btn-outline" href="/preview.html?pid=' + encodeURIComponent(p.pid) + "&market=" + encodeURIComponent(pick.m) + '">' + esc(t("preview")) + "</a></div>" +
         "</div></article>";
@@ -101,7 +104,7 @@
     ["MY", "SG"].forEach(function (m) {
       if (p.markets && p.markets[m] && p.markets[m].url) {
         if (urls.length && normUrl(urls[0].u) === normUrl(p.markets[m].url)) return;   // identical websites: one choice only
-        urls.push({ m: m, u: p.markets[m].url });
+        urls.push({ m: m, u: p.markets[m].url, embed: p.markets[m].embed === "restricted" || p.markets[m].embed === "allowed" ? p.markets[m].embed : "unconfirmed" });
       }
     });
     if (!urls.some(function (x) { return x.m === pvState.market; })) pvState.market = urls[0].m;
@@ -116,25 +119,39 @@
       '<div class="pv-overlay" id="pv-overlay"><div class="pv-overlay-in">' + (p.image ? '<img class="pv-overlay-img" src="/i/' + encodeURIComponent(p.pid) + '" alt="' + esc(p.name) + '">' : '<div class="pub-ph pv-overlay-img"><strong>' + esc(p.name.slice(0, 2).toUpperCase()) + "</strong></div>") +
       '<strong id="pv-overlay-title">' + esc(lang === "bm" ? "Memuatkan pratonton…" : "Loading preview…") + '</strong><span id="pv-overlay-sub" class="pv-overlay-sub"></span><a class="pub-btn pub-btn-primary" href="' + esc(cur.u) + '" target="_blank" rel="noopener noreferrer">' + esc(t("viewWebsite")) + "</a></div></div></div></div></div>";
     var devSel = document.getElementById("pv-dev");
+    /* 2.4: MY / SG chips were rendered without a handler, so SG kept the MY website. Each chip now re-renders the preview
+       for its market: iframe source, Open Website link and state all follow the selected market. */
+    root.querySelectorAll("[data-pv-m]").forEach(function (btn) {
+      btn.onclick = function () { pvState.market = btn.getAttribute("data-pv-m") === "SG" ? "SG" : "MY"; renderPreview(); };
+    });
     if (devSel) devSel.onchange = function () { pvState.device = devSel.value; renderPreview(); };
     // Honest load handling: a cross-origin iframe that is blocked (X-Frame-Options / CSP) or stalls keeps the overlay,
     // which already shows the genuine stored hero image and an "Open website" button. We never remove security headers.
     var frame = document.getElementById("pv-if"), overlay = document.getElementById("pv-overlay");
+    var embed = cur.embed || "unconfirmed";
+    // A known embedding block never loads the frame, so a later load event cannot be reported as success.
+    if (embed === "restricted") {
+      document.getElementById("pv-overlay-title").textContent = t("previewBlocked");
+      document.getElementById("pv-overlay-sub").textContent = t("previewBlockedSub");
+      return;
+    }
     var settled = false;
     var timer = setTimeout(function () {
-      if (settled) return; settled = true;
-      document.getElementById("pv-overlay-title").textContent = lang === "bm" ? "Pratonton tidak dapat dipaparkan di sini" : "Preview cannot be shown here";
-      document.getElementById("pv-overlay-sub").textContent = lang === "bm" ? "Laman web ini tidak membenarkan paparan terbenam. Buka laman web untuk melihatnya." : "This website does not allow embedded previews. Open the website to view it.";
+      if (settled || frame !== document.getElementById("pv-if")) return; settled = true;
+      document.getElementById("pv-overlay-title").textContent = t("previewBlocked");
+      document.getElementById("pv-overlay-sub").textContent = t("previewBlockedSub");
     }, 12000);
     frame.onload = function () {
-      if (settled) return;
+      if (settled || frame !== document.getElementById("pv-if")) return;
       settled = true; clearTimeout(timer);
-      // Sandboxed cross-origin frames fire load even when blank; only hide the overlay when the frame has real content
-      // we are allowed to detect, otherwise keep hero + Open Website visible but non-blocking (bottom strip).
-      var blocked = false;
-      try { blocked = !frame.contentWindow || frame.contentWindow.length === undefined; } catch (e) { blocked = false; }
-      overlay.classList.add("is-loaded");
-      void blocked;
+      // A cross-origin load event also fires for a blank, blocked frame. Only a server-confirmed
+      // embedding policy may hide the fallback. Otherwise keep an honest note and Open Website.
+      if (embed === "allowed") { overlay.classList.add("is-loaded"); return; }
+      overlay.classList.add("is-note");
+      var title = document.getElementById("pv-overlay-title");
+      if (title) title.textContent = t("previewUnconfirmed");
+      var sub = document.getElementById("pv-overlay-sub");
+      if (sub) sub.textContent = "";
     };
     frame.setAttribute("src", cur.u);
   }

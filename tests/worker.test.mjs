@@ -276,7 +276,7 @@ test("direct page links and private scripts are gated by the Worker", async () =
   }
   assert.equal((await h.call("/integration.html", { headers: authHeaders("helmi@plnt.test") })).status, 403);
   assert.equal((await h.call("/integration.html", { headers: authHeaders("admin@plnt.test") })).status, 200);
-  for (const s of ["/assets/js/shell.js", "/assets/js/dashboard.js", "/assets/js/workspace-extra.js", "/assets/js/qa.js"]) {
+  for (const s of ["/assets/js/shell.js", "/assets/js/dashboard.js", "/assets/js/workspace-extra.js"]) {
     assert.equal((await h.call(s)).status, 401, s);
     assert.equal((await h.call(s, { headers: authHeaders("aina@plnt.test") })).status, 200, s);
   }

@@ -4,7 +4,7 @@
   var existing = window.FLIPHUB_CONFIG || {};
   window.FLIPHUB_CONFIG = Object.assign({
     appName: "PLNT FlipHub",
-    version: "2.3.3",
+    version: "2.4.1",
     apiBase: "/api/fh",
     authTimeoutMs: 6000,
     requestTimeoutMs: 15000,
@@ -22,6 +22,6 @@
     listId: "901815189131",
     defaultTheme: "botanical",
     defaultMode: "system",
-    privateScripts: ["assets/js/dashboard.js", "assets/js/workspace-extra.js", "assets/js/qa.js", "assets/js/shell.js"]
+    privateScripts: ["assets/js/dashboard.js", "assets/js/workspace-extra.js", "assets/js/shell.js"]
   }, existing);
 })(window);

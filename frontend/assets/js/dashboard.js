@@ -77,7 +77,6 @@
     return [
       { label: t("common.details"), icon: "info", href: M.taskHref(task.id, market) },
       (() => { const c = FH.eligibility.compareEligibility(task); return { label: t("nav.compare"), icon: "columns", href: U.buildUrl("compare.html", { id: task.id }), disabled: !c.ok, title: c.ok ? "" : t("compare.notEligible", { reason: compareReason(c.reasons[0]) }) }; })(),
-      { label: t("nav.quickQa"), icon: "clipboard", href: U.buildUrl("qa.html", { id: task.id, market: market }) },
       { divider: true },
       ext ? { label: t("product.openWebsite") + " (" + market + ")", icon: "globe", href: ext, external: true } : null,
       cu ? { label: t("tasks.openInClickUp"), icon: "external", href: cu, external: true } : null
@@ -255,7 +254,6 @@
       '<div class="row-xs row-wrap">' +
       (mk.available ? '<a class="btn btn-sm btn-primary" href="' + esc(M.previewHref(task.id, market)) + '">' + esc(t("nav.preview")) + "</a>" : "") +
       comp +
-      (FH.eligibility.qaEligible(task) ? '<a class="btn btn-sm btn-secondary" href="' + esc(U.buildUrl("qa.html", { id: task.id, market: market })) + '">' + esc(t("nav.quickQa")) + "</a>" : "") +
       (mkExt ? '<a class="btn btn-sm btn-secondary" href="' + esc(mkExt) + '" target="_blank" rel="noopener noreferrer">' + esc(t("product.openWebsite")) + "</a>" : "") +
       (cu ? '<a class="icon-btn" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer" title="ClickUp" aria-label="ClickUp">' + U.icon("external", "icon-sm") + "</a>" : "") +
       '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button>" +
@@ -657,7 +655,7 @@
       root.innerHTML = '<a class="back-link" href="tasks.html" data-back>' + U.icon("arrowLeft", "icon-sm") + "<span>" + esc(t("task.back")) + "</span></a>" +
         '<div class="page-head detail-head"><div class="page-title-block"><h2 class="page-title">' + esc(task.name) + '</h2><div class="row-xs row-wrap">' + M.status(task) + (task.sku ? '<span class="chip t-mono">' + esc(task.sku) + "</span>" : "") + '<span class="t-meta t-mono">' + esc(task.id) + "</span></div></div>" +
         '<div class="page-actions">' + (mk.available && task.statusKey !== "KILL" ? '<a class="btn btn-primary" href="' + esc(M.previewHref(task.id, st.market)) + '">' + U.icon("maximize", "icon-sm") + "<span>" + esc(t("nav.preview")) + "</span></a>" : "") +
-        '<a class="btn btn-secondary" href="' + esc(U.buildUrl("compare.html", { id: task.id })) + '">' + esc(t("nav.compare")) + '</a><a class="btn btn-secondary" href="' + esc(U.buildUrl("qa.html", { id: task.id, market: st.market })) + '">' + esc(t("nav.quickQa")) + "</a>" +
+        '<a class="btn btn-secondary" href="' + esc(U.buildUrl("compare.html", { id: task.id })) + '">' + esc(t("nav.compare")) + "</a>" +
         (cu ? '<a class="btn btn-secondary" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-sm") + "<span>" + esc(t("tasks.openInClickUp")) + "</span></a>" : "") + "</div></div>" +
         '<div class="detail-grid"><div class="detail-side"><section class="panel"><div class="panel-head"><h3>' + esc(t("task.hero")) + '</h3><div class="seg seg-sm"><button type="button" class="seg-btn' + (st.market === "MY" ? " is-active" : "") + '" data-dmarket="MY"' + (task.markets.MY.available ? "" : " disabled") + '>MY</button><button type="button" class="seg-btn' + (st.market === "SG" ? " is-active" : "") + '" data-dmarket="SG"' + (task.markets.SG.available ? "" : " disabled") + ">SG</button></div></div>" +
         '<div class="detail-hero">' + P.heroHtml(task, st.market, { full: true, eager: true, showFallbackLabel: true }) + '</div><div class="panel-foot t-meta">' + esc(t(P.heroStateMeta(hstate).key)) + (task.markets[st.market].hero.updated_at ? " · " + esc(U.formatDateTime(task.markets[st.market].hero.updated_at)) : "") + (task.markets[st.market].hero.thumb_kind === "original-fallback" ? " · " + esc(t("hero.originalAsThumb")) : "") + "</div></section>" +
