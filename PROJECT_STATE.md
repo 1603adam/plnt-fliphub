@@ -1,48 +1,44 @@
-# PLNT FlipHub — Project State
+# PLNT FlipHub — project state
 
-_Last updated: 28 Dec 2026 — version 2.3.0 (not deployed yet). No tokens, passwords, cookies or employee emails are stored in this repository._
+_Last updated: 29 Dec 2026 — version **2.3.2** (final stabilisation update; not yet deployed to production by this session)._
+_No tokens, passwords, cookies or employee e-mails are stored in this repository._
 
-## Current version
-2.3.0: complete ClickUp import (`include_timl`), websites on any domain kept with administrator approval (Domains page,
-Public Suffix List), real HTTPS failure causes (525/526/DNS/timeout) with scheduled rechecks, embedding detection with a
-compact fallback, new R2 image layout `products/<domain>/<subdomain>/<market>/`, missing-image repair, Website Links
-directory with export, authenticated Customer View, employee directory, notifications.
+## What 2.3.2 is
+The completion of the 2.3.x line: Hero Asset Recovery, status rules for every real ClickUp status, the public Customer
+Portal on a separate Worker with automatic RUNNING publication, Websites grid, Compare Studio, Quick QA with saved
+reviews, five-area Dashboard, Asset Library with real coverage, Team portfolios. Details in `CHANGELOG.md`.
 
-2.2.1: sync recovery fix, Workers Free operating profile (default; `FLIPHUB_PLAN=paid` for Paid), change journal,
-compact state indexes, hero discovery from Luxana page data (`hero.*` slot), Asset Library image diagnostics.
+## Architecture (unchanged shape)
+- `integration/worker.js` — private Worker `plnt-fliphub-api` (Cloudflare Access, ClickUp GET-only, R2 `FLIPHUB_ASSETS`,
+  cron every 5 minutes: sync → views → HTTPS verification → hero import → public feed projection).
+- `integration/public-worker.js` + `wrangler.public.jsonc` + `public-portal/` — public Worker `plnt-fliphub-public`
+  (no Access, no ClickUp token; reads `public/catalogue.json`, `public/images.json` and published hero objects only).
+- `frontend/` — employee application (HTML5, CSS3, vanilla JS). Script order per page: config, storage, i18n, theme,
+  app, api, auth, eligibility, preview, dashboard, workspace-extra, qa, insights, shell.
+- `tests/` — local harness (mock ClickUp/R2/web/Access) + Node suites + two Chromium suites.
 
-2.2.0: shared R2 snapshot, Cron Trigger sync, verified marketer IDs, HTTPS verification and hero import queues, app shell.
+## Verification status (local, mocks — not production)
+- Node: `v231` 15, `v232` 7, `worker` 21, `v23` 11, `free-plan` 9 → **63/63 pass**.
+- Browser (real Chromium): `tests/e2e.mjs` **76/76**, `tests/e2e-232.mjs` **42/42**.
+- **Not verified:** the live deployment of 2.3.2, real ClickUp data, real R2 contents, real website embedding,
+  Workers Free CPU on Cloudflare, the public Worker on a real workers.dev host.
 
-## Deployment
-- Worker `plnt-fliphub-api` (unchanged name and URL). Repository root = this folder (`wrangler.jsonc` at the root,
-  `main: integration/worker.js`, assets `./frontend`). Deploy through the existing GitHub → Workers Builds connection.
-- Secrets in Cloudflare only: `CLICKUP_API_TOKEN`, `FLIPHUB_EMPLOYEE_ROLES`.
-- New R2 objects (created automatically): `config/domains.json`, `config/people.json`, `state/domains.json`,
-  `state/priority.json`, `state/notifications.json`, `state/notification-reads/…`, `state/throughput.json`,
-  `products/…` images.
+## R2 objects added by 2.3.2 (created automatically)
+`public/catalogue.json`, `public/images.json`, `state/qa/<taskId>-<MARKET>.json`, `state/priority.json` fields
+`reconcileCursor` / `reconcileCheckedAt`. Nothing existing is moved or deleted.
 
-## Verification status
-- Local, mocked upstreams: 21/21 Worker, 9/9 Free profile, 11/11 2.3 tests; 76/76 (Free) and 75/75 (Paid) browser
-  checks — `tests/RESULTS-2.3.md`.
-- **Not verified:** the live deployment of 2.3.0, the real task count after deployment, real domain list, real
-  HTTPS/hero statistics, Free-plan CPU on Cloudflare.
+## Configuration added by 2.3.2 (all optional except the first for publication)
+- Private Worker variable `PUBLIC_AUTO_PUBLISH=1` — enables automatic publication (default OFF).
+- `HERO_UNAVAILABLE_RECHECK_DAYS` (3), `HERO_REVIEW_RECHECK_DAYS` (14).
+- Public Worker variable `EMPLOYEE_PORTAL_URL` (link target of the small "Employee access" button).
 
 ## Production numbers (fill in after deploying)
 | Item | Value | Where to read it |
 |---|---|---|
-| Tasks imported / home-list tasks | | Integration → Snapshot |
-| Unique links (MY / SG) | | Domains → Domains found |
-| Domains approved / pending | | Domains |
-| HTTPS verified / failed / pending | | Integration → Verification |
-| Hero images available / pending / review | | Asset Library |
-
-## Key files
-- `integration/worker.js` — Worker (sync, queues, domain registry, API, page gating); `integration/psl.js` — Public Suffix List
-- `frontend/assets/js/shell.js` — app shell/router; `api.js` — snapshot store; `dashboard.js` — gallery, dashboard,
-  directory, details, preview/compare; `workspace-extra.js` — team, resources, settings, integration, asset library;
-  `insights.js` — Website Links, Customer View, Domains, employee directory, notifications; `qa.js`; `preview.js`;
-  `catalogue.js` — homepage/public; `i18n.js` — EN/BM
-- `tests/` — local harness and tests (not deployed)
+| Tasks imported / home-list tasks | | Integration |
+| Hero coverage (eligible denominator) | | Asset Library |
+| Published products (public feed) | | `public/catalogue.json` count / public portal |
+| HTTPS verified / failed / pending | | Integration |
 
 ## Open items
-See `TODO.md` and the "Not done in this release" list in `CHANGELOG.md`.
+See `TODO.md`.

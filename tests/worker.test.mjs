@@ -289,7 +289,7 @@ test("HTTPS verification: automatic, persisted in R2, redirects validated, kille
   await h.cron();
   const view = (await snapshot(h)).view;
   const kill = view.tasks.filter((t) => t.status === "KILL" && t.markets.MY.url && t.markets.MY.domain_state === "approved");
-  kill.forEach((t) => { assert.equal(h.bucket.textOf(`verification/${t.id}/MY.json`), null, "KILL not verified"); assert.equal(t.markets.MY.verify.status, t.markets.MY.url.startsWith("https") ? "https_original" : "not_checked"); });
+  kill.forEach((t) => { assert.equal(h.bucket.textOf(`verification/${t.id}/MY.json`), null, "KILL not verified"); assert.equal(t.markets.MY.verify.status, "not_checked"); });
   const httpTasks = view.tasks.filter((t) => t.status !== "KILL" && t.markets.MY.url && t.markets.MY.url.startsWith("http:"));
   assert.ok(httpTasks.length > 100);
   const states = {};
@@ -328,6 +328,8 @@ test("HTTPS verification: automatic, persisted in R2, redirects validated, kille
 test("hero images import automatically into R2; ambiguous pages need review; KILL is not applicable", async () => {
   const h = await fresh({ env: { VERIFY_BATCH: "500", TICK_FETCH_BUDGET: "3000", HERO_BATCH: "400" } });
   await h.cron();
+  // 2.3.1: HTTPS links are verified before their hero is imported, so imports complete over the scheduled ticks (every 5 min).
+  for (let i = 0; i < 3; i += 1) { advance(5 * 60000); await h.cron(); }
   let view = (await snapshot(h)).view;
   const available = view.tasks.filter((t) => t.markets.MY.hero.state === "available");
   assert.ok(available.length > 50, "imported " + available.length);

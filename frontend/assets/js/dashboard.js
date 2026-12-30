@@ -12,13 +12,13 @@
   var M = FH.model = {};
   M.marketerNames = function (task) {
     var names = (task.marketers || []).map(function (m) { return m.name; });
-    if (names.length) return names.join(", ");
-    if ((task.unmapped_assignees || []).length) return t("marketer.unmapped") + ": " + task.unmapped_assignees.map(function (a) { return a.name; }).join(", ");
-    return t("common.unassigned");
+    (task.unmapped_assignees || []).forEach(function (a) { if (a.name && names.indexOf(a.name) < 0) names.push(a.name); });
+    return names.length ? names.join(", ") : t("common.unassigned");
   };
   M.marketerHtml = function (task) {
-    var out = (task.marketers || []).map(function (m) { return '<span class="person">' + esc(m.name) + "</span>"; });
-    (task.unmapped_assignees || []).forEach(function (a) { out.push('<span class="person is-unmapped" title="' + esc(t("marketer.unmappedTip") + (a.id ? " · ID " + a.id : "")) + '">' + esc(a.name) + ' <em>' + esc(t("marketer.unmappedShort")) + "</em></span>"); });
+    var out = [];
+    (task.marketers || []).forEach(function (m) { out.push('<span class="person">' + esc(m.name) + "</span>"); });
+    (task.unmapped_assignees || []).forEach(function (a) { out.push('<span class="person" title="' + esc(t("marketer.otherTip")) + '">' + esc(a.name) + "</span>"); });
     return out.length ? out.join("") : '<span class="t-muted">' + esc(t("common.unassigned")) + "</span>";
   };
   M.websiteNames = function (task) {
@@ -52,14 +52,31 @@
   };
   M.count = function (tasks, status) { var k = U.statusKey(status); return tasks.filter(function (x) { return x.statusKey === k; }).length; };
   M.links = function (task) { return (task.markets.MY.available ? 1 : 0) + (task.markets.SG.available ? 1 : 0); };
+  function compareReason(r) {
+    if (r === "status") return t("compare.reason.status");
+    if (r === "duplicate-url") return t("compare.reason.duplicate");
+    if (r && r.indexOf("missing") === 0) return t("compare.reason.missing", { market: r.slice(8) });
+    if (r && r.indexOf("unavailable") === 0) return t("compare.reason.unavailable", { market: r.slice(12) });
+    return t("compare.reason.other");
+  }
   M.taskHref = function (id, market) { return U.buildUrl("task-details.html", { id: id, market: market || "" }); };
-  M.previewHref = function (id, market) { return U.buildUrl("preview.html", { id: id, market: market || "" }); };
+  /* 2.3.1: Preview opens on the best eligible market (preferred first, then any verified/embeddable one). The studio
+     still shows the chosen market if it cannot be verified — it just shows an honest overlay inside the studio. */
+  M.previewHref = function (id, market) {
+    var task = FH.data.getTaskById(id);
+    if (task) {
+      var elig = FH.eligibility && FH.eligibility.previewMarket ? FH.eligibility.previewMarket(task, market || "") : null;
+      if (elig) market = elig;
+      else if (!market) { market = P.defaultMarket(task, "MY"); }
+    }
+    return U.buildUrl("preview.html", { id: id, market: market || "" });
+  };
   M.updated = function (task) { return task.date_updated ? U.formatDate(task.date_updated) : "—"; };
   M.actionsMenu = function (task, market) {
     var mk = task.markets[market], ext = P.externalUrl(mk), cu = U.safeUrl(task.clickup_url || "");
     return [
       { label: t("common.details"), icon: "info", href: M.taskHref(task.id, market) },
-      { label: t("nav.compare"), icon: "columns", href: U.buildUrl("compare.html", { id: task.id }), disabled: !M.links(task) },
+      (() => { const c = FH.eligibility.compareEligibility(task); return { label: t("nav.compare"), icon: "columns", href: U.buildUrl("compare.html", { id: task.id }), disabled: !c.ok, title: c.ok ? "" : t("compare.notEligible", { reason: compareReason(c.reasons[0]) }) }; })(),
       { label: t("nav.quickQa"), icon: "clipboard", href: U.buildUrl("qa.html", { id: task.id, market: market }) },
       { divider: true },
       ext ? { label: t("product.openWebsite") + " (" + market + ")", icon: "globe", href: ext, external: true } : null,
@@ -90,30 +107,34 @@
   }
 
   /* ---------------- filters (shared by gallery and directory) ---------------- */
+  var FILTER_VERSION = 3; /* 2.3.1: saved filter preferences from 2.3.0 are discarded (they could hold stale marketer or market values) */
   var FILTER_KEYS = ["q", "marketer", "status", "market", "assignee", "niche", "domain", "availability", "health", "view", "sort", "page"];
-  function matches(task, f, user) {
-    if (f.q && task._search.indexOf(f.q.trim().toLowerCase()) < 0) return false;
-    if (f.status === "__active") { if (task.statusKey === "KILL") return false; }
-    else if (f.status === "__live") { if (["RUNNING", "READY"].indexOf(task.statusKey) < 0) return false; }
-    else if (f.status && task.statusKey !== U.statusKey(f.status)) return false;
-    if (f.marketer === "__unmapped") { if ((task.marketers || []).length || !(task.unmapped_assignees || []).length) return false; }
-    else if (f.marketer === "__none") { if ((task.marketers || []).length || (task.unmapped_assignees || []).length) return false; }
-    else if (f.marketer === "__mine") { if (!M.isMine(task, user)) return false; }
-    else if (f.marketer && !(task.marketers || []).some(function (m) { return m.key === f.marketer; })) return false;
-    if (f.market && !task.markets[f.market].available) return false;
+  /* 2.3.1: scope "websites" applies the shared visibility policy (FH.eligibility): KILL and unbuilt records are hidden
+     by default and shown only through the explicit Archived / Under Development views. Scope "tasks" lists everything. */
+  function matches(task, f, user, scope) {
+    var E = FH.eligibility, cls = E.classify(task.status);
+    if (f.q) { var q = f.q.trim().toLowerCase(); var hay = task._search || String(task.name || "").toLowerCase(); if (hay.indexOf(q) < 0) return false; }
+    if (f.status === "__archived") { if (cls !== "archived") return false; }
+    else if (f.status === "__dev") { if (cls !== "unbuilt") return false; }
+    else if (f.status === "__active") { if (cls === "archived" || (scope === "websites" && cls === "unbuilt")) return false; }
+    else if (f.status === "__live") { if (task.statusKey !== "RUNNING" && task.statusKey !== "READY") return false; }
+    else if (f.status) { if (task.statusKey !== U.statusKey(f.status)) return false; }
+    else if (scope === "websites" && (cls === "archived" || cls === "unbuilt")) return false;
+    if (f.marketer && !E.matchMarketer(task, f.marketer, M.isMine, user)) return false;
+    if (f.market && !(task.markets[f.market] && task.markets[f.market].available)) return false;
     if (f.assignee === "__none") { if ((task.website_assignees || []).length) return false; }
     else if (f.assignee && !(task.website_assignees || []).some(function (u) { return (u.id || u.username) === f.assignee; })) return false;
     if (f.niche && task.niche !== f.niche) return false;
-    if (f.domain && !["MY", "SG"].some(function (m) { var mk = task.markets[m]; return mk.available && (mk.domain === f.domain || mk.domain.slice(-(f.domain.length + 1)) === "." + f.domain); })) return false;
+    if (f.domain && !["MY", "SG"].some(function (m) { var mk = task.markets[m]; return mk && mk.available && mk.domain && (mk.domain === f.domain || (mk.domain.slice(-(f.domain.length + 1)) === "." + f.domain)); })) return false;
     if (f.availability === "url" && !M.links(task)) return false;
     if (f.availability === "missing" && M.links(task)) return false;
     if (f.availability === "both" && M.links(task) < 2) return false;
     if (f.health) {
-      var hs = ["MY", "SG"].filter(function (m) { return task.markets[m].available; }).map(function (m) { return task.markets[m].verify.status; });
-      if (f.health === "secure" && !hs.some(function (s) { return s === "verified" || s === "https_original"; })) return false;
-      if (f.health === "pending" && hs.indexOf("pending") < 0) return false;
-      if (f.health === "failed" && hs.indexOf("failed") < 0) return false;
-      if (f.health === "hero_missing" && !["MY", "SG"].some(function (m) { var s = task.markets[m].hero.state; return s === "pending" || s === "review" || s === "unavailable" || s === "importing"; })) return false;
+      var hs = ["MY", "SG"].filter(function (m) { return task.markets[m] && task.markets[m].available; }).map(function (m) { return task.markets[m].verify.status; });
+      if (f.health === "secure" && !hs.some(function (s) { return s === "verified"; })) return false;
+      if (f.health === "pending" && hs.indexOf("pending") < 0 && hs.indexOf("retry") < 0) return false;
+      if (f.health === "failed" && hs.indexOf("failed") < 0 && hs.indexOf("retry") < 0) return false;
+      if (f.health === "hero_missing" && !["MY", "SG"].some(function (m) { var mk = task.markets[m]; return mk && mk.available && mk.hero && mk.hero.state !== "available"; })) return false;
     }
     return true;
   }
@@ -129,7 +150,7 @@
     var f = Object.assign({}, defaults);
     var hasUrl = FILTER_KEYS.some(function (k) { return params && params.has(k); });
     if (hasUrl) FILTER_KEYS.forEach(function (k) { if (params.has(k)) f[k] = params.get(k) || ""; });
-    else Object.assign(f, FH.storage.uiRead("filters." + key, {}) || {});
+    else { var saved = FH.storage.uiRead("filters." + key, {}) || {}; if (saved._v === FILTER_VERSION) Object.assign(f, saved); }
     f.page = Math.max(1, Number(f.page) || 1);
     return f;
   }
@@ -141,14 +162,25 @@
   }
   function marketerOptions(tasks, includeSpecial, user) {
     var map = Object.create(null);
+    ["helmi:Helmi", "qisaidi:Qi Saidi", "zulalif:Zul Alif", "akhmal:Akhmal"].forEach(function (s) { var p = s.split(":"); map[p[0]] = p[1]; });
     tasks.forEach(function (task) { (task.marketers || []).forEach(function (m) { map[m.key] = m.name; }); });
     var opts = Object.keys(map).sort(function (a, b) { return map[a].localeCompare(map[b]); }).map(function (k) { return { value: k, label: map[k] }; });
+    var seenOther = Object.create(null);
+    tasks.forEach(function (task) {
+      (task.unmapped_assignees || []).forEach(function (a) {
+        var key = a.id ? ("u:" + a.id) : normOther(a.name);
+        if (!key || seenOther[key]) return;
+        seenOther[key] = 1;
+        opts.push({ value: key, label: (a.name || t("marketer.other")) });
+      });
+    });
     if (includeSpecial) { opts.push({ value: "__unmapped", label: t("marketer.unmappedFilter") }); opts.push({ value: "__none", label: t("common.unassigned") }); }
     if (user && user.role === "website_team") opts.unshift({ value: "__mine", label: t("filter.mine") });
     return opts;
   }
-  function statusOptions(tasks, selected, extras) {
-    var html = '<option value="">' + esc(t("filter.allStatuses")) + "</option>";
+  function normOther(s) { return String(s || "").trim().toLowerCase().replace(/\s+/g, " "); }
+  function statusOptions(tasks, selected, extras, firstLabel) {
+    var html = '<option value="">' + esc(firstLabel || t("filter.allStatuses")) + "</option>";
     (extras || []).forEach(function (e) { html += '<option value="' + e.value + '"' + (selected === e.value ? " selected" : "") + ">" + esc(e.label) + "</option>"; });
     M.statusList(tasks).forEach(function (s) { html += '<option value="' + esc(s.name) + '"' + (U.statusKey(selected) === U.statusKey(s.name) ? " selected" : "") + ">" + esc(s.name) + " (" + M.count(tasks, s.name) + ")</option>"; });
     return html;
@@ -170,213 +202,268 @@
       '<td class="c-sku t-mono">' + esc(task.sku || "—") + '</td><td class="c-status">' + M.status(task) + '</td><td class="c-people" data-label="' + esc(t("col.marketer")) + '">' + M.marketerHtml(task) + '</td><td class="c-people c-web" data-label="' + esc(t("col.websiteAssignee")) + '">' + M.websiteHtml(task) + '</td><td class="c-mkt">' + M.marketPills(task) + '</td><td class="c-date">' + esc(M.updated(task)) + "</td>" +
       '<td class="c-actions"><div class="row-xs">' + (canPreview ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, market)) + '">' + esc(t("nav.preview")) + "</a>" : '<span class="btn btn-xs btn-ghost is-static">' + esc(task.statusKey === "KILL" ? t("card.archived") : t("health.noUrl")) + "</span>") + '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></div></td></tr>";
   }
-  function compactTable(tasks, market) {
-    return '<div class="table-wrap"><table class="dir-table"><thead><tr><th class="c-product">' + esc(t("col.product")) + '</th><th class="c-sku">SKU</th><th class="c-status">' + esc(t("col.status")) + '</th><th class="c-people">' + esc(t("col.marketer")) + '</th><th class="c-people">' + esc(t("col.websiteAssignee")) + '</th><th class="c-mkt">' + esc(t("col.websites")) + '</th><th class="c-date">' + esc(t("col.updated")) + '</th><th class="c-actions"><span class="sr-only">' + esc(t("common.actions")) + "</span></th></tr></thead><tbody>" + tasks.map(function (task) { return compactRow(task, P.defaultMarket(task, market)); }).join("") + "</tbody></table></div>";
+  var COMPACT_COLS = '<colgroup><col style="width:21%"><col style="width:8%"><col style="width:10%"><col style="width:11%"><col style="width:12%"><col style="width:8%"><col style="width:10%"><col style="width:10%"><col style="width:10%"></colgroup>';
+  function compactHeadHtml() {
+    return COMPACT_COLS + '<thead><tr><th class="c-product">' + esc(t("col.product")) + '</th><th class="c-sku">SKU</th><th class="c-status">' + esc(t("col.status")) + '</th><th class="c-people">' + esc(t("col.marketer")) + '</th><th class="c-people">' + esc(t("col.websiteAssignee")) + '</th><th class="c-mkt">' + esc(t("col.websites")) + '</th><th>' + esc(t("healthShort")) + '</th><th class="c-date">' + esc(t("col.updated")) + '</th><th>' + esc(t("common.actions")) + '</th></tr></thead>';
   }
+  function rowHtml(task, market) {
+    var m = task.markets[market] && task.markets[market].available ? market : P.defaultMarket(task, "MY"), mk = task.markets[m], cls = FH.eligibility.classify(task.status);
+    return '<tr data-id="' + esc(task.id) + '"><td class="c-product" data-label="' + esc(t("col.product")) + '"><a class="product-cell" href="' + esc(M.taskHref(task.id, m)) + '">' + P.heroThumbHtml(task, m) + '<span class="min-w-0"><span class="product-name">' + esc(task.name) + '</span><span class="product-sub">' + esc(task.niche || "") + '</span></span></a></td>' +
+      '<td class="c-sku t-mono" data-label="SKU">' + esc(task.sku || "—") + '</td><td class="c-status" data-label="' + esc(t("col.status")) + '">' + M.status(task) + '</td><td class="c-people" data-label="' + esc(t("col.marketer")) + '">' + M.marketerHtml(task) + '</td><td class="c-people" data-label="' + esc(t("col.websiteAssignee")) + '">' + M.websiteHtml(task) + '</td><td class="c-mkt" data-label="' + esc(t("col.websites")) + '">' + M.marketPills(task) + '</td><td class="c-health" data-label="' + esc(t("healthShort")) + '">' + (mk && mk.available ? P.healthBadge(mk) : '<span class="t-meta">' + esc(t("health.noUrl")) + "</span>") + '</td><td class="c-date" data-label="' + esc(t("col.updated")) + '">' + esc(M.updated(task)) + '</td>' +
+      '<td class="c-actions" data-label="' + esc(t("common.actions")) + '"><div class="row-xs">' + (mk && mk.available && cls !== "archived" ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, m)) + '">' + esc(t("nav.preview")) + "</a>" : "") + '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></div></td></tr>";
+  }
+  function compactTable(tasks, market) {
+    return '<div class="table-wrap"><table class="dir-table dir-fit">' + compactHeadHtml() + "<tbody>" + tasks.map(function (task) { return rowHtml(task, market); }).join("") + "</tbody></table></div>";
+  }
+
+  function gridCard(task, market) {
+    var pref = market || "MY";
+    var m = (task.markets[pref] && task.markets[pref].available) ? pref : P.defaultMarket(task, "MY");
+    var mk = task.markets[m] || { available: false }, cls = FH.eligibility.classify(task.status);
+    var bestImg = FH.eligibility.bestHeroMarket(task, m).m;
+    var pv = FH.eligibility.previewMarket(task, m) || m, ext = P.externalUrl(mk), cu = U.safeUrl(task.clickup_url || "");
+    var mkDomain = mk.domain || (task.markets.MY.domain || task.markets.SG.domain || "");
+    var canGoPv = mk.available && cls !== "archived";
+    return '<article class="g-card d-card" data-id="' + esc(task.id) + '">' +
+      '<a class="g-media d-media" href="' + esc(canGoPv || M.links(task) ? M.previewHref(task.id, pv) : M.taskHref(task.id, m)) + '" aria-label="' + esc(task.name) + '">' +
+        P.heroHtml(task, bestImg, {}) +
+        '<span class="d-card-status">' + M.status(task) + "</span>" +
+      "</a>" +
+      '<div class="g-body d-body">' +
+        '<a class="g-title d-title" href="' + esc(M.taskHref(task.id, m)) + '" title="' + esc(task.name) + '">' + esc(task.name) + "</a>" +
+        '<div class="d-meta t-meta"><span class="truncate" title="' + esc(t("col.marketer")) + '">' + esc(M.marketerNames(task)) + '</span><span class="t-mono">' + esc(task.sku || "") + "</span></div>" +
+        '<div class="d-meta t-meta"><span class="truncate" title="' + esc(t("col.websiteAssignee")) + '">' + esc(M.websiteNames(task)) + "</span></div>" +
+        '<div class="d-badges">' + M.marketPills(task) + (cls !== "unbuilt" && cls !== "archived" && mk.available ? P.healthBadge(mk) : "") + (mkDomain ? '<span class="d-domain t-mono truncate" title="' + esc(mkDomain) + '">' + esc(mkDomain) + "</span>" : "") + "</div>" +
+        '<div class="g-foot d-foot">' +
+          (canGoPv ? '<a class="btn btn-sm btn-primary d-preview-btn" href="' + esc(M.previewHref(task.id, pv)) + '">' + esc(t("nav.preview")) + "</a>" : '<span class="d-state-text t-meta">' + esc(cls === "archived" ? t("ph.archived") : cls === "unbuilt" ? t("ph.underDev") : t("health.noUrl")) + "</span>") +
+          '<span class="row-xs">' +
+          (ext && cls !== "archived" ? '<a class="icon-btn" href="' + esc(ext) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(t("product.openWebsite")) + '">' + U.icon("external", "icon-sm") + "</a>" : "") +
+          (cu ? '<a class="icon-btn" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("tasks.openInClickUp")) + '" aria-label="' + esc(t("tasks.openInClickUp")) + '">' + U.icon("branch", "icon-sm") + "</a>" : "") +
+          '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></span>" +
+        "</div></div></article>";
+  }
+
   function visualInfo(task, market) {
-    var mk = task.markets[market];
+    var mk = task.markets[market], ce = FH.eligibility.compareEligibility(task);
+    var mkExt = P.externalUrl(mk), cu = U.safeUrl(task.clickup_url || "");
+    var comp = ce.ok ? '<a class="btn btn-sm btn-secondary" href="' + esc(U.buildUrl("compare.html", { id: task.id })) + '">' + esc(t("nav.compare")) + "</a>" :
+      '<button type="button" class="btn btn-sm btn-secondary" disabled title="' + esc(t("compare.notEligible", { reason: compareReason(ce.reasons[0]) })) + '">' + esc(t("nav.compare")) + "</button>";
     return '<div class="vis-top">' + M.status(task) + P.healthBadge(mk) + '</div><h3 class="vis-title"><a href="' + esc(M.taskHref(task.id, market)) + '">' + esc(task.name) + "</a></h3>" +
-      '<dl class="kv-compact"><div><dt>SKU</dt><dd class="t-mono">' + esc(task.sku || "—") + "</dd></div><div><dt>" + esc(t("col.marketer")) + "</dt><dd>" + M.marketerHtml(task) + "</dd></div><div><dt>" + esc(t("col.websiteAssignee")) + "</dt><dd>" + M.websiteHtml(task) + "</dd></div><div><dt>" + esc(t("col.updated")) + "</dt><dd>" + esc(M.updated(task)) + "</dd></div></dl>" +
-      '<div class="vis-actions"><div class="seg seg-sm" role="group" aria-label="' + esc(t("common.market")) + '"><button type="button" class="seg-btn' + (market === "MY" ? " is-active" : "") + '" data-vmarket="MY"' + (task.markets.MY.available ? "" : " disabled") + '>MY</button><button type="button" class="seg-btn' + (market === "SG" ? " is-active" : "") + '" data-vmarket="SG"' + (task.markets.SG.available ? "" : " disabled") + ">SG</button></div>" +
-      (mk.available && task.statusKey !== "KILL" ? '<a class="btn btn-sm btn-primary" href="' + esc(M.previewHref(task.id, market)) + '">' + U.icon("maximize", "icon-sm") + "<span>" + esc(t("product.fullPreview")) + "</span></a>" : "") +
-      '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></div>";
+      '<dl class="kv-compact"><div><dt>SKU</dt><dd class="t-mono">' + esc(task.sku || "—") + '</dd></div><div><dt>' + esc(t("col.marketer")) + '</dt><dd>' + M.marketerHtml(task) + '</dd></div><div><dt>' + esc(t("col.websiteAssignee")) + '</dt><dd>' + M.websiteHtml(task) + '</dd></div><div><dt>' + esc(t("col.updated")) + '</dt><dd>' + esc(M.updated(task)) + '</dd></div></dl>' +
+      '<div class="vis-actions stack-8"><div class="seg seg-sm" role="group" aria-label="' + esc(t("common.market")) + '">' +
+      ["MY", "SG"].map(function (m) { return '<button type="button" class="seg-btn' + (market === m ? " is-active" : "") + '" data-vmarket="' + m + '"' + (task.markets[m].available ? "" : " disabled") + ">" + m + "</button>"; }).join("") + "</div>" +
+      '<div class="row-xs row-wrap">' +
+      (mk.available ? '<a class="btn btn-sm btn-primary" href="' + esc(M.previewHref(task.id, market)) + '">' + esc(t("nav.preview")) + "</a>" : "") +
+      comp +
+      (FH.eligibility.qaEligible(task) ? '<a class="btn btn-sm btn-secondary" href="' + esc(U.buildUrl("qa.html", { id: task.id, market: market })) + '">' + esc(t("nav.quickQa")) + "</a>" : "") +
+      (mkExt ? '<a class="btn btn-sm btn-secondary" href="' + esc(mkExt) + '" target="_blank" rel="noopener noreferrer">' + esc(t("product.openWebsite")) + "</a>" : "") +
+      (cu ? '<a class="icon-btn" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer" title="ClickUp" aria-label="ClickUp">' + U.icon("external", "icon-sm") + "</a>" : "") +
+      '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button>" +
+      "</div></div>";
   }
   function visualRow(task, market) {
-    var mk = task.markets[market], embed = P.canEmbed(task, mk);
+    var mk = task.markets[market] || task.markets.MY, embed = P.canEmbed(task, mk);
     var placeholder = !mk.available ? P.overlayHtml("missing") : task.statusKey === "KILL" ? P.overlayHtml("na", mk) : P.overlayHtml("insecure", mk);
-    return '<article class="vis-row" data-id="' + esc(task.id) + '" data-market="' + market + '"><div class="vis-hero">' + P.heroHtml(task, market, { full: true, showFallbackLabel: true }) + "</div>" +
+    return '<article class="vis-row" data-id="' + esc(task.id) + '" data-row-market="' + market + '"><div class="vis-hero">' + P.heroHtml(task, market, { full: true, showFallbackLabel: true }) + "</div>" +
       '<div class="vis-preview"><div class="vis-frame"><div class="vis-frame-inner">' + (embed ? '<iframe data-vframe title="' + esc(task.name + " " + market) + '" referrerpolicy="strict-origin-when-cross-origin" sandbox="' + P.SANDBOX + '" loading="lazy"></iframe>' : "") + '</div><div class="frame-overlay" data-voverlay>' + (embed ? P.overlayHtml("loading") : placeholder) + "</div></div></div>" +
       '<div class="vis-info">' + visualInfo(task, market) + "</div></article>";
+  }
+
+  function taskSig(task, mode, fmarket) {
+    var s = [task.name, task.status, task.status_color, task.sku, task.niche, task.date_updated, task.statusKey].join("|");
+    (task.marketers || []).forEach(function (m) { s += "," + m.key + m.name; });
+    (task.website_assignees || []).forEach(function (u) { s += ",w" + (u.id || u.username) + (u.name || ""); });
+    ["MY", "SG"].forEach(function (k) {
+      var mk = task.markets[k]; if (!mk) { s += "|none" + k; return; }
+      var h = mk.hero || {};
+      s += "|" + k + (mk.available ? 1 : 0) + (mk.secureUrl || "") + (mk.domain || "") + (mk.embedPolicy || "") + (mk.verify ? mk.verify.status + (mk.verify.http_status || "") : "") + (h.state || "") + (h.thumb_url || "") + (h.thumb_kind || "");
+    });
+    return s + "|m:" + (mode === "grid" ? (fmarket || "") : "");
   }
 
   function directoryPage(kind) {
     return function mount(root, ctx) {
       var isWeb = kind === "websites";
-      var defaults = { q: "", marketer: "", status: "", market: "", assignee: "", niche: "", domain: "", availability: isWeb ? "url" : "", health: "", view: "compact", sort: "updated", page: 1 };
+      var scope = isWeb ? "websites" : "tasks";
+      var defaults = { q: "", marketer: "", status: "", market: "", assignee: "", niche: "", domain: "", availability: "", health: "", view: isWeb ? "grid" : "compact", sort: "updated", page: 1 };
       var f = readFilters(kind, defaults, ctx.params);
-      var queue = null, rowsShown = [], advancedOpen = false;
-      var refs = {};
-      var title = isWeb ? t("page.websites") : t("page.tasks");
-      function persist() { var copy = Object.assign({}, f); FH.storage.uiWrite("filters." + kind, copy); ctx.replaceQuery(filterQuery(f, defaults)); }
-      function advancedCount() { return ["assignee", "niche", "domain", "health"].filter(function (k) { return f[k]; }).length + (f.availability !== defaults.availability ? 1 : 0); }
-      function anyFilter() { return ["q", "marketer", "status", "market", "assignee", "niche", "domain", "health"].some(function (k) { return f[k]; }) || f.availability !== defaults.availability; }
+      if (isWeb && ["grid", "visual", "compact"].indexOf(f.view) < 0) f.view = "grid";
+      if (!isWeb) f.view = "compact";
+      var queue = isWeb ? P.createQueue(CFG.maxConcurrentPreviews || 2) : null;
+      var advancedOpen = false, refs = {}, curMode = null;
+
+      function persist() { var copy = Object.assign({}, f, { _v: FILTER_VERSION }); FH.storage.uiWrite("filters." + kind, copy); ctx.replaceQuery(filterQuery(f, defaults)); }
+      function advancedCount() { return ["assignee", "niche", "domain", "health", "availability"].filter(function (k) { return f[k] && f[k] !== defaults[k]; }).length; }
+      function anyFilter() { return ["q", "marketer", "status", "market", "assignee", "niche", "domain", "health"].some(function (k) { return f[k]; }) || Boolean(f.availability && f.availability !== defaults.availability); }
+      function filtered() { return sortTasks(FH.data.getTasks().filter(function (task) { return matches(task, f, ctx.user, scope); }), f.sort); }
+
       function renderFrame() {
+        if (queue) queue.pause();
         var tasks = FH.data.getTasks(), user = ctx.user;
         var assignees = (function () { var map = Object.create(null); tasks.forEach(function (task) { (task.website_assignees || []).forEach(function (u) { map[u.id || u.username] = u.name || u.username; }); }); return Object.keys(map).map(function (k) { return { value: k, label: map[k] }; }).sort(function (a, b) { return a.label.localeCompare(b.label); }); })();
         assignees.push({ value: "__none", label: t("common.unassigned") });
         var niches = distinct(tasks.map(function (x) { return x.niche; }));
-        var domains = distinct(tasks.reduce(function (l, x) { ["MY", "SG"].forEach(function (m) { if (x.markets[m].available) l.push(x.markets[m].domain.split(".").slice(-2).join(".")); }); return l; }, []));
-        root.innerHTML = '<div class="page-head"><div class="page-title-block"><h2 class="page-title">' + esc(title) + '</h2><span class="result-count" id="d-count"></span></div><div class="page-actions">' +
-          (isWeb ? '<div class="seg" role="group" aria-label="' + esc(t("directory.view")) + '"><button type="button" class="seg-btn" data-view="compact">' + U.icon("list", "icon-sm") + "<span>" + esc(t("directory.compact")) + '</span></button><button type="button" class="seg-btn" data-view="visual">' + U.icon("grid", "icon-sm") + "<span>" + esc(t("directory.visual")) + "</span></button></div>" : "") + "</div></div>" +
-          '<div class="filterbar" role="search"><label class="search"><span class="sr-only">' + esc(t("filter.search")) + "</span>" + U.icon("search", "icon-sm") + '<input type="search" id="f-q" value="' + esc(f.q) + '" placeholder="' + esc(t("filter.searchPlaceholder")) + '" autocomplete="off"></label>' +
+        var domains = distinct(tasks.reduce(function (l, x) { ["MY", "SG"].forEach(function (m) { if (x.markets[m] && x.markets[m].available && x.markets[m].domain) l.push(x.markets[m].domain.split(".").slice(-2).join(".")); }); return l; }, []));
+        var viewBtns = isWeb ? '<div class="seg" role="group" aria-label="' + esc(t("directory.view")) + '">' +
+          '<button type="button" class="seg-btn" data-view="grid">' + U.icon("grid", "icon-sm") + "<span>" + esc(t("dir.grid")) + '</span></button>' +
+          '<button type="button" class="seg-btn" data-view="visual">' + U.icon("columns", "icon-sm") + "<span>" + esc(t("directory.visual")) + '</span></button>' +
+          '<button type="button" class="seg-btn" data-view="compact">' + U.icon("list", "icon-sm") + "<span>" + esc(t("dir.table")) + "</span></button></div>" : "";
+        root.innerHTML = '<div class="page-head"><div class="page-title-block"><h2 class="page-title">' + esc(titleForKind()) + '</h2><p class="page-sub">' + esc(t(isWeb ? "dir.websitesSub" : "dir.tasksSub")) + '</p></div><div class="page-actions">' +
+          '<span class="result-count" id="d-count" aria-live="polite"></span>' + viewBtns + "</div></div>" +
+          '<div class="filterbar" role="search"><label class="search"><span class="sr-only">' + esc(t("filter.search")) + '</span>' + U.icon("search", "icon-sm") + '<input type="search" id="f-q" value="' + esc(f.q) + '" placeholder="' + esc(t("filter.searchPlaceholder")) + '" autocomplete="off"></label>' +
           '<select id="f-marketer" class="select" aria-label="' + esc(t("col.marketer")) + '">' + optionList(marketerOptions(tasks, true, user), f.marketer, t("filter.allMarketers")) + "</select>" +
-          '<select id="f-status" class="select" aria-label="' + esc(t("col.status")) + '">' + statusOptions(tasks, f.status, [{ value: "__active", label: t("filter.activeOnly") }, { value: "__live", label: t("filter.runningReady") }]) + "</select>" +
-          '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '"><button type="button" class="seg-btn" data-market="">' + esc(t("filter.allMarkets")) + '</button><button type="button" class="seg-btn" data-market="MY">MY</button><button type="button" class="seg-btn" data-market="SG">SG</button></div>' +
-          '<button type="button" class="btn btn-secondary" id="f-adv" aria-expanded="false" aria-controls="f-advanced">' + U.icon("sliders", "icon-sm") + "<span>" + esc(t("filter.advanced")) + '</span><span class="count-pill" id="f-adv-count"></span></button>' +
-          '<div class="filterbar-end"><select id="f-sort" class="select" aria-label="' + esc(t("filter.sort")) + '"><option value="updated">' + esc(t("sort.updated")) + '</option><option value="created">' + esc(t("sort.created")) + '</option><option value="name">' + esc(t("sort.name")) + '</option><option value="status">' + esc(t("sort.status")) + "</option></select>" +
-          '<button type="button" class="btn btn-ghost" id="f-clear">' + esc(t("filter.clear")) + "</button></div></div>" +
-          '<div class="advanced" id="f-advanced" hidden><label class="field"><span>' + esc(t("col.websiteAssignee")) + '</span><select id="f-assignee" class="select">' + optionList(assignees, f.assignee, t("filter.allAssignees")) + "</select></label>" +
+          '<select id="f-status" class="select" aria-label="' + esc(t("col.status")) + '">' + statusOptions(tasks, f.status, isWeb ? [{ value: "__live", label: t("filter.runningReady") }, { value: "__dev", label: t("filter.underDev") }, { value: "__archived", label: t("filter.archivedWebsites") }] : [{ value: "__active", label: t("filter.activeOnly") }, { value: "__dev", label: t("filter.underDev") }, { value: "__archived", label: t("filter.archivedWebsites") }], isWeb ? t("filter.builtOnly") : t("filter.allStatuses")) + "</select>" +
+          '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '"><button type="button" class="seg-btn" data-market-filter="">' + esc(t("filter.allMarkets")) + '</button><button type="button" class="seg-btn" data-market-filter="MY">MY</button><button type="button" class="seg-btn" data-market-filter="SG">SG</button></div>' +
+          (isWeb ? '<label class="switch-pill" title="' + esc(t("filter.showKilledTip")) + '"><input type="checkbox" id="f-killed"' + (f.status === "__archived" ? " checked" : "") + '><span>' + esc(t("filter.showKilled")) + "</span></label>" : "") +
+          '<button type="button" class="btn btn-secondary btn-sm" id="f-adv" aria-expanded="' + (advancedOpen ? "true" : "false") + '" aria-controls="f-advanced">' + U.icon("sliders", "icon-sm") + "<span>" + esc(t("filter.advanced")) + '</span><span class="count-pill" id="f-adv-count"' + (advancedCount() ? "" : " hidden") + ">" + advancedCount() + '</span></button>' +
+          '<div class="filterbar-end"><select id="f-sort" class="select" aria-label="' + esc(t("filter.sort")) + '"><option value="updated">' + esc(t("sort.updated")) + '</option><option value="created">' + esc(t("sort.created")) + '</option><option value="name">' + esc(t("sort.name")) + '</option><option value="status">' + esc(t("sort.status")) + '</option></select>' +
+          '<button type="button" class="btn btn-ghost btn-sm" id="f-clear"' + (anyFilter() ? "" : " hidden") + '>' + esc(t("filter.clear")) + "</button></div></div>" +
+          '<div class="advanced" id="f-advanced"' + (advancedOpen ? "" : " hidden") + '><label class="field"><span>' + esc(t("col.websiteAssignee")) + '</span><select id="f-assignee" class="select">' + optionList(assignees, f.assignee, t("filter.allAssignees")) + "</select></label>" +
           '<label class="field"><span>' + esc(t("field.niche")) + '</span><select id="f-niche" class="select">' + optionList(niches, f.niche, t("filter.allNiches")) + "</select></label>" +
           '<label class="field"><span>' + esc(t("filter.domain")) + '</span><select id="f-domain" class="select">' + optionList(domains, f.domain, t("filter.allDomains")) + "</select></label>" +
           '<label class="field"><span>' + esc(t("filter.availability")) + '</span><select id="f-availability" class="select"><option value="">' + esc(t("filter.allRecords")) + '</option><option value="url">' + esc(t("filter.hasUrl")) + '</option><option value="both">' + esc(t("filter.bothMarkets")) + '</option><option value="missing">' + esc(t("health.noUrl")) + "</option></select></label>" +
-          '<label class="field"><span>' + esc(t("filter.health")) + '</span><select id="f-health" class="select"><option value="">' + esc(t("filter.anyHealth")) + '</option><option value="secure">' + esc(t("filter.healthSecure")) + '</option><option value="pending">' + esc(t("health.pending")) + '</option><option value="failed">' + esc(t("health.failed")) + '</option><option value="hero_missing">' + esc(t("filter.heroMissing")) + "</option></select></label></div>" +
+          '<label class="field"><span>' + esc(t("filter.health")) + '</span><select id="f-health" class="select"><option value="">' + esc(t("filter.anyHealth")) + '</option><option value="secure">' + esc(t("filter.healthSecure")) + '</option><option value="pending">' + esc(t("health.pending")) + '</option><option value="failed">' + esc(t("filter.healthFailedOrRetry")) + '</option><option value="hero_missing">' + esc(t("filter.heroMissing")) + "</option></select></label></div>" +
           '<div id="d-results" class="results"></div><nav class="pager" id="d-pager" aria-label="' + esc(t("common.pagination")) + '"></nav>';
-        refs = { count: root.querySelector("#d-count"), results: root.querySelector("#d-results"), pager: root.querySelector("#d-pager"), adv: root.querySelector("#f-advanced"), advBtn: root.querySelector("#f-adv"), advCount: root.querySelector("#f-adv-count") };
+        refs = { count: root.querySelector("#d-count"), results: root.querySelector("#d-results"), pager: root.querySelector("#d-pager") };
+        curMode = null;
         root.querySelector("#f-sort").value = f.sort;
-        root.querySelector("#f-availability").value = f.availability;
+        root.querySelector("#f-availability").value = f.availability || "";
         root.querySelector("#f-health").value = f.health;
-        refs.adv.hidden = !advancedOpen; refs.advBtn.setAttribute("aria-expanded", String(advancedOpen));
-        bind();
-        drawControls();
-        drawResults(true);
+        bind(); drawResults(true);
+        if (queue) queue.resume();
       }
+      function titleForKind() { return isWeb ? t("page.websites") : t("page.tasks"); }
       function drawControls() {
-        root.querySelectorAll("[data-market]").forEach(function (b) { var on = b.getAttribute("data-market") === f.market; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
+        root.querySelectorAll("[data-market-filter]").forEach(function (b) { var on = b.getAttribute("data-market-filter") === f.market; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
         root.querySelectorAll("[data-view]").forEach(function (b) { var on = b.getAttribute("data-view") === f.view; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
-        var n = advancedCount(); refs.advCount.textContent = n ? String(n) : ""; refs.advCount.hidden = !n;
+        var advBtn = root.querySelector("#f-adv");
+        if (advBtn) { var n = advancedCount(); var pill = root.querySelector("#f-adv-count"); if (pill) { pill.textContent = n ? String(n) : ""; pill.hidden = !n; } }
         var clear = root.querySelector("#f-clear"); if (clear) clear.hidden = !anyFilter();
       }
-      function filtered() { return sortTasks(FH.data.getTasks().filter(function (task) { return matches(task, f, ctx.user); }), f.sort); }
-      function drawResults(scrollKeep) {
-        var list = filtered();
-        var visual = isWeb && f.view === "visual";
-        var per = visual ? Number(CFG.visualPageSize) || 6 : Number(FH.storage.read(FH.storage.KEYS.PAGE_SIZE)) || Number(CFG.pageSize) || 50;
+      function drawResults(rebuildShell) {
+        if (!refs.results) return;
+        var list = filtered(), visual = isWeb && f.view === "visual";
+        var per = visual ? (Number(CFG.visualPageSize) || 6) : (f.view === "grid" ? 24 : (Number(FH.storage.read(FH.storage.KEYS.PAGE_SIZE)) || Number(CFG.pageSize) || 50));
         var pages = Math.max(1, Math.ceil(list.length / per));
         if (f.page > pages) f.page = pages;
         var start = (f.page - 1) * per, slice = list.slice(start, start + per);
-        refs.count.textContent = list.length ? t("directory.showing", { from: start + 1, to: start + slice.length, total: list.length }) : t("directory.none");
-        rowsShown = slice.map(function (x) { return x.id; });
-        if (queue) { queue.destroy(); queue = null; }
+        refs.count.textContent = list.length ? t("dir.resultsCount", { n: list.length }) : t("directory.none");
+        refs.pager.innerHTML = pagerHtml(f.page, pages);
+
+        var container = null;
         if (!list.length) {
-          refs.results.innerHTML = M.empty("search", t("directory.empty"), anyFilter() ? t("directory.emptyCopy") : "", anyFilter() ? '<button type="button" class="btn btn-secondary" data-clear>' + esc(t("filter.clear")) + "</button>" : "");
-          refs.pager.innerHTML = ""; persist(); return;
+          if (curMode !== "empty" || rebuildShell || !refs.results.querySelector(".empty")) {
+            refs.results.innerHTML = M.empty("search", t("directory.empty"), anyFilter() ? t("directory.emptyCopy") : t("dir.emptyDefaultCopy"), '<button type="button" class="btn btn-secondary" data-clear>' + esc(t("filter.clear")) + "</button>");
+          }
+          curMode = "empty"; drawControls(); persist(); return;
         }
-        if (visual) {
-          refs.results.innerHTML = '<div class="vis-list">' + slice.map(function (task) { return visualRow(task, P.defaultMarket(task, f.market)); }).join("") + "</div>";
-          queue = P.createQueue(CFG.maxConcurrentPreviews);
-          var items = [];
-          refs.results.querySelectorAll(".vis-row").forEach(function (row) { var item = frameItem(row); if (item) items.push(item); });
-          queue.add(items);
-        } else refs.results.innerHTML = compactTable(slice, f.market);
-        refs.pager.innerHTML = pagerHtml(f.page, pages);
-        persist();
-      }
-      function frameItem(row) {
-        var task = FH.data.getTaskById(row.getAttribute("data-id"));
-        var iframe = row.querySelector("[data-vframe]");
-        if (!task || !iframe) return null;
-        var mk = task.markets[row.getAttribute("data-market")];
-        var item = { iframe: iframe, overlay: row.querySelector("[data-voverlay]"), url: mk.secureUrl, market: mk };
-        row._fhItem = item;
-        return item;
-      }
-      /* Keyed update for data-only changes: keep unchanged row nodes (and their live iframes) in place,
-         insert new rows, drop rows that left the page. Existing nodes are never re-appended, so iframes do not reload. */
-      function reconcile(changed) {
-        var visual = isWeb && f.view === "visual";
-        var list = filtered();
-        var per = visual ? Number(CFG.visualPageSize) || 6 : Number(FH.storage.read(FH.storage.KEYS.PAGE_SIZE)) || Number(CFG.pageSize) || 50;
-        var pages = Math.max(1, Math.ceil(list.length / per));
-        if (f.page > pages || !list.length) { drawResults(true); return; }
-        var start = (f.page - 1) * per, slice = list.slice(start, start + per);
-        var parent = visual ? refs.results.querySelector(".vis-list") : refs.results.querySelector(".dir-table tbody");
-        if (!parent) { drawResults(true); return; }
-        var existing = Object.create(null), changedSet = Object.create(null);
-        (changed || []).forEach(function (id) { changedSet[id] = true; });
-        [].slice.call(parent.children).forEach(function (node) { existing[node.getAttribute("data-id")] = node; });
-        var wanted = Object.create(null), fresh = [];
-        slice.forEach(function (task) { wanted[task.id] = true; });
-        Object.keys(existing).forEach(function (id) { if (!wanted[id]) { var n = existing[id]; if (n._fhItem && queue) queue.remove(n._fhItem); n.parentNode.removeChild(n); delete existing[id]; } });
-        var cursor = parent.firstElementChild;
-        slice.forEach(function (task) {
-          var node = existing[task.id];
-          if (node && changedSet[task.id]) { updateRows([task.id]); node = parent.querySelector('[data-id="' + task.id + '"]'); }
-          if (!node) {
-            var tmp = document.createElement(visual ? "div" : "tbody");
-            tmp.innerHTML = visual ? visualRow(task, P.defaultMarket(task, f.market)) : compactRow(task, P.defaultMarket(task, f.market));
-            node = tmp.firstElementChild; fresh.push(node);
-          }
-          if (node === cursor) { cursor = cursor.nextElementSibling; return; }
-          parent.insertBefore(node, cursor);
+        if (curMode !== f.view || rebuildShell || !refs.results.firstElementChild) {
+          if (curMode === "visual") destroyRowsNotReused([]);
+          refs.results.innerHTML = f.view === "compact" ? '<div class="table-wrap"><table class="dir-table dir-fit">' + compactHeadHtml() + "<tbody></tbody></table></div>" : (visual ? '<div class="vis-list"></div>' : '<div class="d-grid"></div>');
+          // Build clean structure explicitly (avoid string replace hazards)
+          if (f.view === "compact") refs.results.innerHTML = '<div class="table-wrap"><table class="dir-table dir-fit">' + compactHeadHtml() + "<tbody></tbody></table></div>";
+          curMode = f.view;
+          container = f.view === "compact" ? refs.results.querySelector("tbody") : refs.results.firstElementChild;
+        } else {
+          container = f.view === "compact" ? refs.results.querySelector("tbody") : refs.results.firstElementChild;
+        }
+        // Minimal-move reconciliation: reuse unchanged DOM nodes (and live iframes in Visual view).
+        var existing = Object.create(null);
+        Array.prototype.slice.call(container.children).forEach(function (el) { var id = el.getAttribute("data-id"); if (id) existing[id] = el; });
+        var desired = slice.map(function (task) {
+          var m = P.defaultMarket(task, f.market || "MY"), sig = taskSig(task, f.view, f.market);
+          var ex = existing[task.id];
+          if (ex && ex._sig === sig) return ex;
+          var html = visual ? visualRow(task, m) : (isWeb && f.view === "grid" ? gridCard(task, f.market) : rowHtml(task, f.market));
+          var tmp = document.createElement("tbody"); tmp.innerHTML = html;
+          var node = tmp.firstElementChild; node._sig = sig; return node;
         });
-        rowsShown = slice.map(function (x) { return x.id; });
-        refs.count.textContent = t("directory.showing", { from: start + 1, to: start + slice.length, total: list.length });
-        refs.pager.innerHTML = pagerHtml(f.page, pages);
-        if (visual && queue) { var items = []; fresh.forEach(function (n) { var it = frameItem(n); if (it) items.push(it); }); queue.add(items); }
-      }
-      function updateRows(ids) {
-        var visual = isWeb && f.view === "visual";
-        ids.forEach(function (id) {
-          var task = FH.data.getTaskById(id);
-          var row = refs.results.querySelector('[data-id="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
-          if (!task || !row) return;
-          if (!visual) { var tmp = document.createElement("tbody"); tmp.innerHTML = compactRow(task, P.defaultMarket(task, f.market)); row.parentNode.replaceChild(tmp.firstChild, row); return; }
-          var market = row.getAttribute("data-market");
-          if (!task.markets[market].available) market = P.defaultMarket(task, f.market);
-          var item = row._fhItem, newUrl = P.canEmbed(task, task.markets[market]) ? task.markets[market].secureUrl : "";
-          if ((item ? item.url : "") !== newUrl || row.getAttribute("data-market") !== market) {
-            if (item && queue) queue.remove(item);
-            var fresh = document.createElement("div"); fresh.innerHTML = visualRow(task, market);
-            row.parentNode.replaceChild(fresh.firstChild, row);
-            var nrow = refs.results.querySelector('[data-id="' + id + '"]'); var ni = nrow && frameItem(nrow); if (ni && queue) queue.add([ni]);
-          } else {
-            // Keep the live iframe untouched; refresh only the hero image and the text.
-            row.querySelector(".vis-hero").innerHTML = P.heroHtml(task, market, { full: true, showFallbackLabel: true });
-            row.querySelector(".vis-info").innerHTML = visualInfo(task, market);
-          }
+        var desiredSet = desired;
+        // Remove old elements that will not be reused BEFORE inserting (never removes reused nodes).
+        Object.keys(existing).forEach(function (id) {
+          var el = existing[id];
+          if (desiredSet.indexOf(el) < 0) { if (el._fhItem && queue) queue.remove(el._fhItem); el.parentNode && el.parentNode.removeChild(el); }
         });
+        var cursor = container.firstElementChild;
+        desired.forEach(function (n) {
+          if (n === cursor) { cursor = cursor.nextElementSibling; return; }
+          container.insertBefore(n, cursor);
+        });
+        if (visual && queue) {
+          desired.forEach(function (row) {
+            if (row._fhItem) return; // already tracked by queue (loaded/loading)
+            var task = FH.data.getTaskById(row.getAttribute("data-id")), iframe = row.querySelector("[data-vframe]"), rm = row.getAttribute("data-row-market");
+            if (!task || !iframe) return;
+            var mk = task.markets[rm] || task.markets.MY;
+            var item = { iframe: iframe, overlay: row.querySelector("[data-voverlay]"), url: mk.secureUrl || "", market: mk };
+            row._fhItem = item; queue.add([item]);
+          });
+        }
+        drawControls(); persist();
       }
-      function switchVisualMarket(row, market) {
-        var task = FH.data.getTaskById(row.getAttribute("data-id"));
-        if (!task || !task.markets[market].available) return;
-        if (row._fhItem && queue) queue.remove(row._fhItem);
-        var fresh = document.createElement("div"); fresh.innerHTML = visualRow(task, market);
-        row.parentNode.replaceChild(fresh.firstChild, row);
-        var nrow = refs.results.querySelector('[data-id="' + task.id + '"]'); var item = nrow && frameItem(nrow);
-        if (item && queue) queue.add([item]);
-      }
-      var onSearch = U.debounce(function (value) { f.q = value; f.page = 1; drawControls(); drawResults(); }, 160);
+      function destroyRowsNotReused() { if (queue) { queue.destroy(); queue = P.createQueue(CFG.maxConcurrentPreviews || 2); } }
+
+      function clearAll() { var keepView = isWeb ? f.view : "compact"; f = Object.assign({}, defaults, { view: keepView }); renderFrame(); }
+      var onSearch = U.debounce(function (val) { f.q = val; f.page = 1; drawResults(); drawControls(); }, 180);
       function bind() {
         var q = root.querySelector("#f-q");
-        q.oninput = function () { onSearch(q.value); };
+        q.addEventListener("input", function () { onSearch(q.value); });
         [["marketer", "#f-marketer"], ["status", "#f-status"], ["assignee", "#f-assignee"], ["niche", "#f-niche"], ["domain", "#f-domain"], ["availability", "#f-availability"], ["health", "#f-health"], ["sort", "#f-sort"]].forEach(function (pair) {
-          var el = root.querySelector(pair[1]); if (el) el.onchange = function () { f[pair[0]] = el.value; f.page = 1; drawControls(); drawResults(); };
+          var el = root.querySelector(pair[1]);
+          if (el) el.onchange = function () {
+            f[pair[0]] = el.value; f.page = 1;
+            if (pair[0] === "status") { var kb = root.querySelector("#f-killed"); if (kb) kb.checked = (f.status === "__archived"); }
+            drawControls(); drawResults();
+          };
         });
+        var killed = root.querySelector("#f-killed");
+        if (killed) killed.onchange = function () {
+          f.status = killed.checked ? "__archived" : "";
+          var stSel = root.querySelector("#f-status"); if (stSel) stSel.value = f.status;
+          f.page = 1; drawControls(); drawResults();
+        };
       }
-      root.addEventListener("click", function (e) {
+      root.onclick = function (e) {
         var b;
-        if ((b = e.target.closest("[data-market]"))) { f.market = b.getAttribute("data-market"); f.page = 1; drawControls(); drawResults(); return; }
-        if ((b = e.target.closest("[data-view]"))) { f.view = b.getAttribute("data-view"); f.page = 1; drawControls(); drawResults(); return; }
-        if (e.target.closest("#f-adv")) { advancedOpen = !advancedOpen; refs.adv.hidden = !advancedOpen; refs.advBtn.setAttribute("aria-expanded", String(advancedOpen)); return; }
-        if (e.target.closest("#f-clear") || e.target.closest("[data-clear]")) { f = Object.assign({}, defaults, { view: f.view }); renderFrame(); return; }
-        if ((b = e.target.closest("[data-page]")) && !b.disabled) { f.page = Number(b.getAttribute("data-page")); drawResults(); root.scrollIntoView({ block: "start" }); window.scrollTo(0, 0); return; }
-        if ((b = e.target.closest("[data-more]"))) { var task = FH.data.getTaskById(b.getAttribute("data-more")); var row = b.closest("[data-market]"); if (task) U.showMenu(b, M.actionsMenu(task, row ? row.getAttribute("data-market") : P.defaultMarket(task, f.market))); return; }
-        if ((b = e.target.closest("[data-vmarket]")) && !b.disabled) { switchVisualMarket(b.closest(".vis-row"), b.getAttribute("data-vmarket")); return; }
-        if ((b = e.target.closest("[data-frame-retry]"))) { var r = b.closest(".vis-row"); if (r && r._fhItem && queue) queue.reload(r._fhItem); }
-      });
-      waitForData(root, ctx, title, renderFrame);
+        if ((b = e.target.closest("[data-market-filter]"))) { f.market = b.getAttribute("data-market-filter"); f.page = 1; drawControls(); drawResults(); return; }
+        if ((b = e.target.closest("[data-view]"))) { if (!isWeb) return; f.view = b.getAttribute("data-view"); f.page = 1; drawResults(); return; }
+        if (e.target.closest("#f-adv")) { advancedOpen = !advancedOpen; var adv = root.querySelector("#f-advanced"); adv.hidden = !advancedOpen; root.querySelector("#f-adv").setAttribute("aria-expanded", String(advancedOpen)); return; }
+        if (e.target.closest("#f-clear") || e.target.closest("[data-clear]")) { clearAll(); return; }
+        if ((b = e.target.closest("[data-more]"))) {
+          e.preventDefault();
+          var task = FH.data.getTaskById(b.getAttribute("data-more"));
+          var rowEl = b.closest("[data-row-market]");
+          if (task) U.showMenu(b, M.actionsMenu(task, rowEl ? rowEl.getAttribute("data-row-market") : P.defaultMarket(task, f.market)));
+          return;
+        }
+        // Only real pager buttons: <body data-page="…"> must never be treated as a page number.
+        if ((b = e.target.closest(".pg-btn[data-page]")) && !b.disabled) { var pg = Number(b.getAttribute("data-page")); if (isFinite(pg) && pg >= 1) { f.page = pg; drawResults(); window.scrollTo(0, 0); } return; }
+        if ((b = e.target.closest("[data-vmarket]")) && !b.disabled) {
+          var row = b.closest(".vis-row"), market = b.getAttribute("data-vmarket"), task = FH.data.getTaskById(row.getAttribute("data-id"));
+          if (!task || !queue) return;
+          if (row._fhItem) queue.remove(row._fhItem);
+          var fresh = document.createElement("div"); fresh.innerHTML = visualRow(task, market); var nr = fresh.firstElementChild;
+          row.parentNode.replaceChild(nr, row);
+          var iframe = nr.querySelector("[data-vframe]");
+          if (iframe) { var mk = task.markets[market]; nr._fhItem = { iframe: iframe, overlay: nr.querySelector("[data-voverlay]"), url: mk.secureUrl || "", market: mk }; queue.add([nr._fhItem]); }
+          return;
+        }
+      };
+      waitForData(root, ctx, titleForKind(), renderFrame);
       return {
-        onData: function (evt) {
-          if (!refs.results) { if (FH.data.getState().loaded) renderFrame(); return; }
-          if (evt.type !== "data") return;
-          if (evt.first) { renderFrame(); return; }
-          var before = rowsShown.join(","), list = filtered();
-          var per = isWeb && f.view === "visual" ? Number(CFG.visualPageSize) || 6 : Number(FH.storage.read(FH.storage.KEYS.PAGE_SIZE)) || Number(CFG.pageSize) || 50;
-          var after = list.slice((f.page - 1) * per, f.page * per).map(function (x) { return x.id; }).join(",");
-          if (before === after) { updateRows(evt.changed.filter(function (id) { return rowsShown.indexOf(id) >= 0; })); refs.count.textContent = t("directory.showing", { from: (f.page - 1) * per + 1, to: (f.page - 1) * per + rowsShown.length, total: list.length }); }
-          else reconcile(evt.changed);
-        },
+        onData: function (evt) { if (evt.type === "data" && refs.results && !root.querySelector("#f-q:focus")) drawResults(); },
         onShow: function (params, info) {
-          var hasUrl = FILTER_KEYS.some(function (k) { return params && params.has(k); });
-          var next = hasUrl ? readFilters(kind, defaults, params) : null;
-          var same = next && FILTER_KEYS.every(function (k) { return String(next[k] === undefined ? "" : next[k]) === String(f[k] === undefined ? "" : f[k]); });
-          if (hasUrl && !same) { f = next; if (refs.results) renderFrame(); }
-          else if (hasUrl && same && info && info.dataDirty && refs.results) drawResults(true);
-          else if (refs.results) { ctx.replaceQuery(filterQuery(f, defaults)); if (info && info.dataDirty) drawResults(true); }
-          if (queue) queue.resume();
+          if (params && params.toString && params.toString()) {
+            var next = Object.assign({}, defaults);
+            FILTER_KEYS.forEach(function (k) { if (params.has(k)) next[k] = params.get(k) || ""; });
+            next.page = Math.max(1, Number(next.page) || 1);
+            next.view = isWeb ? (["grid", "visual", "compact"].indexOf(next.view) >= 0 ? next.view : defaults.view) : "compact";
+            f = next; renderFrame(); return;
+          }
+          if (info && info.dataDirty && refs.results) drawResults();
         },
+        onLang: function () { if (refs.results) { curMode = null; renderFrame(); } },
         onHide: function () { if (queue) queue.pause(); onSearch.cancel(); },
-        onLang: function () { if (refs.results) renderFrame(); },
         destroy: function () { if (queue) queue.destroy(); onSearch.cancel(); }
       };
     };
@@ -384,18 +471,19 @@
 
   /* ---------------- website gallery: internal homepage for authenticated employees ---------------- */
   function mountGallery(root, ctx) {
-    var defaults = { q: "", market: FH.storage.read(FH.storage.KEYS.MARKET) || "MY", marketer: "", status: "RUNNING", sort: "updated" };
-    var f = Object.assign({}, defaults, FH.storage.uiRead("filters.gallery", {}) || {});
+    var defaults = { q: "", market: "", marketer: "", status: "RUNNING", sort: "updated" };
+    var savedG = FH.storage.uiRead("filters.gallery", {}) || {};
+    var f = Object.assign({}, defaults, savedG._v === FILTER_VERSION ? savedG : {});
     ["q", "market", "marketer", "status"].forEach(function (k) { if (ctx.params && ctx.params.has(k)) f[k] = ctx.params.get(k); });
     var shown = Number(CFG.galleryBatch) || 24, refs = {};
-    function persist() { FH.storage.uiWrite("filters.gallery", f); var q = filterQuery(f, defaults); ctx.replaceQuery(q); }
+    function persist() { FH.storage.uiWrite("filters.gallery", Object.assign({ _v: FILTER_VERSION }, f)); var q = filterQuery(f, defaults); ctx.replaceQuery(q); }
     function list() {
       return sortTasks(FH.data.getTasks().filter(function (task) {
-        return matches(task, { q: f.q, status: f.status, marketer: f.marketer, market: f.market }, ctx.user);
+        return matches(task, { q: f.q, status: f.status, marketer: f.marketer, market: f.market }, ctx.user, "websites");
       }), "updated");
     }
     function card(task) {
-      var m = task.markets[f.market].available ? f.market : P.defaultMarket(task, f.market), mk = task.markets[m];
+      var m = f.market && task.markets[f.market].available ? f.market : P.defaultMarket(task, "MY"), mk = task.markets[m];
       var canPreview = mk.available && task.statusKey !== "KILL";
       return '<article class="g-card" data-id="' + esc(task.id) + '"><a class="g-media" href="' + esc(canPreview ? M.previewHref(task.id, m) : M.taskHref(task.id, m)) + '" aria-label="' + esc(task.name) + '">' + P.heroHtml(task, m, { showFallbackLabel: false }) + "</a>" +
         '<div class="g-body"><div class="g-title-row"><a class="g-title" href="' + esc(M.taskHref(task.id, m)) + '">' + esc(task.name) + "</a></div>" +
@@ -440,9 +528,9 @@
         if (evt.first) { render(); return; }
         evt.changed.forEach(function (id) {
           var el = refs.results.querySelector('.g-card[data-id="' + id + '"]'), task = FH.data.getTaskById(id);
-          if (el && task && matches(task, { q: f.q, status: f.status, marketer: f.marketer, market: f.market }, ctx.user)) { var tmp = document.createElement("div"); tmp.innerHTML = card(task); el.parentNode.replaceChild(tmp.firstChild, el); }
+          if (el && task && matches(task, { q: f.q, status: f.status, marketer: f.marketer, market: f.market }, ctx.user, "websites")) { var tmp = document.createElement("div"); tmp.innerHTML = card(task); el.parentNode.replaceChild(tmp.firstChild, el); }
         });
-        if (evt.added.length || evt.removed.length || evt.changed.some(function (id) { var x = FH.data.getTaskById(id); return !x || !refs.results.querySelector('.g-card[data-id="' + id + '"]') !== !matches(x, { q: f.q, status: f.status, marketer: f.marketer, market: f.market }, ctx.user); })) draw();
+        if (evt.added.length || evt.removed.length || evt.changed.some(function (id) { var x = FH.data.getTaskById(id); return !x || !refs.results.querySelector('.g-card[data-id="' + id + '"]') !== !matches(x, { q: f.q, status: f.status, marketer: f.marketer, market: f.market }, ctx.user, "websites"); })) draw();
       },
       onShow: function (params, info) { if (refs.results) { persist(); if (info && info.dataDirty) draw(); } },
       onLang: function () { if (refs.results) render(); },
@@ -452,43 +540,104 @@
 
   /* ---------------- dashboard ---------------- */
   function mountDashboard(root, ctx) {
+    function metric(label, value, foot, href, cls, iconName) {
+      return '<a class="metric dash-metric ' + (cls || "") + '" href="' + esc(href) + '"><span class="dash-m-ico">' + U.icon(iconName || "globe", "icon-sm") + '</span><span class="metric-label">' + esc(label) + '</span><span class="metric-value">' + esc(value) + '</span>' + (foot ? '<span class="metric-foot t-meta">' + esc(foot) + "</span>" : "") + "</a>";
+    }
     function render() {
-      var tasks = FH.data.getTasks(), user = ctx.user, admin = user.role === "admin";
-      var statuses = M.statusList(tasks);
-      var live = tasks.filter(function (x) { return x.statusKey === "RUNNING" && M.links(x); }).length;
-      var eligible = 0, heroes = 0, links = 0, secure = 0, failed = 0, review = 0;
-      tasks.forEach(function (x) { ["MY", "SG"].forEach(function (m) { var mk = x.markets[m]; if (mk.available) { links += 1; if (mk.verify.status === "verified" || mk.verify.status === "https_original") secure += 1; if (mk.verify.status === "failed") failed += 1; } if (mk.hero.state !== "not_applicable") { eligible += 1; if (mk.hero.state === "available") heroes += 1; if (mk.hero.state === "review") review += 1; } }); });
-      var unmapped = tasks.filter(function (x) { return !(x.marketers || []).length && (x.unmapped_assignees || []).length; }).length;
-      var noUrl = tasks.filter(function (x) { return !M.links(x) && ["KILL", "COMPLETE"].indexOf(x.statusKey) < 0; }).length;
-      var recent = sortTasks(tasks, "updated").slice(0, 8);
-      var changes = FH.data.getChanges().slice(0, 10);
+      var all = FH.data.getTasks(), user = ctx.user, E = FH.eligibility;
+      var running = all.filter(function (t) { return E.classify(t.status) === "running"; });
+      var built = all.filter(function (t) { return E.isBuilt(t); });
+      var dev = all.filter(function (t) { return E.classify(t.status) === "unbuilt"; });
+      var archived = all.filter(function (t) { return E.classify(t.status) === "archived"; });
+      var heroEligibleTasks = all.filter(function (t) { return E.heroEligibleStatus(t.status); });
+      var heroAvail = 0, heroTot = 0, httpsFail = 0, embedRestricted = 0, previewOk = 0, verifyPending = 0, missingLinkRun = 0, noMarketer = 0;
+      heroEligibleTasks.forEach(function (t) {
+        var hasA = ["MY", "SG"].some(function (m) { var mk = t.markets[m]; return mk && mk.hero && mk.hero.state === "available"; });
+        heroTot += 1; if (hasA) heroAvail += 1;
+      });
+      built.forEach(function (t) {
+        var anyPrev = false;
+        ["MY", "SG"].forEach(function (m) {
+          var mk = t.markets[m]; if (!mk || !mk.available) return;
+          if (mk.verify.status === "verified") previewOk += 1;
+          if (mk.verify.status === "failed" || mk.verify.status === "retry") httpsFail += 1;
+          if (mk.verify.status === "pending" || mk.verify.status === "retry") verifyPending += 1;
+          if (mk.embedPolicy === "restricted") embedRestricted += 1;
+        });
+        anyPrev = E.marketPreviewable(t, "MY") || E.marketPreviewable(t, "SG");
+        void anyPrev;
+      });
+      missingLinkRun = running.filter(function (t) { return !M.links(t); }).length;
+      noMarketer = all.filter(function (t) { return !(t.marketers || []).length && !(t.unmapped_assignees || []).length; }).length;
+      var heroPct = heroTot ? Math.round(heroAvail / heroTot * 100) : 0;
+      var healthTotal = Math.max(1, previewOk + verifyPending + httpsFail);
+
+      // Area 3: marketer portfolios (4 known marketers + any other confirmed marketers found in ClickUp)
+      var mMap = { helmi: { key: "helmi", name: "Helmi", list: [] }, qisaidi: { key: "qisaidi", name: "Qi Saidi", list: [] }, zulalif: { key: "zulalif", name: "Zul Alif", list: [] }, akhmal: { key: "akhmal", name: "Akhmal", list: [] } };
+      all.forEach(function (t) { (t.marketers || []).forEach(function (m) { var r = mMap[m.key] || (mMap[m.key] = { key: m.key, name: m.name, list: [] }); r.list.push(t); }); });
+
+      // Area 4: website team workload (from Website Assignee field)
+      var webMap = Object.create(null);
+      all.forEach(function (t) { (t.website_assignees || []).forEach(function (u) { var k = u.id || u.username || u.name; var g = webMap[k] || (webMap[k] = { key: k, name: u.name || u.username || k, tasks: [] }); if (g.tasks.indexOf(t) < 0) g.tasks.push(t); }); });
+      var webList = Object.keys(webMap).map(function (k) { return webMap[k]; }).sort(function (a, b) { return b.tasks.length - a.tasks.length || a.name.localeCompare(b.name); });
+
+      var recentRun = sortTasks(running.filter(function (t) { return M.links(t); }), "updated").slice(0, 6);
+      var changes = FH.data.getChanges ? FH.data.getChanges().slice(0, 6) : [];
+      var statusList = M.statusList(all).map(function (s) { var n = M.count(all, s.name); return { s: s, n: n }; }).filter(function (x) { return x.n > 0; });
+      var maxStatus = Math.max.apply(null, statusList.map(function (x) { return x.n; }).concat([1]));
       var greetKey = new Date().getHours() < 12 ? "dash.morning" : new Date().getHours() < 18 ? "dash.afternoon" : "dash.evening";
-      function metric(label, value, foot, href, cls) { return '<a class="metric ' + (cls || "") + '" href="' + esc(href) + '"><span class="metric-label">' + esc(label) + '</span><span class="metric-value">' + esc(value) + '</span><span class="metric-foot">' + esc(foot) + "</span></a>"; }
-      var attention = admin ? failed + review + unmapped : noUrl;
-      root.innerHTML = '<div class="page-head"><div class="page-title-block"><h2 class="page-title">' + esc(t(greetKey, { name: user.name.split(" ")[0] })) + '</h2><span class="result-count">' + esc(FH.auth.roleLabel(user.role) + " · " + t("dash.tasksVisible", { n: tasks.length })) + '</span></div><div class="page-actions"><a class="btn btn-primary" href="index.html">' + U.icon("grid", "icon-sm") + "<span>" + esc(t("gallery.title")) + "</span></a></div></div>" +
-        '<div class="status-strip" aria-label="' + esc(t("dash.workflow")) + '">' + statuses.map(function (s) { var c = U.toHexColor(s.color); return '<a class="status-chip" href="' + esc(U.buildUrl("tasks.html", { status: s.name })) + '"' + (c ? ' style="--c:' + c + '"' : "") + '><span class="dot"></span><span class="status-chip-name">' + esc(s.name) + '</span><strong>' + M.count(tasks, s.name) + "</strong></a>"; }).join("") + "</div>" +
-        '<div class="metric-grid">' +
-        metric(t("dash.live"), live, t("dash.liveFoot"), U.buildUrl("websites.html", { status: "RUNNING" }), "is-ok") +
-        metric(t("dash.heroes"), heroes + " / " + eligible, t("dash.heroesFoot"), U.buildUrl("websites.html", { health: "hero_missing", availability: "url" })) +
-        metric(t("dash.secure"), secure + " / " + links, t("dash.secureFoot"), U.buildUrl("websites.html", { health: "pending" })) +
-        metric(admin ? t("dash.attention") : t("dash.noUrl"), attention, admin ? t("dash.attentionFoot", { failed: failed, review: review, unmapped: unmapped }) : t("dash.noUrlFoot"), admin ? "integration.html" : U.buildUrl("tasks.html", { availability: "missing", status: "__active" }), attention ? "is-warn" : "") +
-        "</div>" +
-        '<div class="dash-grid"><section class="panel"><div class="panel-head"><h3>' + esc(t("dash.recentChanges")) + '</h3><span class="t-meta">' + esc(t("dash.fromClickUp")) + "</span></div>" +
-        (changes.length ? '<ul class="list">' + changes.map(function (c) { return '<li class="list-item"><a class="min-w-0" href="' + esc(M.taskHref(c.id)) + '"><strong class="truncate">' + esc(c.name) + '</strong><span class="t-meta">' + esc(t("change." + c.kind)) + (c.from || c.to ? " · " + esc((c.from ? c.from + " → " : "") + (c.to || "")) : "") + '</span></a><span class="t-meta nowrap">' + esc(U.relativeTime(c.at)) + "</span></li>"; }).join("") + "</ul>" : '<p class="panel-empty">' + esc(t("dash.noChanges")) + "</p>") + "</section>" +
-        '<section class="panel"><div class="panel-head"><h3>' + esc(t("dash.recentlyUpdated")) + '</h3><a class="btn btn-xs btn-ghost" href="tasks.html">' + esc(t("common.viewAll")) + "</a></div>" +
-        (recent.length ? '<ul class="list">' + recent.map(function (x) { var m = P.defaultMarket(x); return '<li class="list-item"><a class="row-sm min-w-0" href="' + esc(M.taskHref(x.id, m)) + '">' + P.heroThumbHtml(x, m) + '<span class="min-w-0"><strong class="truncate">' + esc(x.name) + '</strong><span class="t-meta truncate">' + esc(M.marketerNames(x) + " · " + M.updated(x)) + "</span></span></a>" + M.status(x) + "</li>"; }).join("") + "</ul>" : '<p class="panel-empty">' + esc(t("common.noData")) + "</p>") + "</section></div>";
+
+      root.innerHTML = '<div class="page-head dash-head"><div class="page-title-block"><h2 class="page-title">' + esc(t(greetKey, { name: String(user.name || "").split(" ")[0] })) + '</h2><p class="page-sub">' + esc(t("dash2.subtitle")) + '</p></div><a class="btn btn-primary btn-sm" href="websites.html">' + U.icon("globe", "icon-sm") + "<span>" + esc(t("page.websites")) + "</span></a></div>" +
+
+        '<section class="dash-sec"><h3 class="dash-h">' + esc(t("dash2.overview")) + '</h3><div class="metric-grid dash-metrics">' +
+          metric(t("dash2.activeWebsites"), built.filter(function (t) { return M.links(t); }).length, t("dash2.activeFoot"), "websites.html?availability=url", "", "globe") +
+          metric(t("dash.live"), running.length, "RUNNING", "websites.html?status=RUNNING", "is-ok", "checkCircle") +
+          metric(t("dash2.inDev"), dev.length, "REQUEST · PLANNING · PENDING FORM", "websites.html?status=__dev", "", "wrench") +
+          metric(t("dash2.heroCoverage"), heroPct + "%", t("dash2.coverageFoot", { a: heroAvail, n: heroTot }), "websites.html?health=hero_missing", heroPct >= 80 ? "is-ok" : "is-warn", "image") +
+        "</div></section>" +
+
+        '<section class="dash-sec"><div class="dash-sec-head"><h3 class="dash-h">' + esc(t("dash2.statuses")) + '</h3><a class="link" href="tasks.html">' + esc(t("page.tasks")) + '</a></div><div class="panel dash-panel"><div class="wf-bars">' +
+          statusList.map(function (x) {
+            var col = U.toHexColor ? U.toHexColor(x.s.color) || "#64748b" : (x.s.color || "#64748b");
+            var url = E.classify(x.s.name) === "archived" ? "websites.html?status=__archived" : (E.classify(x.s.name) === "unbuilt" ? "websites.html?status=" + encodeURIComponent(x.s.name) : U.buildUrl("tasks.html", { status: x.s.name }));
+            if (E.classify(x.s.name) !== "archived" && E.classify(x.s.name) !== "unbuilt" && E.isBuilt({ status: x.s.name })) url = "websites.html?status=" + encodeURIComponent(x.s.name);
+            return '<a class="wf-bar-row" href="' + esc(url) + '"><span class="wf-name">' + esc(x.s.name) + '</span><span class="wf-track"><span class="wf-fill" style="width:' + Math.round(x.n / maxStatus * 100) + "%;background:" + esc(col) + '"></span></span><strong class="wf-n">' + x.n + "</strong></a>";
+          }).join("") +
+        '</div></div></section>' +
+
+        '<section class="dash-sec"><h3 class="dash-h">' + esc(t("dash2.marketerPort")) + '</h3><div class="mkt-grid">' +
+          ["helmi", "qisaidi", "zulalif", "akhmal"].map(function (key) { return mMap[key]; }).concat(Object.keys(mMap).filter(function (k) { return ["helmi", "qisaidi", "zulalif", "akhmal"].indexOf(k) < 0; }).map(function (k) { return mMap[k]; })).map(function (m) {
+            var mRun = m.list.filter(function (t) { return t.statusKey === "RUNNING"; }).length, mBuilt = m.list.filter(function (t) { return E.isBuilt(t); }).length;
+            var thumbs = m.list.filter(function (t) { return E.isBuilt(t); }).map(function (t) { var bm = E.bestHeroMarket(t, "MY"); return t.markets[bm.m].hero.state === "available" ? { t: t, m: bm.m } : null; }).filter(Boolean).slice(0, 4);
+            return '<a class="panel mkt-card" href="' + esc("websites.html?marketer=" + encodeURIComponent(m.key)) + '"><div class="mkt-top"><span class="avatar">' + esc(U.initials(m.name)) + '</span><div class="min-w-0"><strong>' + esc(m.name) + '</strong><span class="t-meta block">' + esc(t("dash2.mktLine", { active: mBuilt, run: mRun })) + '</span></div></div><div class="mkt-thumbs">' +
+              (thumbs.length ? thumbs.map(function (x) { return P.heroThumbHtml(x.t, x.m); }).join("") : '<span class="t-meta">' + esc(t("common.noData")) + "</span>") + "</div></a>";
+          }).join("") + "</div></section>" +
+
+        '<section class="dash-sec"><h3 class="dash-h">' + esc(t("dash2.teamLoad")) + '</h3><div class="panel dash-panel">' +
+          (webList.length ? '<div class="team-bars">' + webList.map(function (w) {
+            var r = w.tasks.filter(function (t) { return t.statusKey === "RUNNING"; }).length, act = w.tasks.filter(function (t) { return E.isBuilt(t); }).length;
+            return '<a class="team-bar-card" href="' + esc("websites.html?assignee=" + encodeURIComponent(w.key)) + '"><strong>' + esc(w.name) + '</strong><span class="t-meta">' + esc(t("dash2.teamLine", { total: w.tasks.length, active: act, run: r })) + '</span><div class="wf-track"><span class="wf-fill" style="width:' + (w.tasks.length ? Math.round(act / w.tasks.length * 100) : 0) + '%"></span></div></a>';
+          }).join("") + "</div>" : '<p class="panel-empty">' + esc(t("common.noData")) + "</p>") +
+        "</div></section>" +
+
+        '<section class="dash-sec"><h3 class="dash-h">' + esc(t("dash2.attention")) + '</h3><div class="attn-grid">' +
+          '<a class="panel attn-card" href="websites.html?health=failed"><span class="attn-num is-fail">' + httpsFail + '</span><strong>' + esc(t("dash2.httpsFail")) + '</strong><span class="t-meta">' + esc(t("dash2.openList")) + '</span></a>' +
+          '<a class="panel attn-card" href="websites.html?health=hero_missing"><span class="attn-num is-warn">' + (heroTot - heroAvail) + '</span><strong>' + esc(t("dash2.heroMissingP")) + '</strong><span class="t-meta">' + esc(t("page.assets")) + '</span></a>' +
+          '<a class="panel attn-card" href="websites.html?availability=missing&status=__active"><span class="attn-num is-warn">' + missingLinkRun + '</span><strong>' + esc(t("dash2.missingLinks")) + '</strong><span class="t-meta">' + esc(t("dash2.openList")) + '</span></a>' +
+          '<a class="panel attn-card" href="tasks.html?marketer=__none"><span class="attn-num">' + noMarketer + '</span><strong>' + esc(t("dash2.noMarketer")) + '</strong><span class="t-meta">' + esc(t("page.tasks")) + '</span></a>' +
+        "</div></section>" +
+
+        '<div class="split"><section class="panel dash-panel"><div class="panel-head"><h3>' + esc(t("dash2.recentRun")) + '</h3><a class="link" href="websites.html?status=RUNNING">' + esc(t("common.viewAll")) + '</a></div><div class="panel-body"><div class="recent-strip">' +
+          (recentRun.length ? recentRun.map(function (t2) { return '<a class="recent-item" href="' + esc(M.previewHref(t2.id, "MY")) + '">' + P.heroThumbHtml(t2, E.bestHeroMarket(t2, "MY").m) + '<span class="min-w-0"><strong class="truncate">' + esc(t2.name) + '</strong><span class="t-meta truncate">' + esc(M.marketerNames(t2)) + " · " + esc(M.updated(t2)) + "</span></span></a>"; }).join("") : '<p class="t-meta">' + esc(t("common.noData")) + "</p>") +
+        "</div></div></section>" +
+        '<section class="panel dash-panel"><div class="panel-head"><h3>' + esc(t("dash.recentChanges")) + '</h3><span class="t-meta">' + archived.length + " " + esc(t("filter.archivedShort")) + '</span></div><ul class="activity-list">' +
+          (changes.length ? changes.map(function (c) { return '<li><strong>' + esc(c.name || c.id || "") + '</strong><span class="t-meta"> ' + esc(c.kind || "") + (c.to ? " → " + esc(c.to) : "") + '</span></li>'; }).join("") : '<li class="t-meta">' + esc(t("dash.noChanges")) + "</li>") +
+        "</ul></section></div>";
     }
     waitForData(root, ctx, t("page.dashboard"), render);
-    var dirty = false;
-    return {
-      onData: function (evt) { if (evt.type === "data" || !root.querySelector(".metric-grid")) { if (FH.data.getState().loaded) render(); } },
-      onShow: function (p, info) { if (info && info.dataDirty) render(); },
-      onLang: function () { if (FH.data.getState().loaded) render(); },
-      destroy: function () { dirty = false; }
-    };
+    return { onData: function (evt) { if (evt.type === "data") render(); }, onLang: render, destroy: function () {} };
   }
 
-  /* ---------------- task details: one record from the server, no full list download ---------------- */
   function mountTaskDetails(root, ctx) {
     var id = U.cleanId(ctx.params.get("id") || "");
     var st = { task: FH.data.getTaskById(id), detail: null, market: "", error: null, candidates: null, candidateError: null, busy: false };
@@ -599,13 +748,13 @@
   function mountComparePage(root, ctx) {
     var inst = null, id = U.cleanId(ctx.params.get("id") || "");
     function start() {
-      var tasks = sortTasks(FH.data.getTasks().filter(function (x) { return M.links(x); }), "name");
+      var tasks = sortTasks(FH.data.getTasks().filter(function (x) { return FH.eligibility.compareEligibility(x).ok; }), "name");
       if (inst) inst.destroy();
       inst = P.mountCompare(root, tasks, tasks.some(function (x) { return x.id === id; }) ? id : (tasks[0] && tasks[0].id), { employee: true, onTask: function (tid) { id = tid; ctx.replaceQuery({ id: tid }); } });
     }
     waitForData(root, ctx, t("compare.title"), start);
     return {
-      onData: function (evt) { if (evt.type === "data" && evt.first) start(); else if (inst && evt.type === "data") inst.setTasks(sortTasks(FH.data.getTasks().filter(function (x) { return M.links(x); }), "name")); },
+      onData: function (evt) { if (evt.type === "data" && evt.first) start(); else if (inst && evt.type === "data") inst.setTasks(sortTasks(FH.data.getTasks().filter(function (x) { return FH.eligibility.compareEligibility(x).ok; }), "name")); },
       onLang: function () { if (FH.data.getState().loaded) start(); },
       destroy: function () { if (inst) inst.destroy(); }
     };

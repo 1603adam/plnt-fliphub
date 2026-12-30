@@ -21,6 +21,7 @@
     if (task.markets[p] && task.markets[p].available) return p;
     if (task.markets.MY.available) return "MY";
     if (task.markets.SG.available) return "SG";
+    if (p !== "SG") return "MY";
     return p;
   }
 
@@ -36,23 +37,45 @@
   };
   function heroState(task, m) { var mk = market(task, m); return mk && mk.hero ? mk.hero : { state: "not_applicable" }; }
   function heroStateMeta(state) { return HERO_STATE[state] || HERO_STATE.not_applicable; }
-  function heroPlaceholder(state, compact) {
-    var meta = heroStateMeta(state);
+  /* 2.3.1: status-aware card placeholders. Archived, unbuilt and failed records never look like a running import. */
+  function contextMeta(task, state) {
+    var c = FH.eligibility ? FH.eligibility.classify(task.status) : "other", k = U.statusKey(task.status);
+    if (c === "archived") return { key: "ph.archived", icon: "package", cls: "is-na" };
+    if (c === "unbuilt") {
+      if (k === "REQUEST" || k === "REQUESTED") return { key: "ph.requested", icon: "megaphone", cls: "is-na" };
+      if (k === "PLANNING" || k === "IN PLANNING") return { key: "ph.underDev", icon: "wrench", cls: "is-na" };
+      return { key: "ph.notReady", icon: "clock", cls: "is-na" };
+    }
+    if (state === "pending" || state === "importing" || state === "retry") return { key: "ph.preparing", icon: "download", cls: "is-pending" };
+    if (state === "unavailable") return { key: "ph.unavailable", icon: "image", cls: "is-off" };
+    return heroStateMeta(state);
+  }
+  function heroPlaceholder(state, compact, task) {
+    var meta = task ? contextMeta(task, state) : heroStateMeta(state);
     return '<div class="hero-ph ' + meta.cls + (compact ? " is-compact" : "") + '" role="img" aria-label="' + esc(t(meta.key)) + '">' + U.icon(meta.icon, compact ? "icon-sm" : "icon") + (compact ? "" : "<span>" + esc(t(meta.key)) + "</span>") + "</div>";
+  }
+  /* 2.3.1: a product card always shows its best valid hero. When the chosen market has no image, the other market's
+     image is shown, explicitly labelled as the other market's image — never another product's artwork. */
+  function bestHero(task, m) {
+    var chosen = m === "SG" ? "SG" : "MY";
+    var best = FH.eligibility && FH.eligibility.bestHeroMarket ? FH.eligibility.bestHeroMarket(task, chosen) : { m: chosen, fallback: false };
+    var h = heroState(task, best.m);
+    var src = U.sameOriginPath(h.thumb_url || h.hero_url), full = U.sameOriginPath(h.hero_url);
+    return { market: best.m, hero: h, src: src, full: full, fallback: best.fallback };
   }
   function heroHtml(task, m, opts) {
     opts = opts || {};
-    var h = heroState(task, m);
-    var src = U.sameOriginPath(opts.full ? h.hero_url : (h.thumb_url || h.hero_url));
-    if (h.state !== "available" || !src) return heroPlaceholder(h.state, false);
+    var pick = bestHero(task, m), h = pick.hero;
+    var src = opts.full ? pick.full : pick.src;
+    if (h.state !== "available" || !src) return heroPlaceholder(h.state, false, task);
     var label = h.thumb_kind === "original-fallback" && !opts.full && opts.showFallbackLabel ? '<span class="hero-tag" title="' + esc(t("hero.fallbackTip")) + '">' + esc(t("hero.originalAsThumb")) + "</span>" : "";
-    return '<img class="hero-img" src="' + esc(src) + '" alt="' + esc(task.name + " · " + U.cleanMarket(m)) + '" loading="' + (opts.eager ? "eager" : "lazy") + '" decoding="async" data-hero-img>' + label;
+    if (pick.fallback) label = '<span class="hero-tag is-alt" title="' + esc(t("hero.altMarketTip")) + '">' + esc(t("hero.altMarket", { market: pick.market })) + "</span>" + label;
+    return '<img class="hero-img" src="' + esc(src) + '" alt="' + esc(task.name + " · " + U.cleanMarket(pick.market)) + '" loading="' + (opts.eager ? "eager" : "lazy") + '" decoding="async" data-hero-img data-hero-market="' + esc(pick.market) + '">' + label;
   }
   function heroThumbHtml(task, m) {
-    var h = heroState(task, m);
-    var src = U.sameOriginPath(h.thumb_url || h.hero_url);
+    var pick = bestHero(task, m), h = pick.hero, src = pick.src;
     var meta = heroStateMeta(h.state);
-    if (h.state === "available" && src) return '<span class="thumb"><img src="' + esc(src) + '" alt="" loading="lazy" decoding="async" data-hero-img></span>';
+    if (h.state === "available" && src) return '<span class="thumb" title="' + esc(pick.fallback ? t("hero.altMarketTip") : "") + '"><img src="' + esc(src) + '" alt="" loading="lazy" decoding="async" data-hero-img data-hero-market="' + esc(pick.market) + '"></span>';
     return '<span class="thumb thumb-ph ' + meta.cls + '" title="' + esc(t(meta.key)) + '">' + U.icon(meta.icon, "icon-sm") + "</span>";
   }
   // Broken stored images degrade to a labelled placeholder instead of a spinner or broken icon.
@@ -195,8 +218,23 @@
   function mountPreview(root, task, opts) {
     opts = opts || {};
     var employee = opts.employee !== false;
+    /* 2.3.1: a market is only an "alternative" when it has a website; both markets with the same website are one choice. */
+    function validMarkets() {
+      var list = [];
+      ["MY", "SG"].forEach(function (m) { var mk = task.markets[m]; if (mk && mk.available) list.push(m); });
+      if (list.length === 2 && FH.eligibility && FH.eligibility.normalizeUrl && FH.eligibility.normalizeUrl(task.markets[list[0]].secureUrl || task.markets[list[0]].url) === FH.eligibility.normalizeUrl(task.markets[list[1]].secureUrl || task.markets[list[1]].url)) list = [list[0]];
+      return list;
+    }
+    var valid = validMarkets();
+    var paramMarket = U.param("market", "");
+    var initialMarket;
+    if ((paramMarket === "MY" || paramMarket === "SG") && valid.indexOf(paramMarket) >= 0) initialMarket = paramMarket;
+    else {
+      var eligMarket = FH.eligibility && FH.eligibility.previewMarket ? FH.eligibility.previewMarket(task, "") : null;
+      initialMarket = eligMarket || valid[0] || "MY";
+    }
     var st = {
-      market: defaultMarket(task, U.param("market", "")),
+      market: initialMarket,
       device: window.innerWidth < 760 ? "phone" : (FH.storage.read(FH.storage.KEYS.DEVICE) || "desktop"),
       fit: true, timer: null
     };
@@ -207,7 +245,7 @@
       var cu = employee && task.clickup_url ? U.safeUrl(task.clickup_url) : "";
       root.innerHTML = '<div class="studio">' +
         '<div class="studio-bar"><div class="studio-id">' + heroThumbHtml(task, st.market) + '<div class="min-w-0"><h1 class="studio-title truncate">' + esc(task.name) + '</h1><div class="row-xs row-wrap t-meta">' + U.statusPill(task.status, task.status_color) + (task.sku ? '<span class="t-mono">' + esc(task.sku) + "</span>" : "") + '<span id="pv-health"></span></div></div></div>' +
-        '<div class="studio-tools"><div class="seg" role="group" aria-label="' + esc(t("common.market")) + '"><button type="button" class="seg-btn" data-pv-market="MY">MY</button><button type="button" class="seg-btn" data-pv-market="SG">SG</button></div>' +
+        '<div class="studio-tools">' + (valid.length === 2 ? '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '">' + valid.map(function (m) { return '<button type="button" class="seg-btn" data-pv-market="' + m + '">' + m + '</button>'; }).join("") + '</div>' : "") + 
         '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVICES).map(function (k) { return '<button type="button" class="seg-btn" data-pv-device="' + k + '" title="' + esc(t(DEVICES[k].key)) + '" aria-label="' + esc(t(DEVICES[k].key)) + '">' + U.icon(DEVICES[k].icon, "icon-sm") + "</button>"; }).join("") + "</div>" +
         '<div class="seg"><button type="button" class="seg-btn" data-pv-fit="fit">' + esc(t("preview.fit")) + '</button><button type="button" class="seg-btn" data-pv-fit="actual">100%</button></div>' +
         '<button type="button" class="icon-btn" data-pv-reload title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + '</button><button type="button" class="icon-btn" data-pv-fullscreen title="' + esc(t("preview.fullscreen")) + '" aria-label="' + esc(t("preview.fullscreen")) + '">' + U.icon("maximize", "icon-sm") + "</button>" +
@@ -287,63 +325,167 @@
   }
 
   /* ---------------- MY / SG compare (in-shell) ---------------- */
-  function mountCompare(root, tasks, initialId, opts) {
+  /* ---------------- 2.3.2 Compare Studio: two balanced, equal-viewport panels; clean toolbar; no clutter ---------------- */
+  function mountCompare(root, tasksIn, initialId, opts) {
     opts = opts || {};
     var employee = opts.employee !== false;
-    var st = { id: initialId || (tasks[0] && tasks[0].id), device: window.innerWidth < 760 ? "phone" : "phone", tab: "MY", timers: {} };
-    function task() { return tasks.filter(function (x) { return x.id === st.id; })[0] || tasks[0]; }
-    function frameCol(item, m) {
-      var mk = item.markets[m], d = DEVICES[st.device];
-      var h = st.device === "phone" ? 700 : st.device === "tablet" ? 820 : 820;
-      return '<section class="cmp-col' + (st.tab !== m ? " is-tab-hidden" : "") + '" data-cmp-col="' + m + '"><div class="cmp-head"><div class="row-sm min-w-0">' + heroThumbHtml(item, m) + '<strong>' + esc(m === "MY" ? t("market.MY") : t("market.SG")) + '</strong><span class="t-meta t-mono truncate">' + esc(mk.domain || t("health.noUrl")) + "</span></div>" +
-        '<div class="row-xs">' + healthBadge(mk, false) + '<button type="button" class="icon-btn" data-cmp-reload="' + m + '" title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + "</button>" + (externalUrl(mk) ? '<a class="icon-btn" href="' + esc(externalUrl(mk)) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(t("product.openWebsite")) + '">' + U.icon("external", "icon-sm") + "</a>" : "") + "</div></div>" +
-        '<div class="cmp-stage"><div class="cmp-frame" style="width:' + d.w + "px;height:" + h + 'px;--scale:1" data-cmp-wrap="' + m + '"><iframe id="cmp-frame-' + m + '" title="' + esc(item.name + " " + m) + '" referrerpolicy="strict-origin-when-cross-origin" sandbox="' + SANDBOX + '"></iframe><div class="frame-overlay" id="cmp-overlay-' + m + '"></div></div></div></section>';
-    }
-    function render() {
-      var item = task();
-      if (!item) { root.innerHTML = '<div class="empty">' + U.icon("columns") + "<h2>" + esc(t("compare.none")) + "</h2></div>"; return; }
-      var options = tasks.filter(function (x) { return x.markets.MY.available || x.markets.SG.available; }).map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === item.id ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("");
-      root.innerHTML = '<div class="studio"><div class="studio-bar"><div class="studio-id min-w-0"><h1 class="studio-title">' + esc(t("compare.title")) + '</h1><select id="cmp-task" class="select select-sm" aria-label="' + esc(t("compare.select")) + '">' + options + "</select></div>" +
-        '<div class="studio-tools"><div class="seg">' + Object.keys(DEVICES).map(function (k) { return '<button type="button" class="seg-btn' + (k === st.device ? " is-active" : "") + '" data-cmp-device="' + k + '" title="' + esc(t(DEVICES[k].key)) + '" aria-label="' + esc(t(DEVICES[k].key)) + '">' + U.icon(DEVICES[k].icon, "icon-sm") + "</button>"; }).join("") + "</div>" +
-        '<div class="seg cmp-tabs"><button type="button" class="seg-btn' + (st.tab === "MY" ? " is-active" : "") + '" data-cmp-tab="MY">MY</button><button type="button" class="seg-btn' + (st.tab === "SG" ? " is-active" : "") + '" data-cmp-tab="SG">SG</button></div>' +
-        (employee ? '<a class="btn btn-sm btn-secondary" href="' + esc(U.buildUrl("preview.html", { id: item.id })) + '">' + U.icon("maximize", "icon-sm") + "<span>" + esc(t("product.fullPreview")) + "</span></a>" : "") + "</div></div>" +
-        '<div class="cmp-grid">' + frameCol(item, "MY") + frameCol(item, "SG") + "</div></div>";
-      fitFrames(); loadOne("MY"); loadOne("SG");
-      if (opts.onTask) opts.onTask(item.id);
-    }
-    function fitFrames() {
-      root.querySelectorAll("[data-cmp-wrap]").forEach(function (wrap) {
-        var stage = wrap.parentElement, d = DEVICES[st.device];
-        var scale = Math.min(1, Math.max(0.25, (stage.clientWidth - 16) / d.w));
-        wrap.style.transform = "scale(" + scale.toFixed(4) + ")";
-        stage.style.height = Math.round(parseInt(wrap.style.height, 10) * scale + 16) + "px";
+    function eligibleList(list) {
+      return (list || []).filter(function (t) {
+        if (employee) return FH.eligibility.compareEligibility(t).ok;
+        return t.status === "RUNNING" && t.markets.MY.available && t.markets.SG.available;
       });
     }
-    function loadOne(m) {
-      var item = task(), mk = item.markets[m], frame = root.querySelector("#cmp-frame-" + m), overlay = root.querySelector("#cmp-overlay-" + m);
+    var tasks = eligibleList(tasksIn);
+    var st = { id: initialId || (tasks[0] && tasks[0].id) || "", device: window.innerWidth < 760 ? "phone" : "desktop", tab: "MY", q: "", timers: { MY: null, SG: null }, loadedUrls: { MY: null, SG: null } };
+    if (!tasks.some(function (x) { return x.id === st.id; })) st.id = tasks[0] ? tasks[0].id : "";
+    var DEVW = { phone: 390, tablet: 768, desktop: 1280 }, DEVH = { phone: 760, tablet: 820, desktop: 840 };
+
+    function cur() {
+      var found = tasks.filter(function (x) { return x.id === st.id; })[0];
+      return found || tasks[0] || null;
+    }
+    function mkCanEmbed(item, m) {
+      if (!employee) return Boolean(item.markets[m].url || item.markets[m].secureUrl);
+      return canEmbed(item, item.markets[m]);
+    }
+    function mUrl(item, m) { return item.markets[m].secureUrl || item.markets[m].url || ""; }
+
+    function panel(item, m) {
+      var mk = item.markets[m], label = t(m === "MY" ? "cmp2.myLabel" : "cmp2.sgLabel");
+      return '<section class="cmp2-panel' + (st.tab !== m ? " is-tab-hidden" : "") + '" data-cmp-col="' + m + '">' +
+        '<div class="cmp2-head"><div class="cmp2-head-l"><strong class="cmp2-country">' + esc(label) + '</strong><span class="cmp2-dom t-mono truncate">' + esc(mk.domain || "") + '</span><span class="cmp2-hbadge">' + healthBadge(mk, true) + "</span></div>" +
+        '<div class="cmp2-head-r"><button type="button" class="icon-btn" data-cmp-reload="' + m + '" title="' + esc(t("common.reload")) + '" aria-label="' + esc(label + " " + t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + '</button>' +
+        (mUrl(item, m) ? '<a class="icon-btn" data-cmp-ext="' + m + '" href="' + esc(mUrl(item, m)) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(label + " " + t("product.openWebsite")) + '">' + U.icon("external", "icon-sm") + "</a>" : "") +
+        "</div></div>" +
+        '<div class="cmp2-stage" data-cmp-stage="' + m + '"><div class="cmp2-scale" data-cmp-wrap="' + m + '"><iframe id="cmp-frame-' + m + '" title="' + esc(item.name + " " + m) + '" referrerpolicy="strict-origin-when-cross-origin" sandbox="' + SANDBOX + '"></iframe><div class="frame-overlay" id="cmp-overlay-' + m + '"></div></div></div></section>';
+    }
+
+    function render(reloadFrames) {
+      var item = cur();
+      if (!item) {
+        root.innerHTML = '<div class="empty">' + U.icon("columns") + "<h2>" + esc(t("compare.none")) + "</h2><p>" + esc(t("cmp2.emptyCopy")) + "</p></div>";
+        return;
+      }
+      st.id = item.id;
+      var filteredOpts = tasks.filter(function (x) { return !st.q || x.name.toLowerCase().indexOf(st.q.toLowerCase()) >= 0 || x.id === st.id; });
+      var optsHtml = filteredOpts.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === item.id ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("");
+      root.innerHTML = '<div class="cmp2 studio-compare">' +
+        '<div class="cmp2-bar panel">' +
+          '<div class="cmp2-picker"><label class="search cmp2-q">' + U.icon("search", "icon-sm") + '<input type="search" id="cmp-q" value="' + esc(st.q) + '" placeholder="' + esc(t("filter.searchPlaceholder")) + '" aria-label="' + esc(t("filter.search")) + '"></label>' +
+          '<select id="cmp-task" class="select" aria-label="' + esc(t("compare.select")) + '">' + optsHtml + "</select></div>" +
+          '<div class="cmp2-mid">' + '<span class="cmp2-thumb">' + heroThumbHtml(item, "MY") + '</span><strong class="cmp2-name truncate" title="' + esc(item.name) + '">' + esc(item.name) + "</strong></div>" +
+          '<div class="cmp2-tools">' +
+            '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVW).map(function (k) { return '<button type="button" class="seg-btn' + (k === st.device ? " is-active" : "") + '" data-cmp-device="' + k + '" title="' + esc(t("preview." + k)) + '">' + U.icon(k === "phone" ? "smartphone" : k === "tablet" ? "tablet" : "monitor", "icon-sm") + "<span>" + esc(t("preview." + k)) + "</span></button>"; }).join("") + "</div>" +
+            '<div class="seg cmp2-tabs" role="group" aria-label="Market">' + ["MY", "SG"].map(function (m) { return '<button type="button" class="seg-btn' + (st.tab === m ? " is-active" : "") + '" data-cmp-tab="' + m + '">' + m + "</button>"; }).join("") + "</div>" +
+            '<button type="button" class="icon-btn" data-cmp-reload-all title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + "</button>" +
+            '<button type="button" class="icon-btn" data-cmp-fs title="' + esc(t("preview.fullscreen")) + '" aria-label="' + esc(t("preview.fullscreen")) + '">' + U.icon("maximize", "icon-sm") + "</button>" +
+            (mUrl(item, "MY") ? '<a class="btn btn-sm btn-secondary" href="' + esc(mUrl(item, "MY")) + '" target="_blank" rel="noopener noreferrer">' + esc(t("product.openWebsite")) + " MY</a>" : "") +
+            (mUrl(item, "SG") ? '<a class="btn btn-sm btn-secondary" href="' + esc(mUrl(item, "SG")) + '" target="_blank" rel="noopener noreferrer">' + esc(t("product.openWebsite")) + " SG</a>" : "") +
+          "</div>" +
+        "</div>" +
+        '<div class="cmp2-grid">' + panel(item, "MY") + panel(item, "SG") + "</div>" +
+        '<details class="cmp2-details panel"><summary>' + esc(t("common.details")) + '</summary><dl class="field-grid compact">' +
+          ["MY", "SG"].map(function (m) {
+            var mk = item.markets[m], v = (mk && mk.verify) || {};
+            return '<div><dt>' + esc(t(m === "MY" ? "cmp2.myLabel" : "cmp2.sgLabel")) + '</dt><dd class="t-mono">' + esc(mUrl(item, m)) + '</dd></div><div><dt>' + esc(t("filter.health")) + '</dt><dd>' + esc(mk.domain || "") + " · " + esc(v.status || (mk.available ? "verified" : "missing")) + (mk.embedPolicy ? " · " + esc(t("cmp2.embedPrefix") + " " + mk.embedPolicy) : "") + "</dd></div>";
+          }).join("") +
+        '</dl><p class="t-meta">' + esc(t("cmp2.detailsNote")) + '</p></details>' +
+        "</div>";
+      fit(); loadOne("MY", reloadFrames !== false); loadOne("SG", reloadFrames !== false);
+      if (opts.onTask) opts.onTask(item.id);
+    }
+
+    function fit() {
+      root.querySelectorAll("[data-cmp-wrap]").forEach(function (wrap) {
+        var stage = wrap.parentElement, m = wrap.getAttribute("data-cmp-wrap");
+        var dw = DEVW[st.device] || DEVW.desktop, dh = DEVH[st.device] || DEVH.desktop;
+        var avail = Math.max(120, (stage.clientWidth || 600) - 16), scale = Math.min(1, avail / dw);
+        wrap.style.width = dw + "px"; wrap.style.height = dh + "px";
+        wrap.style.transform = "scale(" + scale.toFixed(4) + ")";
+        stage.style.height = Math.round(dh * scale + 18) + "px";
+        void m;
+      });
+    }
+    function loadOne(m, force) {
+      var item = cur(); if (!item) return;
+      var mk = item.markets[m], frame = root.querySelector("#cmp-frame-" + m), overlay = root.querySelector("#cmp-overlay-" + m);
       if (!frame || !overlay) return;
       clearTimeout(st.timers[m]);
-      if (!canEmbed(item, mk)) { frame.removeAttribute("src"); overlay.hidden = false; overlay.innerHTML = overlayHtml(fallbackKind(item, mk), mk); return; }
+      var target = mUrl(item, m);
+      if (!mkCanEmbed(item, m)) {
+        frame.removeAttribute("src"); st.loadedUrls[m] = null;
+        overlay.hidden = false;
+        overlay.innerHTML = overlayHtml(fallbackKind(item, mk), mk);
+        return;
+      }
+      if (!force && st.loadedUrls[m] === target && frame.getAttribute("src") === target) return;
+      st.loadedUrls[m] = target;
       overlay.hidden = false; overlay.innerHTML = overlayHtml("loading");
       frame.onload = function () { if (!frame.getAttribute("src")) return; clearTimeout(st.timers[m]); overlay.hidden = true; };
+      frame.onerror = function () { clearTimeout(st.timers[m]); overlay.hidden = false; overlay.innerHTML = overlayHtml("blocked", mk); };
       st.timers[m] = setTimeout(function () { overlay.hidden = false; overlay.innerHTML = overlayHtml("blocked", mk); }, Number(CFG.previewTimeoutMs) || 13000);
-      frame.setAttribute("src", mk.secureUrl);
+      frame.setAttribute("src", target);
     }
-    var onResize = U.debounce(fitFrames, 120);
-    root.onchange = function (e) { if (e.target.id === "cmp-task") { st.id = e.target.value; render(); } };
+
+    var onResize = U.debounce(fit, 120);
+    window.addEventListener("resize", onResize);
+    root.addEventListener("input", function (e) {
+      if (e.target && e.target.id === "cmp-q") {
+        st.q = e.target.value;
+        var sel = root.querySelector("#cmp-task"); if (!sel) return;
+        var keepFocus = document.activeElement === e.target;
+        Array.prototype.slice.call(sel.options).forEach(function (o) { o.hidden = Boolean(st.q) && o.text.toLowerCase().indexOf(st.q.toLowerCase()) < 0 && o.value !== st.id; });
+        if (keepFocus) e.target.focus();
+      }
+    });
+    root.onchange = function (e) {
+      if (e.target && e.target.id === "cmp-task") { st.id = e.target.value; render(true); }
+    };
     root.onclick = function (e) {
       var b;
-      if ((b = e.target.closest("[data-cmp-device]"))) { st.device = b.getAttribute("data-cmp-device"); render(); return; }
-      if ((b = e.target.closest("[data-cmp-tab]"))) { st.tab = b.getAttribute("data-cmp-tab"); root.querySelectorAll("[data-cmp-tab]").forEach(function (x) { x.classList.toggle("is-active", x === b); }); root.querySelectorAll("[data-cmp-col]").forEach(function (c) { c.classList.toggle("is-tab-hidden", c.getAttribute("data-cmp-col") !== st.tab); }); fitFrames(); return; }
-      if ((b = e.target.closest("[data-cmp-reload]"))) { var f = root.querySelector("#cmp-frame-" + b.getAttribute("data-cmp-reload")); if (f) f.removeAttribute("src"); loadOne(b.getAttribute("data-cmp-reload")); return; }
-      if ((b = e.target.closest("[data-frame-retry]"))) { var col = b.closest("[data-cmp-col]"); if (col) loadOne(col.getAttribute("data-cmp-col")); }
+      if ((b = e.target.closest("[data-cmp-device]"))) {
+        st.device = b.getAttribute("data-cmp-device");
+        root.querySelectorAll("[data-cmp-device]").forEach(function (x) { x.classList.toggle("is-active", x === b); });
+        fit(); return;
+      }
+      if ((b = e.target.closest("[data-cmp-tab]"))) {
+        st.tab = b.getAttribute("data-cmp-tab");
+        root.querySelectorAll("[data-cmp-tab]").forEach(function (x) { x.classList.toggle("is-active", x === b); });
+        root.querySelectorAll("[data-cmp-col]").forEach(function (c) { c.classList.toggle("is-tab-hidden", c.getAttribute("data-cmp-col") !== st.tab); });
+        setTimeout(fit, 10); return;
+      }
+      if ((b = e.target.closest("[data-cmp-reload]"))) { loadOne(b.getAttribute("data-cmp-reload"), true); return; }
+      if (e.target.closest("[data-cmp-reload-all]")) { loadOne("MY", true); loadOne("SG", true); return; }
+      if (e.target.closest("[data-cmp-fs]")) { requestFullscreen(root.querySelector(".cmp2") || root); return; }
+      if (e.target.closest("[data-frame-retry]")) { var col = e.target.closest("[data-cmp-col]"); if (col) loadOne(col.getAttribute("data-cmp-col"), true); return; }
     };
-    window.addEventListener("resize", onResize);
-    render();
+    render(false);
     return {
-      setTasks: function (next) { tasks = next; },
-      destroy: function () { Object.keys(st.timers).forEach(function (k) { clearTimeout(st.timers[k]); }); window.removeEventListener("resize", onResize); root.querySelectorAll("iframe").forEach(function (f) { f.onload = null; f.removeAttribute("src"); }); root.onclick = null; root.onchange = null; },
-      relayout: fitFrames
+      setTasks: function (nextRaw) {
+        var next = eligibleList(nextRaw);
+        var beforeIds = tasks.map(function (x) { return x.id; }).sort().join(",");
+        var afterIds = next.map(function (x) { return x.id; }).sort().join(",");
+        var prevItem = cur(), prevUrl = prevItem ? mUrl(prevItem, "MY") + "|" + mUrl(prevItem, "SG") : "";
+        tasks = next;
+        var stillThere = next.some(function (x) { return x.id === st.id; });
+        if (!stillThere) st.id = next[0] ? next[0].id : "";
+        var nowItem = cur(), nowUrl = nowItem ? mUrl(nowItem, "MY") + "|" + mUrl(nowItem, "SG") : "";
+        if (!nowItem) { root.innerHTML = '<div class="empty">' + U.icon("columns") + "<h2>" + esc(t("compare.none")) + "</h2><p>" + esc(t("cmp2.emptyCopy")) + "</p></div>"; return; }
+        if (beforeIds !== afterIds || st.id !== (nowItem.id) || prevUrl !== nowUrl || !root.querySelector("#cmp-task")) render(true);
+        else {
+          // Keep iframes alive; refresh labels and dropdown options only.
+          var sel = root.querySelector("#cmp-task");
+          if (sel) sel.innerHTML = next.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === st.id ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("");
+          root.querySelectorAll("[data-cmp-col]").forEach(function (col) { var m = col.getAttribute("data-cmp-col"); var mk = nowItem.markets[m]; var d = col.querySelector(".cmp2-dom"); if (d) d.textContent = mk.domain || ""; var hb = col.querySelector(".cmp2-hbadge"); if (hb) hb.innerHTML = healthBadge(mk, true); });
+        }
+      },
+      relayout: fit,
+      destroy: function () {
+        Object.keys(st.timers).forEach(function (k) { clearTimeout(st.timers[k]); });
+        window.removeEventListener("resize", onResize);
+        root.querySelectorAll("iframe").forEach(function (f) { f.onload = null; f.onerror = null; f.removeAttribute("src"); });
+        root.innerHTML = "";
+      }
     };
   }
 

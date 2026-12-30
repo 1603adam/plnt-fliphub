@@ -1,4 +1,4 @@
-# FlipHub 2.3.0 local tests
+# FlipHub 2.3.2 local tests
 
 These tests run the **real** `integration/worker.js` and `frontend/` in Node with mock bindings:
 an in-memory R2 bucket, a mock ClickUp list (881 tasks, GET-only, rate limited; only 98 are returned without
@@ -7,12 +7,15 @@ and real RS256-signed Cloudflare Access tokens. Nothing here contacts ClickUp or
 
 ```bash
 cd PLNT-FlipHub/tests
-npm install            # installs Playwright for the browser tests
+npm install            # installs Playwright (+ sharp so the mock CDN returns real decodable images)
 npx playwright install chromium   # or set CHROME_PATH to an installed Chrome
 npm run test:worker              # 21 Worker tests (node:test, Workers Paid profile)
 node --test free-plan.test.mjs   # 9 tests: Workers Free profile, overlap, recovery, incomplete sync, live page structure, journal
 node --test v23.test.mjs         # 10 tests: TIML import, any-domain links, domains, HTTPS 525/526/DNS, embedding, hero repair, people, customer view, notifications
-E2E_PLAN=free node e2e.mjs       # browser checks, Free profile (76); E2E_PLAN=paid for the Paid profile (75)
+node --test v231.test.mjs        # 15 tests: shared visibility policy, marketer filter, compare eligibility, hero fallback (2.3.1)
+node --test v232.test.mjs        # 7 tests: public Worker, automatic RUNNING publication, PAUSE/KILL removal, repair fairness, backoff, QA (2.3.2)
+E2E_PLAN=free node e2e.mjs       # browser checks, Free profile (76); E2E_PLAN=paid for the Paid profile
+node e2e-232.mjs                 # 42 browser checks: public portal without login, private routes, QA save/reopen, Compare, Asset Library, mobile
 node measure-cpu.mjs --count 881 --runs 200   # Worker CPU per scheduled run (V8 sampling profile)
 ```
 

@@ -1,3 +1,86 @@
+## 2.3.2 — completion and stabilisation release (29 Dec 2026)
+
+Same folders, file names, pages, private Worker name, Access policy, R2 bucket and secrets as 2.3.1. ClickUp stays GET-only.
+
+### Hero Asset Recovery (completed)
+- Import pipeline: Luxana page data first, static HTML fallback; candidates from `img` (`src`, `srcset`, `data-src`,
+  `data-lazy-src`, `data-orig-file`…), `picture > source`, CSS `background-image`, Open Graph and JSON-LD product images;
+  relative URLs resolved; only approved image origins; offer posters (SET TRIAL / COMBO / JIMAT, `pakej-*`), logos,
+  icons, badges, testimonials, tracking pixels and icon-sized images rejected; WebP/JPEG/PNG/AVIF stored unchanged.
+- Multi-method recovery: if the chosen candidate fails to download or validate, the next best candidates are tried in
+  the same run before the record is marked failing. A failed attempt never removes a previously stored genuine image.
+- Fair reconciliation: a rotating cursor (`state/priority.json` → `reconcileCursor`) checks every stored asset in R2 a
+  few per run (4 on Free, 12 on Paid); missing objects are requeued and re-imported automatically.
+- Backoff: pending/retry (30 min → 6 h → 24 h), `unavailable` rechecked every 3 days (`HERO_UNAVAILABLE_RECHECK_DAYS`),
+  `review` re-analysed every 14 days (`HERO_REVIEW_RECHECK_DAYS`) while its candidates stay available to the
+  administrator. Stale `importing` claims expire after 10 minutes.
+- Administrator tools: Asset Library "Choose image" (candidates now come from the Luxana page data instead of the
+  empty shell), original-image upload (`POST /api/fh/private/hero/upload`, validated bytes, 8 MB max), per-asset Retry
+  (`POST /api/fh/private/hero/retry-one`), download of the stored original (`?download=1`).
+- Alternate-market fallback on cards and in the public feed: the product's own other-market image, clearly labelled.
+
+### Website status handling
+- One normaliser for every real ClickUp status. REQUEST, PLANNING, **IN PLANNING**, **PENDING FORM** (and TO DO/DRAFT)
+  are "under development": not in the default Websites directory, Compare, public catalogue, HTTPS verification or
+  hero extraction; still listed under ClickUp Tasks and the Under Development view. KILL hidden by default (Show Killed
+  Websites), never compared or published, assets preserved.
+
+### Public Customer Portal (new, separate deployment)
+- `integration/public-worker.js` + `wrangler.public.jsonc` + `public-portal/` (index, preview, CSS, JS). No Cloudflare
+  Access on this host; it has no ClickUp token and no employee role list; it reads only `public/catalogue.json`,
+  `public/images.json` and the published hero objects from the shared R2 bucket (read-only use).
+- Automatic publication policy (private Worker): `PUBLIC_AUTO_PUBLISH=1` must be set explicitly by the administrator.
+  Published = status RUNNING **now** (from the latest data commit, never a lagging role view), approved domain,
+  verified HTTPS URL, product name. PAUSE/KILL/READY/REQUEST/PLANNING/IN PLANNING/PENDING FORM/COMPLETE are removed on
+  the next sync. Public fields only: name, category, approved website URLs, market availability, genuine hero flag.
+- Portal: search, category chips, market selector, EN/BM, three themes, automatic refresh (ETag poll every 60 s and
+  on tab focus — removed products disappear without a reload), device preview with an honest overlay (genuine hero +
+  Open website) when a website refuses embedding.
+
+### Websites, Compare, Quick QA, Dashboard, Asset Library, Team
+- Websites: product Grid by default, Visual and Table views, Show Killed Websites toggle, Under Development view,
+  More menu fixed (pager selector no longer matches `<body data-page>`), minimal-move row reconciliation keeps live
+  iframes during background updates.
+- Compare Studio: compact toolbar (searchable picker, device, tabs on mobile, reload, fullscreen, open MY/SG), two
+  equal panels, Details disclosure; eligibility unchanged (RUNNING/READY, both markets verified and distinct).
+- Quick QA: six checks (open, hero, mobile, product/pricing, order form, MY/SG details), Pass/Fail/N/A, visual checks
+  disabled when the website is unavailable, saved to private R2 (`state/qa/<taskId>-<MARKET>.json`), reopened after
+  navigation/refresh, text report export. Inspection only — no real order.
+- Dashboard: five areas (overview, statuses, marketer portfolios, website team workload, attention) with clickable
+  statistics from the complete snapshot.
+- Asset Library: eligible products/assets, available, missing, awaiting recovery, failed, review, coverage bar with an
+  eligibility-based denominator (KILL and unbuilt excluded), filters (domain, product, market, marketer, state, health).
+- Team: known marketers (Helmi, Qi Saidi, Zul Alif, Akhmal) and website team (Hasnul, Iskandar, Nadeel, Farah, Arisya)
+  always listed; other discovered assignees labelled; portfolio with real hero thumbnails.
+
+### Fixes found by the new browser tests
+- Integration and Asset Library pages failed to mount (`render` missing after the 2.3.2 rewrite) — restored.
+- Directory click handler: `[data-page]` matched `<body data-page>`, producing `page=NaN` URLs and swallowing the More
+  menu click — now `.pg-btn[data-page]` only, More handled first.
+- A requested retry on a record that already had an image could drop the image on a temporary source failure — the
+  stored image is now always preserved.
+
+### Tests
+- New: `tests/v232.test.mjs` (7 Worker tests: opt-in publication, automatic RUNNING publication and PAUSE/KILL removal,
+  fresh-snapshot decisions, public Worker boundaries and images, repair fairness, backoff/review, QA save/read) and
+  `tests/e2e-232.mjs` (42 real-Chromium checks). Existing suites kept; `tests/e2e.mjs` line for the PAUSE/SG filter now
+  checks status pills in the results container (Grid is the default layout).
+- Results: see `tests/RESULTS-2.3.2.md`.
+
+### Removed from the package
+- Sandbox-only Next.js / React / PostgreSQL / Drizzle template files (never part of the deployed application).
+
+## 2.3.1 — working release
+
+- HTTPS verification: HTTPS links are verified like HTTP links; the scheme is no longer treated as proof of health; a known failed record is never overridden.
+- Marketer filter: row clicks no longer change the global market filter (narrow selectors); saved filters are versioned so stale 2.3.0 preferences are ignored.
+- Website visibility: one shared policy (`frontend/assets/js/eligibility.js`). KILL and REQUEST/PLANNING are hidden by default in Websites, gallery and Website Links; explicit Archived and Under Development views.
+- Compare: shared eligibility (RUNNING/READY, both markets verified and embeddable, distinct URLs); dropdown and selection revalidate on background updates.
+- Quick QA picker uses the same eligibility rules.
+- Gallery no longer forces the MY market.
+- Hero cards show status-aware placeholders instead of "Pending import" wording.
+- Tests: `tests/v231.test.mjs` (14 new). Stale expectations in three existing test files were corrected to the documented behaviour (listed in tests/RESULTS-2.3.1.md).
+
 # Changelog
 
 ## PLNT FlipHub 2.3.0 — Complete import, any-domain websites, domain management, HTTPS causes, directories

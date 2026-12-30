@@ -241,8 +241,10 @@ test("hero discovery on the observed live page structure picks the hero.* slot, 
     assert.equal(r.file, LIVE_PAGES[r.host].hero, r.host + " picked " + r.file);
     assert.match(r.slot, /^hero\.(png|jpg)$/);
     assert.equal(r.rule, "auto:builder-hero-slot");
-    assert.equal(r.stored, `products/kedaisini.com/${r.host.split(".")[0]}/MY/hero.webp`, "2.3 R2 layout: products/<domain>/<subdomain>/<market>/hero");
-    assert.equal(r.type, "image/webp");
+    // 2.3.1 note: originals are stored unchanged, so the extension follows the real image format (webp, png, jpg or avif).
+    assert.match(r.stored, new RegExp(`^products/kedaisini\\.com/${r.host.split(".")[0]}/MY/hero\\.(webp|png|jpg|avif)$`), "2.3 R2 layout: products/<domain>/<subdomain>/<market>/hero");
+    const ext = (r.stored.match(/\.([a-z]+)$/) || [])[1];
+    assert.equal(r.type, { webp: "image/webp", png: "image/png", jpg: "image/jpeg", avif: "image/avif" }[ext], "Content-Type follows the stored original");
     assert.equal(r.served, 200, "served through the authorized image endpoint");
   });
   report.livePageFixtures = results;

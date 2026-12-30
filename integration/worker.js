@@ -25,7 +25,7 @@
 import { PSL_BY_TLD, PSL_VERSION } from "./psl.js";
 
 const SERVICE = "plnt-fliphub-api";
-const VERSION = "2.3.0";
+const VERSION = "2.3.2";
 const CLICKUP_BASE = "https://api.clickup.com/api/v2";
 const MAX_RETRIES = 2;
 const CLICKUP_TIMEOUT_MS = 15000;
@@ -37,7 +37,8 @@ const KEYS = {
   verifyIndex: "state/verification-index.json", heroIndex: "state/hero-index.json", marketerMap: "config/marketer-users.json",
   links: "state/links.json", delta: "snapshot/delta.json", changes: "snapshot/changes.json", head: "snapshot/head.json",
   domainConfig: "config/domains.json", domains: "state/domains.json", priority: "state/priority.json", 
-  notifications: "state/notifications.json", people: "config/people.json", throughput: "state/throughput.json"
+  notifications: "state/notifications.json", people: "config/people.json", throughput: "state/throughput.json",
+  publicCatalogue: "public/catalogue.json", publicImages: "public/images.json"
 };
 const LOCK_TTL_MS = 120000;
 const JOB_MAX_AGE_MS = 25 * 60 * 1000;
@@ -1444,11 +1445,14 @@ async function loadLandingMarkup(landingUrl, env, tick) {
 function decodeEntities(v) { return String(v || "").replace(/&quot;|&#34;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); }
 function builderSlotName(attrs) {
   let raw = attrs["data-lmnraw"] || "";
-  if (!raw) return "";
-  try { raw = decodeURIComponent(raw); } catch (err) {}
-  raw = decodeEntities(raw);
-  const m = raw.match(/\bfile\s*=\s*["']([^"']+)["']/i);
-  return m ? m[1].split("/").pop().toLowerCase() : "";
+  if (raw) {
+    try { raw = decodeURIComponent(raw); } catch (err) {}
+    raw = decodeEntities(raw);
+    const m = raw.match(/\bfile\s*=\s*["']([^"']+)["']/i);
+    if (m) return m[1].split("/").pop().toLowerCase();
+  }
+  const named = String(attrs["data-lmnslot"] || attrs["data-slot"] || "").trim().toLowerCase();
+  return named ? named.split("/").pop() : "";
 }
 const EXCLUDE_ANY = /(^|[\W_])(logo|icon|favicon|sprite|pixel|tracking|avatar|whatsapp|flag|badge|payment|courier|duitnow|fpx|qr|stripe)([\W_]|$)/i;
 const EXCLUDE_CONTEXT = /(^|[\W_])(alert|notif|notification|popup|pop|modal|toast|pakej|package|bundle|cart|testimoni|testimonial|review|ulasan|avatar|logo|icon|badge|payment)([\W_]|$)/i;
@@ -1492,6 +1496,7 @@ function extractHeroCandidates(html, baseUrl, env) {
     if ((w && w <= 2) || (h && h <= 2)) { excluded.push("tracking-pixel"); continue; }
     const fileName = String(src).split("?")[0].split("/").pop();
     const context = [slot, attrs.alt, attrs.class, attrs.id, attrs.title].join(" ").toLowerCase();
+    if (/^(?:hero|product-hero|main-banner)[\W_]/i.test(slot) === false && /(?:^|[\W_])(set[-_ ]?(?:trial|jimat|combo)|pakej[-_ ]?\w*)(?:[\W_]|$)/i.test(slot + " " + fileName) && !/hero/i.test(slot)) { excluded.push("offer-poster"); continue; }
     if (EXCLUDE_ANY.test(fileName) || EXCLUDE_ANY.test(context)) { excluded.push("logo-icon-or-badge"); continue; }
     if (EXCLUDE_CONTEXT.test(slot) || EXCLUDE_CONTEXT.test([attrs.alt, attrs.class, attrs.id].join(" "))) { excluded.push("popup-package-or-review"); continue; }
     // Images inside a popup/notification container (e.g. the sales alert) are never the hero.
@@ -1531,6 +1536,22 @@ function extractHeroCandidates(html, baseUrl, env) {
     bgCount += 1; addCandidate(m[2], { label: "CSS background image", score: 3, kind: "background" });
   }
   if (ogUrl) addCandidate(ogUrl, { label: "Open Graph image", score: 2, kind: "og" });
+  // Structured product metadata (JSON-LD Product.image or Organization images), modest score (never beats a builder hero slot).
+  for (const jm of [...html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].slice(0, 6)) {
+    try {
+      const data = JSON.parse(jm[1].trim());
+      const stack = [data];
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || typeof node !== "object") continue;
+        if (Array.isArray(node)) { stack.push(...node.slice(0, 20)); continue; }
+        const im = node.image;
+        const urls = Array.isArray(im) ? im.slice(0, 6) : (im ? [im] : []);
+        urls.forEach((u) => { const raw = typeof u === "string" ? u : (u && (u.url || u.contentUrl)); if (raw && !EXCLUDE_ANY.test(String(raw)) && !/(testimoni|testimonial|review)/i.test(String(raw))) addCandidate(raw, { label: "Product metadata image", score: 5, kind: "meta" }); });
+        Object.keys(node).forEach((k) => { if (k !== "image" && typeof node[k] === "object") stack.push(node[k]); });
+      }
+    } catch (err) {}
+  }
   const list = [...candidates.values()].sort((a, b) => b.score - a.score || a.order - b.order).slice(0, 8)
     .map((c) => ({ url: c.url, label: c.label, score: c.score, width: c.width || null, height: c.height || null, kind: c.kind, order: c.order, heroSlot: Boolean(c.heroSlot), slot: c.slot || null }));
   list.excluded = excluded.length;
@@ -1573,13 +1594,16 @@ function detectImageFormat(buffer, contentType) {
 
 /* ---------------- website states: eligibility rules ---------------- */
 const statusSetCache = new Map();
+/* 2.3.2: one status normaliser — case-insensitive, collapses whitespace, keeps real ClickUp names when displaying. */
+function normStatus(st) { return String(st === null || st === undefined ? "" : st).trim().replace(/\s+/g, " ").toUpperCase(); }
+function isUnbuiltStatus(st) { return ["REQUEST", "REQUESTED", "PLANNING", "IN PLANNING", "PENDING FORM", "TO DO", "TODO", "DRAFT"].indexOf(normStatus(st)) >= 0; }
 function statusSet(env, name, fallback) {
   const raw = name + "|" + String(env[name] || fallback);
   let v = statusSetCache.get(raw);
-  if (!v) { v = new Set(String(env[name] || fallback).split(",").map((s) => s.trim().toUpperCase()).filter(Boolean)); statusSetCache.set(raw, v); }
+  if (!v) { v = new Set(String(env[name] || fallback).split(",").map((s) => normStatus(s)).filter(Boolean)); statusSetCache.set(raw, v); }
   return v;
 }
-function verifySkip(env) { return statusSet(env, "VERIFY_SKIP_STATUSES", "KILL"); }
+function verifySkip(env) { return statusSet(env, "VERIFY_SKIP_STATUSES", "KILL,REQUEST,PLANNING,IN PLANNING,PENDING FORM"); }
 function heroEligible(env) { return statusSet(env, "HERO_ELIGIBLE_STATUSES", "RUNNING,READY,PAUSE,COMPLETE"); }
 /* Queue priority: 0 recently updated RUNNING (7 days), 1 RUNNING, 2 READY, 3 PAUSE, 4 COMPLETE, 5 other. Records an
    employee is looking at right now (state/priority.json) go first. */
@@ -1605,7 +1629,8 @@ function verificationView(task, market, vIndex, env) {
   const ds = domainStateOf(url, env);
   if (ds === "blocked") return { status: "domain_blocked", https_url: null };
   if (ds !== "approved") return { status: "domain_pending", https_url: null };
-  if (isEmbeddableUrl(url, env)) return { status: "https_original", https_url: url };
+  // 2.3.1: an https:// scheme is NOT proof of health. The stored verification record is the only source of truth
+  // for every market URL (HTTP or HTTPS). A known failure is never overridden by the scheme.
   const rec = vIndex && vIndex.entries ? vIndex.entries[`${task.id}::${market}`] : null;
   if (rec && rec.original_url === url) {
     const base = { checked_at: rec.checked_at || null, http_status: rec.http_status || null, response_ms: rec.response_ms === undefined ? null : rec.response_ms, reason: rec.reason || null, attempts: rec.attempts || 0, next_attempt_at: rec.next_attempt_at || null, embed: rec.embed || null, embed_reason: rec.embed_reason || null };
@@ -1613,7 +1638,7 @@ function verificationView(task, market, vIndex, env) {
     if (rec.status === "failed") return Object.assign({ status: "failed", https_url: null }, base);
     return Object.assign({ status: "pending", https_url: null }, base);
   }
-  return { status: verifySkip(env).has(String(task.status).toUpperCase()) ? "not_checked" : "pending", https_url: null };
+  return { status: verifySkip(env).has(normStatus(task.status)) ? "not_checked" : "pending", https_url: null };
 }
 function heroView(task, market, hIndex, verify, env) {
   const url = marketUrl(task, market);
@@ -1743,11 +1768,11 @@ async function verificationPhase(tick) {
   const viewed = await loadPriorityKeys(tick);
   const due = [];
   for (const task of data.tasks) {
-    if (skip.has(String(task.status).toUpperCase())) continue;
+    if (skip.has(normStatus(task.status)) || isUnbuiltStatus(task.status)) continue;
     for (const market of ["MY", "SG"]) {
       const url = marketUrl(task, market);
-      // Only approved domains are ever fetched; https links on approved domains need no conversion.
-      if (!url || domainStateOf(url, env) !== "approved" || isEmbeddableUrl(url, env)) continue;
+      // Only approved domains are ever fetched. 2.3.1: HTTPS links are verified too (the scheme is not proof of health).
+      if (!url || domainStateOf(url, env) !== "approved") continue;
       const rec = index.entries[`${task.id}::${market}`];
       if (verificationDue(task, market, url, rec, env, now)) due.push({ task, market, url, rec, priority: viewed.has(`${task.id}::${market}`) ? -1 : priorityOf(task.status, task.updated_ms), lastTry: rec && rec.original_url === url ? Date.parse(rec.checked_at || 0) || 0 : -1 });
     }
@@ -1867,48 +1892,64 @@ function imageDimensions(bytes) {
   }
   return { width: null, height: null };
 }
-async function storeHeroImage(env, bucket, taskId, market, imageUrl, websiteUrl, method, prev, repair) {
-  const { res, url: finalUrl } = await fetchManual(imageUrl, { method: "GET", timeoutMs: 12000, headers: { Accept: "image/avif,image/webp,image/png,image/jpeg" } }, (u) => isApprovedImageUrl(u, env));
-  if (!res.ok) throw new WorkerError(502, "IMAGE_HTTP_" + res.status, "Image download failed.");
-  const bytes = await readLimitedBytes(res, 8 * 1024 * 1024);
-  if (bytes.byteLength < 1024) throw new WorkerError(422, "INVALID_IMAGE", "Image is too small or invalid.");
-  const detected = detectImageFormat(bytes, res.headers.get("Content-Type"));
+async function shaBinary(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", arr.buffer.slice(arr.byteOffset, arr.byteOffset + arr.byteLength));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function saveHeroBytes(env, bucket, bytes, taskId, market, finalUrl, websiteUrl, method, prev, repair, keyMode) {
+  if (!bytes || !bytes.byteLength || bytes.byteLength < 1024) throw new WorkerError(422, "INVALID_IMAGE", "Image is too small or empty.");
+  if (bytes.byteLength > 8 * 1024 * 1024) throw new WorkerError(413, "IMAGE_TOO_LARGE", "Image exceeds the 8 MB limit.");
+  const detected = detectImageFormat(bytes, "");
   if (!detected) throw new WorkerError(415, "INVALID_IMAGE_TYPE", "Image bytes are not an approved WebP, JPEG, PNG or AVIF image.");
-  const base = productBase(websiteUrl, market);
-  const originalKey = base ? `${base}/hero.${detected.ext}` : `heroes/${taskId}/${market}/original.${detected.ext}`;
-  const thumbnailKey = base ? `${base}/thumbnail.webp` : `thumbnails/${taskId}/${market}/thumbnail.webp`;
-  const updatedAt = new Date().toISOString();
-  const hash = (await sha(bytes)).slice(0, 16);
   const dims = imageDimensions(bytes);
-  // Identical image already stored at this key: keep it (no rewrite). The previous image is never deleted before the
+  if (dims.width !== null && dims.height !== null && dims.width > 0 && dims.height > 0 && (dims.width < 64 || dims.height < 64)) {
+    throw new WorkerError(422, "IMAGE_TOO_SMALL", "Image is too small to be a hero creative (icon-sized).");
+  }
+  const base = keyMode === "task" ? null : productBase(websiteUrl, market);
+  const originalKey = (keyMode === "task" || !base) ? `heroes/${taskId}/${market}/original.${detected.ext}` : `${base}/hero.${detected.ext}`;
+  const thumbnailKey = (keyMode === "task" || !base) ? `thumbnails/${taskId}/${market}/thumbnail.webp` : `${base}/thumbnail.webp`;
+  const updatedAt = new Date().toISOString();
+  const hash = (await shaBinary(bytes)).slice(0, 24);
+  // Identical image already stored at this key: keep it (no rewrite). Previous valid image is never deleted before the
   // replacement has been downloaded, validated and written; earlier objects are not deleted at all.
-  if (!repair && prev && prev.state === "available" && prev.hash === hash && prev.key === originalKey) return Object.assign({}, prev, { checked_at: updatedAt, website_url: websiteUrl || prev.website_url, reason: null, attempts: 0 });
+  if (!repair && prev && prev.state === "available" && prev.hash === hash && prev.key === originalKey) {
+    return Object.assign({}, prev, { checked_at: updatedAt, website_url: websiteUrl || prev.website_url, reason: null, attempts: 0, next_attempt_at: null });
+  }
   let thumbKey = null, thumbBytes = null;
   if (env.IMAGES) {
     try {
       const transformed = await env.IMAGES.input(bytes).transform({ width: 640, fit: "scale-down" }).output({ format: "image/webp", quality: 82 });
       const derivative = await transformed.response().arrayBuffer();
       if (derivative.byteLength > 0) {
-        await bucket.put(thumbnailKey, derivative, { httpMetadata: { contentType: "image/webp", cacheControl: "private, max-age=3600" }, customMetadata: { taskId, market, sourceUrl: finalUrl, thumbnailKind: "derivative", format: "webp", updatedAt } });
+        await bucket.put(thumbnailKey, derivative, { httpMetadata: { contentType: "image/webp", cacheControl: "private, max-age=3600" }, customMetadata: { taskId, market, sourceUrl: finalUrl || "", thumbnailKind: "derivative", format: "webp", updatedAt } });
         thumbKey = thumbnailKey; thumbBytes = derivative.byteLength;
       }
     } catch (err) { thumbKey = null; }
   }
   await bucket.put(originalKey, bytes, {
     httpMetadata: { contentType: detected.mime, cacheControl: "private, max-age=3600" },
-    customMetadata: { taskId, market, sourceUrl: finalUrl, websiteUrl: websiteUrl || "", extractionStatus: "stored", format: detected.ext, contentType: detected.mime, thumbnailKind: thumbKey ? "derivative" : "original-fallback", updatedAt, method: method || "auto", width: String(dims.width || ""), height: String(dims.height || ""), sha256: hash, assetVersion: "2.3" }
+    customMetadata: { taskId, market, sourceUrl: finalUrl || "", websiteUrl: websiteUrl || "", extractionStatus: "stored", format: detected.ext, contentType: detected.mime, thumbnailKind: thumbKey ? "derivative" : "original-fallback", updatedAt, method: method || "auto", width: String(dims.width || ""), height: String(dims.height || ""), sha256: hash, assetVersion: "2.3.2" }
   });
-  return { state: "available", key: originalKey, format: detected.ext, content_type: detected.mime, size: bytes.byteLength, thumb_key: thumbKey, thumb_size: thumbBytes, source_url: finalUrl, website_url: websiteUrl || null, updated_at: updatedAt, checked_at: updatedAt, attempts: 0, reason: null, candidates: null, method: method || "auto", hash, width: dims.width, height: dims.height };
+  return { state: "available", key: originalKey, format: detected.ext, content_type: detected.mime, size: bytes.byteLength, thumb_key: thumbKey, thumb_size: thumbBytes, source_url: finalUrl || null, website_url: websiteUrl || null, updated_at: updatedAt, checked_at: updatedAt, next_attempt_at: null, attempts: 0, reason: null, candidates: null, method: method || "auto", hash, width: dims.width, height: dims.height };
+}
+async function storeHeroImage(env, bucket, taskId, market, imageUrl, websiteUrl, method, prev, repair) {
+  const { res, url: finalUrl } = await fetchManual(imageUrl, { method: "GET", timeoutMs: 12000, headers: { Accept: "image/avif,image/webp,image/png,image/jpeg" } }, (u) => isApprovedImageUrl(u, env));
+  if (!res.ok) { try { if (res.body) await res.body.cancel(); } catch (err) {} throw new WorkerError(502, "IMAGE_HTTP_" + res.status, "Image download failed."); }
+  const bytes = await readLimitedBytes(res, 8 * 1024 * 1024);
+  return saveHeroBytes(env, bucket, bytes, taskId, market, finalUrl || imageUrl, websiteUrl, method, prev, repair);
 }
 const HERO_RETRY_MS = [30 * 60000, 6 * 3600000, 24 * 3600000];
-function heroDue(entry, url, now) {
+function heroDue(entry, url, now, env) {
   if (!entry) return true;
   if (entry.retry_requested) return true;
   if (entry.website_url && entry.website_url !== url) return true;
   if (entry.state === "available") return now - Date.parse(entry.checked_at || entry.updated_at || 0) > 7 * 24 * 3600000;
-  if (entry.state === "review") return false;   // waits for the administrator (or a changed link)
-  // "Unavailable" is temporary: rechecked every 3 days (pages get images later, sites get repaired).
-  if (entry.state === "unavailable") return now - Date.parse(entry.checked_at || 0) > 3 * 86400000;
+  // Ambiguous pages wait for the administrator, but are re-analysed automatically every HERO_REVIEW_RECHECK_DAYS
+  // (default 14) in case the page gained a clear hero slot; the stored candidates stay available for manual choice.
+  if (entry.state === "review") return now - Date.parse(entry.checked_at || 0) > numEnv(env || {}, "HERO_REVIEW_RECHECK_DAYS", 14, 1, 90) * 86400000;
+  // "Unavailable" is never permanent: rechecked on a bounded schedule (weekly by default, configurable HERO_UNAVAILABLE_RECHECK_DAYS).
+  if (entry.state === "unavailable") return now - Date.parse(entry.checked_at || 0) > numEnv(env || {}, "HERO_UNAVAILABLE_RECHECK_DAYS", 3, 1, 30) * 86400000;
   if (entry.state === "importing") return !entry.claimed_at || now - Date.parse(entry.claimed_at) > 10 * 60000;
   return entry.next_attempt_at ? Date.parse(entry.next_attempt_at) <= now : true;
 }
@@ -1923,6 +1964,41 @@ async function heroPhase(tick) {
   spend(tick, data.tasks.length * 2 * COST.queueScan);
   const viewed = await loadPriorityKeys(tick);
   const repair = tick.repairKeys || new Set();
+  // 2.3.2: proactive R2 reconciliation — verify a few stored "available" records actually have their object in R2.
+  // Missing objects are queued for repair immediately (no admin action needed) and the repair list persists for next run.
+  // Fairness: a rotating cursor (state/priority.json → reconcileCursor) walks every stored asset in key order, a few
+  // per run, so each one is eventually checked instead of the same few records being re-checked. 4 HEAD calls per run
+  // on Free, 12 on Paid — well inside the per-invocation R2 budget.
+  if (canSpend(tick, 0.3) && storageLeft(tick) > 60) {
+    const keysSorted = Object.keys(index.entries || {}).filter((k) => { const e = index.entries[k]; return e && e.state === "available" && e.key && !repair.has(k); }).sort();
+    if (keysSorted.length) {
+      const per = tick.limits.mode === "paid" ? 12 : 4;
+      const prio = (await readJson(bucket, KEYS.priority)).data || {};
+      const startKey = prio.reconcileCursor || "";
+      let start = keysSorted.findIndex((k) => k > startKey);
+      if (start < 0) start = 0;
+      const batch = [];
+      for (let i = 0; i < Math.min(per, keysSorted.length); i += 1) batch.push(keysSorted[(start + i) % keysSorted.length]);
+      const missingFound = [];
+      for (const k of batch) {
+        try { const head = await bucket.head(index.entries[k].key); if (!head) missingFound.push(k); } catch (err) {}
+      }
+      const nextCursor = batch[batch.length - 1];
+      await updateJson(bucket, KEYS.priority, () => ({ items: [], repair: [] }), (doc) => {
+        doc.repair = doc.repair || [];
+        const now2 = Date.now();
+        doc.repair = doc.repair.filter((x) => now2 - x.at < 24 * 3600000);
+        missingFound.forEach((k) => { if (!doc.repair.some((x) => x.key === k)) doc.repair.push({ key: k, at: now2 }); });
+        doc.repair = doc.repair.slice(-40);
+        doc.reconcileCursor = nextCursor;
+        doc.reconcileCheckedAt = new Date(now2).toISOString();
+        return true;
+      });
+      missingFound.forEach((k) => repair.add(k));
+      tick.result.heroReconciled = batch.length;
+      if (missingFound.length) tick.result.heroMissingR2Found = missingFound.length;
+    }
+  }
   const due = [];
   for (const task of data.tasks) {
     if (!eligible.has(String(task.status).toUpperCase())) continue;
@@ -1932,7 +2008,7 @@ async function heroPhase(tick) {
       const key = `${task.id}::${market}`;
       const entry = index.entries[key];
       const isRepair = repair.has(key);
-      if (!isRepair && !heroDue(entry, url, now)) continue;          // cheap check first; most links are settled
+      if (!isRepair && !heroDue(entry, url, now, env)) continue;          // cheap check first; most links are settled
       const verify = verificationView(task, market, vIndex, env);
       if (verify.https_url) due.push({ task, market, url, landing: verify.https_url, entry, repair: isRepair, priority: isRepair || viewed.has(key) ? -1 : priorityOf(task.status, task.updated_ms) });
     }
@@ -1951,7 +2027,10 @@ async function heroPhase(tick) {
   await runPool(batch, 2, async (item) => {
     if (Date.now() > tick.deadline - 5000) return;
     const key = `${item.task.id}::${item.market}`;
-    const prev = item.entry && !item.entry.retry_requested && (!item.entry.website_url || item.entry.website_url === item.url) ? item.entry : null;
+    // A stored, valid image is always "prev": a requested retry or a temporary source failure must never make a card
+    // lose its genuine image. Only a changed website link detaches the old record from this URL.
+    const sameSite = item.entry && (!item.entry.website_url || item.entry.website_url === item.url);
+    const prev = item.entry && sameSite && (item.entry.state === "available" || !item.entry.retry_requested) ? item.entry : null;
     const attempts = prev && prev.state !== "available" ? prev.attempts || 0 : 0;
     try {
       const page = await loadLandingMarkup(item.landing, env, tick);
@@ -1964,12 +2043,29 @@ async function heroPhase(tick) {
           changes[key] = Object.assign({}, prev, { checked_at: new Date().toISOString(), website_url: item.url });
           return;
         }
-        const stored = await storeHeroImage(env, bucket, item.task.id, item.market, choice.pick.url, item.url, "auto:" + choice.rule, prev, item.repair);
-        stored.landing_url = page.finalUrl;
-        stored.markup_source = page.source;
-        stored.slot = choice.pick.slot || null;
-        changes[key] = stored;
-        return;
+        // 2.3.2: multi-method recovery — if the top choice fails to download or is invalid bytes, try the next best
+        // candidates (up to 3 total per run, within subrequest budget) before marking the product as failing.
+        const toTry = [choice.pick].concat(candidates.filter((c) => c.url !== choice.pick.url && !c.heroSlot).slice(0, 2));
+        const errs = [];
+        let storedOk = null, storedPick = null;
+        for (const cand of toTry) {
+          if (errs.length && fetchesLeft(tick) < 6) break;
+          try {
+            const s2 = await storeHeroImage(env, bucket, item.task.id, item.market, cand.url, item.url, "auto:" + (cand === choice.pick ? choice.rule : "alternate-candidate"), prev, item.repair);
+            storedOk = s2; storedPick = cand; break;
+          } catch (e2) { errs.push(e2 instanceof WorkerError ? e2.code : "IMPORT_FAILED"); }
+        }
+        if (storedOk) {
+          storedOk.landing_url = page.finalUrl;
+          storedOk.markup_source = page.source;
+          storedOk.slot = storedPick.slot || null;
+          changes[key] = storedOk;
+          return;
+        }
+        if (errs.length) {
+          const err = new WorkerError(502, errs[0], "Candidate image downloads failed.");
+          throw err;
+        }
       }
       const nextAttempts = attempts + 1;
       const reason = choice.decision === "none" ? (page.empty ? "PAGE_DATA_EMPTY" : "NO_CANDIDATES") : "AMBIGUOUS";
@@ -2275,6 +2371,21 @@ function runTick(env, opts) {
       }
       try { await flushNotifications(tick); } catch (err) {}
       try { await recordThroughput(tick); } catch (err) {}
+      // 2.3.2 Public customer feed (automatic RUNNING policy) — runs after queues and reuses their in-memory indexes,
+      // so it never steals background hero/HTTPS recovery budget on Workers Free.
+      try {
+        const pubMeta = Object.assign({}, tick.meta || {}, tick.metaPatch || {});
+        const sv = tick.metaPatch.stateVersion || pubMeta.stateVersion || "0";
+        const pubSig = (pubMeta.dataVersion || "") + "|" + sv + "|" + domainState.version + "|" + publicPolicyVer(env);
+        if (pubMeta.publicSig !== pubSig) {
+          if (limits.mode === "paid" || opts.queuesOnly || canSpend(tick, 1.4)) {
+            await publicPhase(tick, opts);
+            tick.metaPatch.publicSig = pubSig;
+          }
+        } else if (pubMeta.publicSig === "disabled" || publicPolicyVer(env) === "0") {
+          tick.metaPatch.publicSig = "disabled";
+        }
+      } catch (err) { tick.result.publicError = err instanceof WorkerError ? err.code : String(err && err.message || err); }
       tick.metaPatch.lastTickAt = new Date().toISOString();
       tick.metaPatch.lastTick = Object.assign({}, tick.result, { clickupCalls: tickStats.clickup, externalFetches: tickStats.external, storageOps: tickStats.storage + 2, cpuEstimateMs: Math.round(tick.cpu * 100) / 100, durationMs: Date.now() - started });
       tick.metaPatch.schema = 2;
@@ -2289,6 +2400,212 @@ function runTick(env, opts) {
   })().finally(() => { activeTick = null; });
   return activeTick;
 }
+
+/* ---------------- Quick QA persistence (private R2, per product and market) ---------------- */
+const QA_CHECK_KEYS = ["open", "hero", "mobile", "product", "form", "market"];
+const QA_VALUES = new Set(["pass", "issue", "na"]);
+function qaKey(taskId, market) { return `state/qa/${taskId}-${market}.json`; }
+async function handleQaReviews(request, env, url) {
+  const user = await authed(request, env);
+  assertRecordRoleMapping(user);
+  const bucket = assetBucket(env);
+  if (!bucket) throw new WorkerError(503, "R2_NOT_CONFIGURED", "Storage is not configured.");
+  if (request.method === "POST") {
+    let body = {};
+    try { body = await request.json(); } catch (err) { throw new WorkerError(400, "INVALID_BODY", "JSON body required."); }
+    const taskId = String(body.taskId || body.id || "").trim();
+    const market = String(body.market || "MY").toUpperCase() === "SG" ? "SG" : "MY";
+    const task = await getTaskRecord(env, taskId);
+    if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted.");
+    const urlOnMarket = marketUrl(task, market);
+    if (!urlOnMarket) throw new WorkerError(422, "QA_NO_URL", "This product has no website link for the selected market.");
+    const checks = {};
+    const rawChecks = body.checks && typeof body.checks === "object" ? body.checks : {};
+    QA_CHECK_KEYS.forEach((k) => { if (QA_VALUES.has(rawChecks[k])) checks[k] = rawChecks[k]; });
+    const rec = {
+      taskId: task.id, product: task.name, market, url: urlOnMarket,
+      websiteVersion: task.date_updated || null, checks, notes: safeText(body.notes, 2000),
+      reviewedBy: safeText(user.name || "admin", 120), reviewedAt: new Date().toISOString(), version: VERSION
+    };
+    await writeJson(bucket, qaKey(task.id, market), rec);
+    return json({ success: true, review: rec }, 200);
+  }
+  const idParam = String(url.searchParams.get("id") || "").trim();
+  if (idParam) {
+    const task = await getTaskRecord(env, idParam);
+    if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted.");
+    const out = {};
+    for (const m of ["MY", "SG"]) out[m] = (await readJson(bucket, qaKey(task.id, m))).data || null;
+    return json({ success: true, taskId: task.id, reviews: out }, 200);
+  }
+  return json({ success: true, reviews: {} }, 200);
+}
+
+/* Administrator manual original-image upload (multipart/form-data `file` or JSON dataBase64). Stored bytes are validated. */
+async function handleHeroUpload(request, env, ctx) {
+  const user = await authed(request, env, ["admin"]);
+  assertRecordRoleMapping(user);
+  const bucket = assetBucket(env);
+  if (!bucket) throw new WorkerError(503, "R2_NOT_CONFIGURED", "Storage is not configured.");
+  let taskId = "", market = "MY", bytes = null, label = "admin-upload";
+  const ct = String(request.headers.get("Content-Type") || "").toLowerCase();
+  if (ct.indexOf("multipart/form-data") >= 0) {
+    const fd = await request.formData();
+    taskId = String(fd.get("taskId") || "").trim();
+    market = String(fd.get("market") || "MY").toUpperCase() === "SG" ? "SG" : "MY";
+    const f = fd.get("file");
+    if (!f || typeof f.arrayBuffer !== "function") throw new WorkerError(400, "NO_FILE", "Choose an image file to upload.");
+    if (f.size > 8 * 1024 * 1024) throw new WorkerError(413, "IMAGE_TOO_LARGE", "Image exceeds the 8 MB limit.");
+    bytes = new Uint8Array(await f.arrayBuffer());
+    label = "admin-upload:" + safeText(f.name || "", 120);
+  } else {
+    let body = {}; try { body = await request.json(); } catch (err) {}
+    taskId = String(body.taskId || "").trim();
+    market = String(body.market || "MY").toUpperCase() === "SG" ? "SG" : "MY";
+    const b64 = String(body.dataBase64 || "").replace(/^data:image\/[a-z0-9.+-]+;base64,/, "");
+    if (!b64) throw new WorkerError(400, "NO_FILE", "Provide base64 image data.");
+    if (b64.length > 12 * 1024 * 1024) throw new WorkerError(413, "IMAGE_TOO_LARGE", "Image exceeds the 8 MB limit.");
+    const bin = atob(b64); bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  }
+  const task = await getTaskRecord(env, taskId);
+  if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found.");
+  if (!heroEligible(env).has(normStatus(task.status)) || isUnbuiltStatus(task.status)) throw new WorkerError(422, "ASSET_NOT_ELIGIBLE", "Manual hero upload is for built eligible products (RUNNING, READY, PAUSE, COMPLETE).");
+  const hIndex = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero");
+  const prev = hIndex.entries ? hIndex.entries[`${task.id}::${market}`] : null;
+  const stored = await saveHeroBytes(env, bucket, bytes, task.id, market, "", marketUrl(task, market), label, prev, false, "task");
+  await commitIndex(bucket, KEYS.heroIndex, { [`${task.id}::${market}`]: stored }, env);
+  memoClear("idx:");
+  await rebuildViewsLater(env, ctx);
+  const job = runTick(env, { source: "admin-hero-upload", queuesOnly: true });
+  if (ctx && ctx.waitUntil) ctx.waitUntil(job.catch(() => {}));
+  return json({ success: true, state: "available", url: `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}/hero`, key: stored.key, format: stored.format, width: stored.width, height: stored.height, size: stored.size }, 200);
+}
+
+/* Trigger one bounded background recovery step for one item (admin "Retry" button in Asset Library) and mark it due now. */
+async function handleHeroRetryOne(request, env, ctx) {
+  const user = await authed(request, env, ["admin"]);
+  assertRecordRoleMapping(user);
+  const bucket = assetBucket(env);
+  const body = await request.json().catch(() => ({}));
+  const taskId = String(body.taskId || "").trim();
+  const market = String(body.market || "MY").toUpperCase() === "SG" ? "SG" : "MY";
+  const task = await getTaskRecord(env, taskId);
+  if (!task || !task.id) throw new WorkerError(404, "NOT_FOUND", "Task not found.");
+  if (!heroEligible(env).has(normStatus(task.status))) throw new WorkerError(422, "ASSET_NOT_ELIGIBLE", "Hero recovery is limited to built eligible statuses.");
+  const key = `${task.id}::${market}`;
+  await updateJson(bucket, KEYS.heroIndex, () => ({ version: "0", entries: {} }), (idx) => {
+    idx.entries = idx.entries || {};
+    if (idx.schema !== 3) idx.schema = 3;
+    const e = decodeH(idx.entries[key] || {}, key) || {};
+    e.retry_requested = true; e.attempts = 0; e.next_attempt_at = null;
+    if (e.state !== "available") e.state = "pending";
+    e.reason = null;
+    idx.entries[key] = encodeH(e, key);
+    return true;
+  });
+  await requestPriority(env, "repair", key);
+  memoClear();
+  const job = runTick(env, { source: "admin-hero-retry", queuesOnly: true });
+  if (ctx && ctx.waitUntil) ctx.waitUntil(job.catch(() => {}));
+  return json({ success: true, queued: key }, 202);
+}
+
+/* ---------------- automatic public catalogue projection (for the separate Public Worker) ----------------
+   Written to R2 in public/catalogue.json (safe public fields only) and public/images.json (R2 object keys for the
+   Public Worker to serve ONLY while the product is still published). Automatic policy: original status RUNNING,
+   approved domain, verified secure HTTPS URL, non-empty product name. PAUSE, KILL, READY, REQUEST, PLANNING,
+   IN PLANNING, PENDING FORM and COMPLETE are NEVER included. */
+/* The company administrator enables automatic publication explicitly (Cloudflare variable PUBLIC_AUTO_PUBLISH=1 on the
+   private Worker). Default is OFF: nothing is published until that decision is recorded. */
+function publicEnabled(env) { return /^(1|true|yes|on)$/i.test(String(env.PUBLIC_AUTO_PUBLISH === undefined ? "" : env.PUBLIC_AUTO_PUBLISH).trim()); }
+function publicPolicyVer(env) { return publicEnabled(env) ? "1" : "0"; }
+async function publicPid(id) { return "p" + (await sha("plnt-public-232:" + String(id))).slice(0, 18); }
+async function publicPhase(tick, opts) {
+  const env = tick.env, bucket = tick.bucket;
+  const meta = Object.assign({}, tick.meta || {}, tick.metaPatch || {});
+  if (!meta.dataVersion || !publicEnabled(env)) {
+    // Policy disabled or no snapshot: clear the published feed so nothing stays publicly visible by accident.
+    if (!publicEnabled(env)) {
+      const cur = await readJson(bucket, KEYS.publicCatalogue);
+      if (cur.data && cur.data.products && cur.data.products.length) await writeJson(bucket, KEYS.publicCatalogue, { schema: 1, enabled: false, updatedAt: new Date().toISOString(), products: [] });
+      await writeJson(bucket, KEYS.publicImages, { schema: 1, updatedAt: new Date().toISOString(), images: {} });
+      tick.metaPatch.publicSig = "disabled";
+    }
+    return;
+  }
+  // Eligibility (RUNNING / PAUSE / KILL …) always comes from the CURRENT work list (state/links.json), which is
+  // rewritten by every data commit — incremental or full. The role view can lag behind on Workers Free, so it is
+  // used only to look up display names and categories, never to decide whether a product is published.
+  const links = await loadLinks(tick);
+  if (!links || !Array.isArray(links.items)) return;
+  const current = linkTasks(links);
+  const runningIds = current.filter((t) => normStatus(t.status) === "RUNNING" && (t.my_link || t.sg_link));
+  const vIndex = tick.vIndex || await loadIndex(bucket, KEYS.verifyIndex, tick, env);
+  tick.vIndex = vIndex;
+  const hIndex = tick.hIndex || await loadHeroIndex(bucket, tick);
+  tick.hIndex = hIndex;
+  const names = {};
+  const viewObj = runningIds.length ? await bucket.get("snapshot/views/admin.json") : null;
+  if (viewObj) {
+    const text = await viewObj.text();
+    spend(tick, 0.35 + (text.length / 1024) * 0.00012);
+    const want = new Set(runningIds.map((t) => t.id));
+    try { ((JSON.parse(text) || {}).tasks || []).forEach((it) => { if (want.has(it.id)) names[it.id] = { name: it.name, niche: it.niche }; }); } catch (err) {}
+  }
+  const products = [], images = {};
+  for (const t of runningIds) {
+    const disp = names[t.id];
+    if (!disp && !viewObj) break;     // names not available yet (first run on Free): keep the previous feed, next tick completes it
+    const item = { id: t.id, status: t.status, name: disp ? disp.name : "", niche: disp ? disp.niche : "", markets: { MY: { url: t.my_link || null }, SG: { url: t.sg_link || null } } };
+    if (!item.name) continue;
+    const markets = {}, mkStates = {};
+    let anyApprovedVerified = false;
+    for (const m of ["MY", "SG"]) {
+      const rawU = (item.markets && item.markets[m] && item.markets[m].url) || null;
+      if (!rawU || domainStateOf(rawU, env) !== "approved") continue;
+      const v = verificationView({ id: item.id, status: item.status, my_link: m === "MY" ? rawU : null, sg_link: m === "SG" ? rawU : null }, m, vIndex, env);
+      if (v.status !== "verified" || !v.https_url) continue;
+      markets[m] = { url: v.https_url };
+      mkStates[m] = v;
+      anyApprovedVerified = true;
+    }
+    if (!anyApprovedVerified) continue;   // RUNNING but link failed verification or on unapproved domain stays off public site
+    const pid = await publicPid(item.id);
+    // Genuine hero image for this product: its own MY image first, else its own SG image (same product, never another product).
+    const rawM = (item.markets.MY && item.markets.MY.url) || "";
+    const rawS = (item.markets.SG && item.markets.SG.url) || "";
+    const hvM = heroView({ id: item.id, status: "RUNNING", my_link: rawM, sg_link: rawS }, "MY", hIndex, mkStates.MY || verificationView({ id: item.id, status: "RUNNING", my_link: rawM }, "MY", vIndex, env), env);
+    const hvS = heroView({ id: item.id, status: "RUNNING", my_link: rawM, sg_link: rawS }, "SG", hIndex, mkStates.SG || verificationView({ id: item.id, status: "RUNNING", sg_link: rawS, my_link: null }, "SG", vIndex, env), env);
+    let heroPick = null;
+    if (hvM && hvM.state === "available") heroPick = { m: "MY", url: hvM.hero_url };
+    else if (hvS && hvS.state === "available") heroPick = { m: "SG", url: hvS.hero_url, fallback: true };
+    // Store R2 object key (internal only — never sent to public browsers).
+    const heM = hIndex.entries && hIndex.entries[`${item.id}::MY`];
+    const heS = hIndex.entries && hIndex.entries[`${item.id}::SG`];
+    if (heroPick) {
+      const use = heroPick.m === "MY" && heM && heM.state === "available" ? heM : (heS && heS.state === "available" ? heS : heM);
+      if (use && use.key) images[pid] = { key: use.key, ct: use.content_type || (use.format === "png" ? "image/png" : use.format === "jpg" ? "image/jpeg" : "image/webp") };
+    }
+    products.push({
+      pid, name: safeText(item.name, 180), category: safeText(item.niche || "", 80),
+      markets,
+      available: Object.keys(markets),
+      image: Boolean(images[pid]),
+      heroMarket: heroPick ? heroPick.m : null
+    });
+  }
+  products.sort((a, b) => a.name.localeCompare(b.name));
+  const nowIso = new Date().toISOString();
+  await writeJson(bucket, KEYS.publicCatalogue, { schema: 1, enabled: true, policy: "RUNNING", updatedAt: nowIso, products });
+  await writeJson(bucket, KEYS.publicImages, { schema: 1, updatedAt: nowIso, images });
+  tick.metaPatch.publicUpdatedAt = nowIso;
+  tick.metaPatch.publicCount = products.length;
+  tick.result.publicPublished = products.length;
+  spend(tick, products.length * 0.004);
+  void publicPolicyVer; void opts;
+}
+
 function publicMeta(meta, env, viewKey) {
   const interval = syncIntervalMs(env);
   const now = Date.now();
@@ -2488,7 +2805,7 @@ async function handleVerifyHttps(request, env, url, ctx) {
   const meta = await getMetaCached(env);
   const { vIndex } = await getIndexesCached(env, meta);
   let view = verificationView(task, market, vIndex, env);
-  if (url.searchParams.get("refresh") === "1" && user.role === "admin" && marketUrl(task, market) && !isEmbeddableUrl(marketUrl(task, market), env)) {
+  if (url.searchParams.get("refresh") === "1" && user.role === "admin" && marketUrl(task, market)) {
     const check = await verifyHttpsLanding(marketUrl(task, market), env);
     const at = new Date().toISOString();
     const record = { task_id: task.id, market, original_url: marketUrl(task, market), status: check.verified ? "verified" : "retry", verified_url: check.verified ? check.url : null, http_status: check.responseStatus || null, response_ms: check.responseMs, reason: check.verified ? null : check.reason, checked_at: at, attempts: check.verified ? 0 : 1, next_attempt_at: check.verified ? null : new Date(Date.now() + VERIFY_BACKOFF_MS[0]).toISOString() };
@@ -2506,14 +2823,17 @@ async function handleHeroCandidates(request, env, url) {
   const market = String(url.searchParams.get("market") || "").toUpperCase() === "SG" ? "SG" : "MY";
   const task = await getTaskRecord(env, taskId);
   if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found.");
-  if (!heroEligible(env).has(String(task.status).toUpperCase())) return json({ success: true, candidates: [], pageUrl: "", note: "Hero extraction is not applicable for this task status." }, 200);
+  if (!heroEligible(env).has(normStatus(task.status)) || isUnbuiltStatus(task.status)) return json({ success: true, candidates: [], pageUrl: "", note: "Hero extraction is not applicable for this task status." }, 200);
   const meta = await getMetaCached(env);
   const { vIndex } = await getIndexesCached(env, meta);
   const v = verificationView(task, market, vIndex, env);
   if (!v.https_url) return json({ success: true, candidates: [], pageUrl: "", note: "A verified HTTPS landing page is required before hero extraction." }, 200);
-  const page = await fetchLandingHtml(v.https_url, env);
-  const candidates = extractHeroCandidates(page.html, page.finalUrl, env);
-  return json({ success: true, candidates, pageUrl: page.finalUrl, suggestion: chooseHero(candidates).decision, note: candidates.length ? "Candidates extracted from the landing page HTML." : "No hero image candidates were detected in the static HTML." }, 200);
+  // 2.3.2: use Luxana page data first (landing HTML on Luxana is an empty shell) and fall back to static HTML.
+  let page;
+  try { page = await loadLandingMarkup(v.https_url, env, null); }
+  catch (err) { try { page = await fetchLandingHtml(v.https_url, env); } catch (e2) { throw err instanceof WorkerError ? err : e2; } }
+  const candidates = extractHeroCandidates(page.html || "", page.baseUrl || page.finalUrl || v.https_url, env);
+  return json({ success: true, candidates, pageUrl: page.baseUrl || page.finalUrl || v.https_url, suggestion: chooseHero(candidates).decision, markupSource: page.source || "static-html", note: candidates.length ? "Candidates found on the landing page." : "No hero image candidates were detected on this page." }, 200);
 }
 async function rebuildViewsLater(env, ctx) {
   memoClear();
@@ -2533,7 +2853,7 @@ async function handleHeroCache(request, env, ctx) {
   if (!isApprovedImageUrl(imageUrl, env)) return jsonError(400, "INVALID_IMAGE_URL", "Image URL must be an approved HTTPS source.");
   const task = await getTaskRecord(env, taskId);
   if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found.");
-  if (!heroEligible(env).has(String(task.status).toUpperCase())) return jsonError(422, "ASSET_NOT_ELIGIBLE", "Hero import is limited to eligible workflow statuses.");
+  if (!heroEligible(env).has(normStatus(task.status)) || isUnbuiltStatus(task.status)) return jsonError(422, "ASSET_NOT_ELIGIBLE", "Hero import is limited to eligible workflow statuses.");
   const stored = await storeHeroImage(env, bucket, taskId, market, imageUrl, marketUrl(task, market), "admin-review");
   await loadHeroIndex(bucket);
   await commitIndex(bucket, KEYS.heroIndex, { [`${taskId}::${market}`]: stored }, env);
@@ -2542,17 +2862,92 @@ async function handleHeroCache(request, env, ctx) {
   const v = Date.parse(stored.updated_at);
   return json({ success: true, heroUrl: `${base}/hero?v=${v}`, thumbnailUrl: `${base}/${stored.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumbnailKind: stored.thumb_key ? "derivative" : "original-fallback", sourceUrl: stored.source_url, format: stored.format, bytes: stored.size, key: stored.key, thumbnailKey: stored.thumb_key, updatedAt: stored.updated_at }, 200);
 }
+/* Full Asset Library (2.3.2): lists every product-market link with its real image state, storage metadata and
+   eligibility-aware statistics. Denominator excludes KILL, REQUEST, PLANNING, IN PLANNING and PENDING FORM. */
 async function handleAssetLibrary(request, env) {
   await authed(request, env, ["admin"]);
   const bucket = assetBucket(env);
-  if (!bucket) return json({ success: true, assets: [], r2Configured: false, imagesConfigured: Boolean(env.IMAGES) }, 200);
-  const index = await loadHeroIndex(bucket);
-  const assets = Object.entries(index.entries || {}).filter(([, e]) => e.state === "available").map(([k, e]) => {
+  if (!bucket) return json({ success: true, assets: [], items: [], stats: null, r2Configured: false, imagesConfigured: Boolean(env.IMAGES) }, 200);
+  const meta = await readMeta(bucket);
+  const data = await loadFullData(env);
+  const vIndex = await loadIndex(bucket, KEYS.verifyIndex, null, env);
+  const hIndex = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero") || { entries: {} };
+  const he = heroEligible(env);
+  const nowIso = new Date().toISOString();
+  const items = [];
+  const stats = { eligibleProducts: 0, eligibleMarketAssets: 0, available: 0, missing: 0, recovering: 0, failed: 0, review: 0, notApplicable: 0, domainPending: 0, coverage: 0, lastBackgroundAssetAt: null };
+  let lastBgAt = null;
+  for (const t of ((data && data.tasks) || [])) {
+    const eligibleStatus = he.has(normStatus(t.status)) && !isUnbuiltStatus(t.status);
+    let productHasApprovedLink = false;
+    for (const m of ["MY", "SG"]) {
+      const url = marketUrl(t, m);
+      const mkUrl = url || "";
+      const domState = url ? domainStateOf(url, env) : "missing";
+      const verify = verificationView(t, m, vIndex, env);
+      const h = heroView(t, m, hIndex, verify, env);
+      const heEntry = (hIndex.entries && hIndex.entries[`${t.id}::${m}`]) || null;
+      const storedHeroOk = Boolean(heEntry && heEntry.state === "available" && heEntry.key);
+      const other = m === "MY" ? "SG" : "MY";
+      const otherHe = (hIndex.entries && hIndex.entries[`${t.id}::${other}`]) || null;
+      const otherHasImage = Boolean(otherHe && otherHe.state === "available" && otherHe.key);
+      let category = "not_applicable";
+      const inDenom = eligibleStatus && Boolean(mkUrl) && domState === "approved";
+      if (inDenom) {
+        if (h.state === "available") category = "available";
+        else if (h.state === "review") category = "review";
+        else if (h.state === "unavailable") category = "failed";
+        else if (h.state === "retry" || h.state === "importing") category = "recovering";
+        else category = "missing";
+      }
+      if (inDenom) {
+        stats.eligibleMarketAssets += 1;
+        if (category === "available") stats.available += 1;
+        else if (category === "missing") stats.missing += 1;
+        else if (category === "recovering") stats.recovering += 1;
+        else if (category === "failed") stats.failed += 1;
+        else if (category === "review") stats.review += 1;
+      } else {
+        if (eligibleStatus && mkUrl && (domState === "pending" || domState === "approved") === false) stats.domainPending += 1;
+        else stats.notApplicable += 1;
+      }
+      if (eligibleStatus && mkUrl && domState === "approved") productHasApprovedLink = true;
+      const heroUrls = storedHeroOk ? { hero: `/api/fh/private/assets/${encodeURIComponent(t.id)}/${m.toLowerCase()}/hero?v=${encodeURIComponent(String(Date.parse(heEntry.updated_at) || 0))}`, thumb: `/api/fh/private/assets/${encodeURIComponent(t.id)}/${m.toLowerCase()}/${heEntry.thumb_key ? "thumbnail" : "hero"}?v=${encodeURIComponent(String(Date.parse(heEntry.updated_at) || 0))}` } : { hero: "", thumb: "" };
+      if (heEntry && heEntry.updated_at && (!lastBgAt || heEntry.updated_at > lastBgAt)) lastBgAt = heEntry.updated_at;
+      items.push({
+        taskId: t.id, name: t.name, status: t.status, statusColor: t.status_color || "", market: m,
+        niche: t.niche || "", domain: mkUrl ? urlInfo(mkUrl).host : "",
+        marketers: (t.marketers || []).map((x) => x.name).concat((t.unmapped_assignees || []).map((x) => x.name)),
+        websiteAssignees: (t.website_assignees || []).map((x) => x.name || x.username),
+        websiteUrl: mkUrl, originalLink: url || "", domainState: domState,
+        health: verify.status, healthDetail: verify.reason || null,
+        inDenominator: inDenom, eligibleStatus, category,
+        heroState: h.state, imageState: category,
+        sourceUrl: (heEntry && heEntry.source_url) || (heEntry && heEntry.website_url === url ? heEntry.source_url : null),
+        r2Key: (heEntry && heEntry.key) || null, thumbKey: (heEntry && heEntry.thumb_key) || null,
+        width: (heEntry && heEntry.width) || null, height: (heEntry && heEntry.height) || null,
+        size: (heEntry && heEntry.size) || null, format: (heEntry && heEntry.format) || null,
+        method: (heEntry && heEntry.method) || null,
+        storedHeroUrl: heroUrls.hero, thumbUrl: heroUrls.thumb,
+        lastImport: (heEntry && heEntry.updated_at) || null, lastAttempt: (heEntry && heEntry.checked_at) || null,
+        attempts: (heEntry && heEntry.attempts) || (h.attempts || 0), reason: h.reason || (heEntry && heEntry.reason) || null,
+        nextAttemptAt: h.next_attempt_at || (heEntry && heEntry.next_attempt_at) || null,
+        altMarketAvailable: otherHasImage && !storedHeroOk, hasSavedImage: storedHeroOk
+      });
+    }
+  }
+  stats.eligibleProducts = new Set(items.filter((x) => x.inDenominator).map((x) => x.taskId)).size;
+  stats.coverage = stats.eligibleMarketAssets ? Math.round(stats.available / stats.eligibleMarketAssets * 1000) / 10 : 0;
+  stats.lastBackgroundAssetAt = lastBgAt || (meta && meta.lastTickAt) || null;
+  stats.generatedAt = nowIso;
+  // Legacy shape (previously saved R2 objects) is kept in `assets` for manifest export and scripts that read it.
+  const assets = Object.entries(hIndex.entries || {}).filter(([, e]) => e && e.state === "available").map(([k, e]) => {
     const [taskId, market] = k.split("::");
     return { taskId, market, websiteUrl: e.website_url || "", sourceUrl: e.source_url || "", r2Key: e.key, format: e.format || null, size: e.size || null, extractionStatus: e.method || "stored", lastUpdated: e.updated_at || null, thumbnailKey: e.thumb_key || null, thumbnailKind: e.thumb_key ? "derivative" : "original-fallback" };
   });
-  return json({ success: true, assets, truncated: false, r2Configured: true, imagesConfigured: Boolean(env.IMAGES), updatedAt: index.updatedAt || null }, 200);
+  return json({ success: true, assets, items, stats, heroesEligible: Array.from(he), r2Configured: true, imagesConfigured: Boolean(env.IMAGES), updatedAt: meta && meta.lastTickAt || null }, 200);
 }
+
 /* Small bounded lists in R2 used to move items to the front of the queues (records being viewed; repairs). */
 const priorityWrites = new Map();
 async function requestPriority(env, list, key) {
@@ -2589,8 +2984,10 @@ async function handleAssetRequest(request, env, url) {
   const { hIndex } = await getIndexesCached(env, meta);
   const entry = hIndex.entries && hIndex.entries[`${taskId}::${market}`];
   if (!entry || entry.state !== "available" || !entry.key) return jsonError(404, "NOT_FOUND", "Asset not found.");
-  const useThumb = kind === "thumbnail" && entry.thumb_key;
-  const object = await bucket.get(useThumb ? entry.thumb_key : entry.key);
+  let useThumb = kind === "thumbnail" && entry.thumb_key;
+  let object = useThumb ? await bucket.get(entry.thumb_key) : null;
+  if (useThumb && !object) { useThumb = false; object = await bucket.get(entry.key); }
+  if (!object && kind === "hero") object = await bucket.get(entry.key);
   if (!object) {
     // Metadata points at an object that is gone: queue the item for re-import (asset repair) and report it.
     await requestPriority(env, "repair", `${taskId}::${market}`);
@@ -2599,7 +2996,7 @@ async function handleAssetRequest(request, env, url) {
   const contentType = (object.httpMetadata && object.httpMetadata.contentType) || entry.content_type || `image/${entry.format === "jpg" ? "jpeg" : entry.format || "webp"}`;
   return new Response(object.body, {
     status: 200,
-    headers: securityHeaders({ "Content-Type": contentType, "Cache-Control": scope === "public" ? "public, max-age=300" : "private, max-age=600", "Content-Disposition": "inline", "X-FlipHub-Thumbnail": useThumb ? "derivative" : (kind === "thumbnail" ? "original-fallback" : "original") })
+    headers: securityHeaders({ "Content-Type": contentType, "Cache-Control": scope === "public" ? "public, max-age=300" : "private, max-age=600", "Content-Disposition": (scope === "private" && url.searchParams.get("download") === "1") ? `attachment; filename="hero-${taskId}-${market.toLowerCase()}.${entry.format || "webp"}"` : "inline", "X-FlipHub-Thumbnail": useThumb ? "derivative" : (kind === "thumbnail" ? "original-fallback" : "original") })
   });
 }
 function cleanMarketerMappingInput(input) {
@@ -3048,6 +3445,9 @@ export default {
         if (path === "/api/fh/private/task" && method === "GET") return await handleTaskDetail(request, env, url);
         if (path === "/api/fh/private/meta" && method === "GET") return await handleMeta(request, env);
         if (path === "/api/fh/private/assets" && method === "GET") return await handleAssetLibrary(request, env);
+        if (path === "/api/fh/private/qa" && (method === "GET" || method === "POST")) return await handleQaReviews(request, env, url);
+        if (path === "/api/fh/private/hero/upload" && method === "POST") return await handleHeroUpload(request, env, ctx);
+        if (path === "/api/fh/private/hero/retry-one" && method === "POST") return await handleHeroRetryOne(request, env, ctx);
         if (path === "/api/fh/private/marketer-map" && (method === "GET" || method === "PUT")) return await handleMarketerMap(request, env, ctx);
         if (/^\/api\/fh\/(private|public)\/assets\//.test(path) && method === "GET") return await handleAssetRequest(request, env, url);
         if ((path === "/tasks" || path === "/api/fh/private/tasks") && method === "GET") return await handleTasksPage(request, env, ctx, url);

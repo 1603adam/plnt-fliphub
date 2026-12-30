@@ -17,9 +17,10 @@
   };
   var PATHS = { gallery: "index.html", dashboard: "dashboard.html", websites: "websites.html", tasks: "tasks.html", "task-details": "task-details.html", team: "team.html", compare: "compare.html", qa: "qa.html", preview: "preview.html", resources: "resources.html", settings: "settings.html", integration: "integration.html", assets: "assets.html", links: "links.html", "customer-view": "customer-view.html", domains: "domains.html" };
   var NAV = [
-    { label: "nav.group.workspace", items: [["dashboard", "home"], ["websites", "globe"], ["links", "link"], ["tasks", "layers"], ["team", "users"]] },
-    { label: "nav.group.tools", items: [["compare", "columns"], ["qa", "clipboard"], ["customer-view", "eye"], ["resources", "briefcase"]] },
-    { label: "nav.group.admin", admin: true, items: [["domains", "shield"], ["assets", "image"], ["integration", "plug"], ["settings", "settings"]] }
+    { label: "nav.group.workspace", items: [["dashboard", "home"], ["websites", "globe"], ["compare", "columns"], ["qa", "clipboard"]] },
+    { label: "nav.group.management", items: [["tasks", "layers", "nav.clickupTasks"], ["links", "link"], ["team", "users"], ["assets", "image"]] },
+    { label: "nav.group.tools", items: [["customer-view", "eye"], ["resources", "briefcase"]] },
+    { label: "nav.group.admin", admin: true, items: [["domains", "shield"], ["integration", "plug"], ["settings", "settings"]] }
   ];
   var ACTIVE_NAV = { "task-details": "tasks", preview: "websites", gallery: "" };
   var pages = FH.pages = FH.pages || {};
@@ -46,7 +47,7 @@
       if (group.admin && !admin) return "";
       return '<div class="nav-group"><div class="nav-group-label">' + esc(t(group.label)) + "</div>" + group.items.map(function (item) {
         if (!pages[item[0]] || !roleOk(item[0])) return "";
-        return '<a class="side-link' + (active === item[0] ? " is-active" : "") + '" href="' + PATHS[item[0]] + '" data-nav="' + item[0] + '"' + (active === item[0] ? ' aria-current="page"' : "") + ">" + U.icon(item[1], "icon-sm") + "<span>" + esc(t(pages[item[0]].title)) + "</span></a>";
+        return '<a class="side-link' + (active === item[0] ? " is-active" : "") + '" href="' + PATHS[item[0]] + '" data-nav="' + item[0] + '"' + (active === item[0] ? ' aria-current="page"' : "") + ">" + U.icon(item[1], "icon-sm") + "<span>" + esc(t(item[2] || pages[item[0]].title)) + "</span></a>";
       }).join("") + "</div>";
     }).join("");
     if (!admin) html += '<div class="nav-group"><a class="side-link' + (active === "settings" ? " is-active" : "") + '" href="settings.html" data-nav="settings">' + U.icon("settings", "icon-sm") + "<span>" + esc(t("page.settings")) + "</span></a></div>";

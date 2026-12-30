@@ -1,11 +1,13 @@
-# PLNT FlipHub 2.3.0
+# PLNT FlipHub 2.3.2
 
-Internal website directory, live preview and quick QA for **PLNT.co**, built on read-only **ClickUp** data through the existing Cloudflare Worker `plnt-fliphub-api`, protected by **Cloudflare Access**.
+Internal website directory, live preview and quick QA for **PLNT.co**, built on read-only **ClickUp** data through the existing Cloudflare Worker `plnt-fliphub-api`, protected by **Cloudflare Access** — plus, since 2.3.2, a separate **public customer catalogue** Worker (`plnt-fliphub-public`, no login) that serves only the sanitized RUNNING catalogue the private Worker publishes.
 
+- **2.3.2 (this release):** Hero Asset Recovery completed (multi-candidate import, rotating R2 reconciliation, automatic repair, bounded backoff, administrator review/upload), public Customer Portal on a separate Worker with automatic RUNNING publication (explicit opt-in `PUBLIC_AUTO_PUBLISH=1`) and automatic PAUSE/KILL removal, status rules for every real ClickUp status (incl. `IN PLANNING`, `PENDING FORM`), Websites product grid, Compare Studio, 6-check Quick QA saved in private R2, Asset Library with real coverage, five-area Dashboard, Team portfolios. See `CHANGELOG.md`, `tests/RESULTS-2.3.2.md`.
+- **2.3.1:** HTTPS links verified like HTTP links (no `https_original` shortcut), marketer-filter click fix, shared visibility policy (`frontend/assets/js/eligibility.js`), Compare eligibility, alternate-market hero fallback.
 - **2.3.0:** imports every task on the list (including tasks from other lists), keeps websites on any domain with an administrator approval step (Domains page), shows the real cause of HTTPS failures (e.g. HTTP 525) with scheduled rechecks, and adds the Website Links directory, Customer View, employee directory and notifications. See `CHANGELOG.md` and `tests/RESULTS-2.3.md`.
 - **2.2.1:** runs on Workers Free by default (small resumable background steps; set `FLIPHUB_PLAN=paid` on Workers Paid), recovers automatically after ClickUp outages, and imports real hero posters from Luxana page data. See `CHANGELOG.md` and `tests/RESULTS-2.2.1.md`.
 - **Frontend:** HTML5, CSS3, vanilla JavaScript; the existing physical pages in `frontend/`, joined by one shared app shell (`assets/js/shell.js`) using the History API.
-- **Backend:** `integration/worker.js` (Cloudflare Worker + Workers Static Assets). ClickUp is called with GET only.
+- **Backend:** `integration/worker.js` (private Cloudflare Worker + Workers Static Assets, ClickUp GET only) and `integration/public-worker.js` (public catalogue Worker, read-only R2, no ClickUp token, no Access config — deployed with `wrangler.public.jsonc`, static files in `public-portal/`).
 - **Storage:** the existing private R2 bucket `FLIPHUB_ASSETS` holds the sanitized task snapshot, HTTPS verification results and hero images. No SQL or extra database.
 - **Background work:** Cron Trigger every 5 minutes (`wrangler.jsonc`) — ClickUp sync, HTTPS verification, hero image import. Requires the Workers Paid plan.
 
@@ -15,9 +17,15 @@ Internal website directory, live preview and quick QA for **PLNT.co**, built on 
 3. A browser loads its view once (`/api/fh/private/snapshot`), then checks `/api/fh/private/snapshot/version` about every 45 s while visible and downloads again only when something changed.
 4. Task details and previews load one record (`/api/fh/private/task?id=`).
 
+## Deploy
+- Private employee Worker: push to GitHub (Workers Builds runs `npx wrangler deploy`) or `npx wrangler deploy` from the repository root.
+- Public customer Worker: `npx wrangler deploy --config wrangler.public.jsonc` (one-time setup in `CLOUDFLARE_SETUP.md` §8).
+- Publication is OFF until the administrator sets `PUBLIC_AUTO_PUBLISH=1` on the **private** Worker.
+
 ## Pages
 - Employee: `index.html` (Website Gallery for signed-in employees), `dashboard.html`, `websites.html`, `links.html`, `tasks.html`, `task-details.html`, `team.html`, `compare.html`, `qa.html`, `preview.html`, `customer-view.html`, `resources.html`, `settings.html`; admin: `domains.html`, `integration.html`, `assets.html`.
-- Public: `index.html` (public catalogue, disabled until `PUBLIC_APPROVAL_FIELD_ID` is approved), `public-preview.html`, `public-compare.html`, `login.html`, `404.html`.
+- Public (private Worker host): `index.html` (employee gallery when signed in; otherwise a short public state), `login.html`, `404.html`, legacy `public-preview.html` / `public-compare.html`.
+- Public customer portal (public Worker host, `public-portal/`): `index.html` (catalogue), `preview.html` (device preview with genuine hero fallback).
 
 ## Security
 - Every private API call and employee page verifies the Access JWT (RS256, issuer, audience, expiry) and the role allowlist `FLIPHUB_EMPLOYEE_ROLES`; responses are role-filtered, cached views included.
@@ -26,8 +34,8 @@ Internal website directory, live preview and quick QA for **PLNT.co**, built on 
 - Live previews use sandboxed iframes (form submission blocked).
 
 ## Documentation
-- `CHANGELOG.md` — what changed in 2.2
+- `CHANGELOG.md` — what changed in each release (2.3.2 at the top)
 - `CLOUDFLARE_SETUP.md` — plan, roles, deploy, optional settings, rollback
 - `DEPLOYMENT_CHECKLIST.md` — commit steps and live verification
-- `TESTING_CHECKLIST.md` and `tests/RESULTS-2.2.md` — what was tested and what still needs live checks
+- `TESTING_CHECKLIST.md` and `tests/RESULTS-2.3.2.md` — what was tested (mocks + real Chromium) and what still needs live checks
 - `PROJECT_DOCUMENTATION.md` — architecture, endpoints, R2 layout, states

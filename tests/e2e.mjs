@@ -117,7 +117,8 @@ await page.waitForFunction("!document.querySelector('[data-page-root=tasks]').hi
 check("Forward returns to Tasks", /tasks\.html/.test(page.url()));
 await page.goto(url + "/websites.html?status=PAUSE&market=SG");
 await page.waitForFunction(ready);
-const rows = await page.$$eval(".dir-table tbody tr .status-pill", (els) => els.map((e) => e.textContent.trim()));
+// 2.3.2: Websites defaults to the product Grid (Table and Visual remain selectable); check status pills across the results container.
+const rows = await page.$$eval("#d-results .status-pill", (els) => els.map((e) => e.textContent.trim()));
 check("direct link applies filters (status=PAUSE, market=SG)", rows.length > 0 && rows.every((r) => r === "PAUSE"), rows.length + " rows");
 await page.reload();
 await page.waitForFunction(ready);

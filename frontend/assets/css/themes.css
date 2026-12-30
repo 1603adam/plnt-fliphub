@@ -43,16 +43,16 @@ html[data-color-mode="dark"] {
 
 /* ---------- 1. PLNT Botanical (default identity) ---------- */
 :root, html[data-theme="botanical"] {
-  --bg: #F4F7F5; --surface: #FFFFFF; --surface-2: #E7EFE9; --border: #D7E3DA; --border-strong: #BFD1C5;
-  --text: #14251D; --text-2: #3F5648; --muted: #5B7064; --brand: #123D2B; --brand-2: #236B4E;
-  --accent: #BDEB85; --accent-2: #D9F3B2; --on-brand: #F7FBF8; --on-accent: #14301F;
-  --hover: #D9F0E0; --nav-bg: #FFFFFF; --sidebar-bg: #FBFDFB; --focus: #236B4E;
+  --bg: #F7F8F4; --surface: #FFFFFF; --surface-2: #EDF4EE; --border: #DCE6DD; --border-strong: #BCD1C3;
+  --text: #14291E; --text-2: #35443D; --muted: #52665B; --brand: #12382A; --brand-2: #287A54;
+  --accent: #C8E8D5; --accent-2: #E1F3E7; --on-brand: #F7FBF8; --on-accent: #12382A;
+  --hover: #E5F3EA; --nav-bg: #FFFFFF; --sidebar-bg: #FCFDFB; --focus: #287A54;
 }
 html[data-theme="botanical"][data-color-mode="dark"] {
-  --bg: #0D1712; --surface: #14231B; --surface-2: #1D3025; --border: #304638; --border-strong: #45614F;
-  --text: #F2F8F4; --text-2: #C2D5C8; --muted: #94A99C; --brand: #86D9A3; --brand-2: #4DAE7B;
-  --accent: #86D9A3; --accent-2: #C4F18A; --on-brand: #06130C; --on-accent: #06130C;
-  --hover: #284535; --nav-bg: #101C16; --sidebar-bg: #0F1B15; --focus: #C4F18A;
+  --bg: #101C18; --surface: #182922; --surface-2: #21372D; --border: #2E4B3E; --border-strong: #486E5B;
+  --text: #F2F8F4; --text-2: #C6DBD0; --muted: #AAC1B4; --brand: #83D9AC; --brand-2: #62C78E;
+  --accent: #83D9AC; --accent-2: #A8EBC4; --on-brand: #082216; --on-accent: #082216;
+  --hover: #244535; --nav-bg: #15251E; --sidebar-bg: #131F1A; --focus: #83D9AC;
 }
 
 /* ---------- 2. Ocean Blue ---------- */

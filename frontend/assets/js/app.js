@@ -207,8 +207,9 @@
       if (item.divider) return '<div class="menu-sep" role="separator"></div>';
       var attrs = ' role="menuitem" data-menu-index="' + i + '"';
       var inner = (item.icon ? icon(item.icon, "icon-sm") : "") + "<span>" + escapeHtml(item.label) + "</span>";
-      if (item.href) return '<a class="menu-item" href="' + escapeHtml(item.href) + '"' + (item.external ? ' target="_blank" rel="noopener noreferrer"' : "") + attrs + ">" + inner + (item.external ? icon("external", "icon-xs menu-ext") : "") + "</a>";
-      return '<button type="button" class="menu-item"' + attrs + (item.disabled ? " disabled" : "") + ">" + inner + "</button>";
+      var title = item.title ? ' title="' + escapeHtml(item.title) + '"' : "";
+      if (item.href && !item.disabled) return '<a class="menu-item" href="' + escapeHtml(item.href) + '"' + (item.external ? ' target="_blank" rel="noopener noreferrer"' : "") + title + attrs + ">" + inner + (item.external ? icon("external", "icon-xs menu-ext") : "") + "</a>";
+      return '<button type="button" class="menu-item"' + title + attrs + (item.disabled ? " disabled" : "") + ">" + inner + "</button>";
     }).join("");
     doc.body.appendChild(el);
     var r = anchor.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;

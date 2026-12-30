@@ -1,21 +1,21 @@
-# PLNT FlipHub — TODO
+# TODO — PLNT FlipHub
 
-## Before / right after deploying 2.3.0
-- [ ] Deploy through the existing repository (see `DEPLOYMENT_CHECKLIST.md`), then run §C on the live Worker.
-- [ ] Integration: confirm the task count matches ClickUp (about 881 at the time of writing, but read the real number) and
-      that "home-list tasks" is smaller (proves `include_timl` works).
-- [ ] Domains: review every **Pending review** domain; approve the company's own domains, block anything unknown.
-- [ ] Websites / Website Links: check records that showed "HTTP 525" — the reason now names the origin TLS handshake;
-      fix the site's SSL mode or origin certificate in Cloudflare, then the record rechecks within 24 h by itself.
-- [ ] Team: check the employee directory; set display names or groups for unconfirmed assignees if needed.
-- [ ] Record the production numbers in `PROJECT_STATE.md`.
+## Deploy 2.3.2 (operator steps — see DEPLOYMENT_CHECKLIST.md)
+- [ ] Deploy the private Worker (push to GitHub / `npx wrangler deploy`).
+- [ ] Deploy the public Worker: `npx wrangler deploy --config wrangler.public.jsonc` (first time: confirm the R2 binding
+      and `EMPLOYEE_PORTAL_URL`; note the public URL for customers).
+- [ ] Decide publication: set `PUBLIC_AUTO_PUBLISH=1` on the private Worker when the company approves automatic
+      publication of RUNNING products. Until then the public portal shows an empty, customer-friendly state.
+- [ ] After ~1 hour on Workers Free: Integration shows the full task count; Asset Library coverage starts rising;
+      `public/catalogue.json` exists (if publication is enabled).
 
-## Still open (not in 2.3.0)
-- [ ] QA checklist simplification to about 10 checks with export (spec §18).
-- [ ] Optional read-only ClickUp comments in task details (spec §17).
-- [ ] Hero candidate confidence scores shown to the administrator (spec §9).
-- [ ] Websites directory third layout (Grid) and dashboard charts with click-through (spec §13, §16).
+## Verify in production (cannot be done from the sandbox)
+- [ ] Real hero coverage after the first days (Asset Library) — record the number in PROJECT_STATE.md.
+- [ ] Spot-check 10 published products on the public portal: correct website, correct genuine hero, no internal data.
+- [ ] Spot-check restricted websites (X-Frame-Options/CSP): preview shows hero + Open website, not a blank frame.
+- [ ] Marketer filter with the real ClickUp assignees (All/MY/SG for Helmi, Qi Saidi, Zul Alif, Akhmal).
 
-## Optional
-- [ ] Add a Cloudflare Images binding `IMAGES` for real resized thumbnails.
-- [ ] Configure `PUBLIC_APPROVAL_FIELD_ID` only after public publication is approved.
+## Later (not in 2.3.2)
+- [ ] Optional Cloudflare Images binding for real resized thumbnails (originals keep working without it).
+- [ ] Optional read-only ClickUp comments in task details.
+- [ ] Custom domain for the public portal (DNS + route in the Cloudflare dashboard).

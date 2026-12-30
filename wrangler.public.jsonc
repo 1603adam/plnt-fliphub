@@ -1,0 +1,27 @@
+{
+  // PLNT FlipHub 2.3.2 — SEPARATE public customer catalogue deployment (NO Cloudflare Access on this Worker).
+  // Deploy steps: see CLOUDFLARE_SETUP.md (section "Public Customer Portal").
+  "name": "plnt-fliphub-public",
+  "preview_urls": true,
+  "keep_vars": true,
+  "main": "integration/public-worker.js",
+  "compatibility_date": "2025-01-15",
+  "assets": {
+    "directory": "./public-portal",
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "html_handling": "none",
+    "run_worker_first": true
+  },
+  "vars": {
+    // Change to your private employee Worker URL behind Cloudflare Access (used only for the small "Employee access" link):
+    "EMPLOYEE_PORTAL_URL": "https://plnt-fliphub-api.1603adam.workers.dev/dashboard.html"
+    // Optional: "PUBLIC_AUTO_PUBLISH" is a variable of the PRIVATE Worker (plnt-fliphub-api), NOT needed here.
+  },
+  // Bind the SAME existing private R2 bucket read-only usage. The public Worker code only reads public/catalogue.json,
+  // public/images.json and published hero image objects; it has no put/delete/list calls.
+  "r2_buckets": [
+    { "binding": "FLIPHUB_ASSETS", "bucket_name": "plnt-fliphub-assets" }
+  ],
+  "observability": { "enabled": true }
+}

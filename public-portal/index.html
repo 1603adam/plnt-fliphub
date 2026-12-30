@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en" data-mode="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="PLNT product websites catalogue for Malaysia and Singapore.">
+  <title>PLNT Product Websites — Malaysia &amp; Singapore</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2312382A'/%3E%3Cpath d='M20 42c0-14 12-22 26-22 0 14-8 26-22 26Z' fill='%23C8E8D5'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <script>(function(){try{var r=document.documentElement;var m=localStorage.getItem("plnt.pub.mode");if(m)r.setAttribute("data-mode",m);var l=localStorage.getItem("plnt.pub.lang");if(l==="bm"||l==="en")r.lang=l==="bm"?"ms":"en";}catch(e){}})();</script>
+  <link rel="stylesheet" href="/assets/portal.css">
+  <script src="/config.js"></script>
+</head>
+<body>
+  <header class="pub-header">
+    <div class="pub-h-in">
+      <a class="pub-brand" href="/" id="pub-brand">
+        <span class="pub-mark" aria-hidden="true"><svg viewBox="0 0 40 40" width="26" height="26" fill="none"><path d="M11 30C11 16 21 9 31 9c0 12-6 22-19 22Z" fill="currentColor"/><path d="M11 30c2-7 7-12 14-15" stroke="#12382A" stroke-width="2" stroke-linecap="round"/></svg></span>
+        <span class="pub-brand-txt"><strong>PLNT FlipHub</strong><small data-i="brandSub">Malaysia &amp; Singapore Catalogue</small></span>
+      </a>
+      <nav class="pub-nav" aria-label="Catalogue">
+        <a href="#catalogue" class="pub-nav-link" data-i="navCatalogue">Product Catalogue</a>
+        <a href="#emp-link" class="pub-emp-link" id="emp-link" target="_blank" rel="noopener noreferrer" data-i="empAccess">Employee access</a>
+      </nav>
+    </div>
+  </header>
+
+  <section class="pub-intro">
+    <div class="pub-wrap">
+      <span class="pub-eyebrow" data-i="eyebrow">Official product websites</span>
+      <h1 data-i="title">Explore Our Product Websites</h1>
+      <p class="pub-lead" data-i="subtitle">Discover products available in Malaysia and Singapore.</p>
+
+      <div class="pub-controls" role="search" aria-label="Product search and filters">
+        <label class="pub-search">
+          <span class="sr-only" data-i="searchLabel">Search products</span>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="search" id="pub-q" data-ph="searchPh" placeholder="Search products..." autocomplete="off">
+        </label>
+        <label class="pub-ctrl"><span data-i="marketLabel">Market</span>
+          <select id="pub-market">
+            <option value="" data-i="allMarkets">All markets</option>
+            <option value="MY">Malaysia (MY)</option>
+            <option value="SG">Singapore (SG)</option>
+          </select>
+        </label>
+        <label class="pub-ctrl"><span data-i="langLabel">Language</span>
+          <select id="pub-lang"><option value="en">English</option><option value="bm">Bahasa Melayu</option></select>
+        </label>
+        <label class="pub-ctrl"><span data-i="themeLabel">Theme</span>
+          <select id="pub-theme"><option value="light" data-i="thLight">Botanical Light</option><option value="sand" data-i="thSand">Warm Ivory</option><option value="dark" data-i="thDark">Forest Night</option></select>
+        </label>
+      </div>
+      <div class="pub-cats" id="pub-cats" role="group" aria-label="Categories"></div>
+    </div>
+  </section>
+
+  <main class="pub-wrap pub-main" id="catalogue">
+    <div class="pub-count-row"><p id="pub-count" aria-live="polite"></p></div>
+    <div class="pub-grid" id="pub-grid"></div>
+    <div class="pub-empty" id="pub-empty" hidden>
+      <div class="pub-empty-art" aria-hidden="true"><svg viewBox="0 0 64 64" width="54" height="54" fill="none"><path d="M20 46c0-18 14-28 30-28 0 18-10 30-28 30Z" fill="#9ad6b2"/><path d="M14 50c6-12 14-20 26-25" stroke="#287A54" stroke-width="3" stroke-linecap="round"/></svg></div>
+      <h2 id="pub-empty-title" data-i="emptyTitle">Our product catalogue is being refreshed</h2>
+      <p id="pub-empty-sub" data-i="emptySub">Please check back shortly.</p>
+    </div>
+  </main>
+
+  <footer class="pub-footer">
+    <div class="pub-wrap pub-foot-in">
+      <strong>PLNT FlipHub</strong>
+      <span data-i="foot">Product websites catalogue for Malaysia &amp; Singapore.</span>
+    </div>
+  </footer>
+  <script src="/assets/portal.js"></script>
+</body>
+</html>

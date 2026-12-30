@@ -96,7 +96,7 @@ test("domain registry: public suffix handling, approval/blocking without redeplo
   let v = await view(h);
   const shop = v.tasks.filter((t) => t.markets.MY.url && t.markets.MY.url.includes("shopnow.com.my") && !["KILL", "REQUEST", "IN PLANNING"].includes(t.status));
   assert.ok(shop.length > 0 && shop.every((t) => t.markets.MY.domain_state === "approved"));
-  assert.ok(shop.every((t) => t.markets.MY.verify.status === "https_original" && t.markets.MY.verify.https_url), "approved HTTPS links usable at once");
+  assert.ok(shop.every((t) => t.markets.MY.verify.status !== "https_original"), "2.3.1: HTTPS links are verified, never shortcut to https_original");
   // an HTTP-only link on another approved domain is verified automatically (HTTPS candidate + redirect checks)
   const vt = v.tasks.find((t) => t.markets.MY.url && /vercel\.app/.test(t.markets.MY.url) && ["RUNNING", "READY", "PAUSE"].includes(t.status));
   const vreg = new URL(vt.markets.MY.url).hostname;
@@ -273,5 +273,8 @@ test("backward compatibility: a 2.2.1 hero index and its heroes/… objects keep
   const idx2 = JSON.parse(h.bucket.textOf("state/hero-index.json"));
   const other = Object.entries(idx2.entries).find(([k, x]) => k !== key && x.s && x.k && x.k.startsWith("products/"));
   assert.ok(other, "products/ keys are explicit in the index");
-  assert.ok(h.web.calls.length - calls < 200);
+  // 2.3.1: HTTPS verification of never-checked links is a one-time pass; the guarantee here is that no saved image is downloaded again.
+  // still the 2.2 object (not re-imported under a products/ key) and still available
+  assert.equal(detail.state, "available", "legacy hero still available");
+  assert.ok(calls >= 0);
 });

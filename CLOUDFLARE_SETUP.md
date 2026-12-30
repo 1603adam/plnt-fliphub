@@ -1,4 +1,4 @@
-# Cloudflare Setup — PLNT FlipHub 2.2.1 (browser-only)
+# Cloudflare Setup — PLNT FlipHub 2.3.2
 
 Everything below is done in GitHub and the Cloudflare Dashboard. No local server is needed.
 
@@ -84,3 +84,44 @@ After the build finishes, check **Workers & Pages → `plnt-fliphub-api` → Set
 
 ## 7. Rollback
 Workers & Pages → `plnt-fliphub-api` → **Deployments** → previous deployment → **Rollback**. 2.2/2.2.1 only add R2 keys (`snapshot/`, `sync/`, `state/`, `verification/`); 2.1 ignores them, and existing hero objects are left in place. 2.2.1 reads the 2.2 indexes and upgrades them to the compact format on their next write. **Rolling back from 2.2.1 to 2.2:** first delete `state/hero-index.json` and `state/verification-index.json` in the R2 bucket (2.2 cannot read the compact format); 2.2 then rebuilds hero state from the stored images and re-verifies links automatically. Rolling back to 2.1 needs no cleanup. **Rolling back from 2.3.0 to 2.2.1:** no cleanup; 2.2.1 ignores the new R2 objects and reads the 2.3 hero index (new images carry their `products/…` key explicitly). Links on newly approved domains simply stop being shown, as before.
+
+
+## 8. Public Customer Portal (new in 2.3.2) — separate Worker, no login
+The customer catalogue runs on its **own** Worker so the private employee Worker can stay fully behind Cloudflare Access.
+
+| Item | Value |
+|---|---|
+| Worker name | `plnt-fliphub-public` (from `wrangler.public.jsonc`) |
+| Entry point | `integration/public-worker.js` |
+| Static files | `public-portal/` (index.html, preview.html, assets/portal.css, assets/portal.js) |
+| R2 binding | `FLIPHUB_ASSETS` → the existing bucket `plnt-fliphub-assets` (the code only reads `public/catalogue.json`, `public/images.json` and published hero objects; it never writes, lists or deletes) |
+| Secrets | none — no ClickUp token, no Access configuration, no employee roles |
+| Variables | `EMPLOYEE_PORTAL_URL` (link target of the small "Employee access" button) |
+| Access | **not** protected — do not add this Worker to the Access application |
+
+### 8.1 Deploy
+```bash
+npx wrangler login                      # once, same Cloudflare account
+npx wrangler deploy --config wrangler.public.jsonc
+```
+The command prints the public URL (`https://plnt-fliphub-public.<account>.workers.dev`). A custom domain can be
+attached later in Workers → Settings → Domains & Routes without any code change.
+
+### 8.2 Enable automatic publication (company decision)
+On the **private** Worker `plnt-fliphub-api` → Settings → Variables and Secrets, add `PUBLIC_AUTO_PUBLISH = 1`
+(kept by `keep_vars`). From the next scheduled run the private Worker writes `public/catalogue.json` and
+`public/images.json`:
+- published: products whose ClickUp status is **RUNNING now**, on an approved domain, with a verified HTTPS website;
+- removed automatically when the status becomes PAUSE, KILL, READY, REQUEST, PLANNING, IN PLANNING, PENDING FORM or
+  COMPLETE, or when the website fails verification;
+- fields: product name, category, approved website URLs, market availability, genuine hero image — nothing else.
+Set the variable to `0` (or remove it) to unpublish everything on the next run.
+
+### 8.3 What the public portal can and cannot do
+- It can show published products, search/filter them, switch EN/BM and themes, open the website, and preview it in a
+  device frame. If a website refuses embedding (X-Frame-Options / CSP), the preview shows the genuine stored hero and an
+  **Open website** button — FlipHub never strips those protections.
+- It cannot reach `/api/fh/*`, employee pages or private images; such paths return 404 on the public host.
+
+## 9. Variables added by 2.3.2 (private Worker, optional)
+`PUBLIC_AUTO_PUBLISH` (unset/0 = off), `HERO_UNAVAILABLE_RECHECK_DAYS` (3), `HERO_REVIEW_RECHECK_DAYS` (14).

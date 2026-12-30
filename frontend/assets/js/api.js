@@ -258,7 +258,16 @@
     setPerson: function (id, alias, group) { return adminCall("/private/people", { method: "PUT", body: { id: String(id || ""), alias: alias || "", group: group || "" } }); },
     notifications: function () { return adminCall("/private/notifications"); },
     markRead: function (id) { return adminCall("/private/notifications", { method: "POST", body: id ? { id: id } : { all: true } }); },
-    retryOne: function (queue, taskId, market) { return adminCall("/private/admin/retry", { method: "POST", body: { queue: queue, taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); }
+    retryOne: function (queue, taskId, market) { return adminCall("/private/admin/retry", { method: "POST", body: { queue: queue, taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
+    qaGet: function (taskId) { return adminCall("/private/qa?id=" + encodeURIComponent(U.cleanId(taskId))); },
+    qaSave: function (data) { return adminCall("/private/qa", { method: "POST", timeoutMs: 20000, body: data }); },
+    retryHeroOne: function (taskId, market) { return adminCall("/private/hero/retry-one", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
+    uploadHero: function (taskId, market, file) {
+      var fd = new FormData(); fd.append("taskId", U.cleanId(taskId)); fd.append("market", U.cleanMarket(market)); fd.append("file", file);
+      return fetch(apiBase() + "/private/hero/upload", { method: "POST", body: fd, credentials: "include", cache: "no-store", redirect: "manual" }).then(function (r) {
+        return r.text().then(function (txt) { var b = null; try { b = txt ? JSON.parse(txt) : null; } catch (e) {} if (!r.ok) throw new ApiError((b && b.code) || "UPLOAD_FAILED", r.status, (b && b.error) || "Upload failed"); return b; });
+      });
+    }
   };
   function getCustomerView() { return request("/private/customer-view", { timeoutMs: 20000 }); }
 
@@ -267,11 +276,11 @@
     state.publicResult = {
       configured: body.configured !== false, approved: body.publicationApproved === true,
       products: (Array.isArray(body.products) ? body.products : []).map(function (p) {
-        var task = { id: U.cleanId(p.id), name: String(p.name || ""), status: "RUNNING", markets: {}, assets: p.assets || {} };
+        var task = { id: U.cleanId(p.id), name: String(p.name || ""), status: "RUNNING", statusKey: "RUNNING", niche: p.niche || "", markets: {}, assets: p.assets || {} };
         ["MY", "SG"].forEach(function (m) {
           var url = p.markets && p.markets[m] && U.isEmbeddableUrl(p.markets[m].url) ? p.markets[m].url : "";
           var asset = task.assets[m];
-          task.markets[m] = { url: url || null, available: Boolean(url), secureUrl: url, embeddable: Boolean(url), domain: url ? U.hostOf(url) : "", verify: { status: url ? "https_original" : "missing", https_url: url }, hero: asset ? { state: "available", hero_url: asset.heroUrl, thumb_url: asset.thumbnailUrl, thumb_kind: asset.thumbnailKind } : { state: "pending" } };
+          task.markets[m] = { url: url || null, available: Boolean(url), secureUrl: url || "", embeddable: Boolean(url), embedPolicy: "allowed", domain: url ? U.hostOf(url) : "", verify: { status: url ? "verified" : "missing", https_url: url || null }, hero: asset ? { state: "available", hero_url: asset.heroUrl, thumb_url: asset.thumbnailUrl, thumb_kind: asset.thumbnailKind } : { state: "pending" } };
         });
         return task;
       }).filter(function (p) { return p.id; })

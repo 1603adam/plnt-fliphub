@@ -44,7 +44,7 @@
      Website Links directory — one row per website link (task × market), every domain, nothing hidden.
      ========================================================================================================= */
   var DOMAIN_STATES = ["approved", "pending", "blocked"];
-  var HEALTH = ["verified", "https_original", "pending", "retry", "failed", "not_checked", "domain_pending", "domain_blocked"];
+  var HEALTH = ["verified", "pending", "retry", "failed", "not_checked", "domain_pending", "domain_blocked"];
   function linkRows() {
     var rows = [];
     FH.data.getTasks().forEach(function (task) {
@@ -74,7 +74,12 @@
       var q = f.q.trim().toLowerCase();
       var list = linkRows().filter(function (r) {
         if (f.market && r.market !== f.market) return false;
-        if (f.status && r.task.status !== f.status) return false;
+        /* 2.3.1: shared visibility policy — built websites by default; KILL and unbuilt only through their explicit views */
+        var cls = FH.eligibility.classify(r.task.status);
+        if (f.status === "__archived") { if (cls !== "archived") return false; }
+        else if (f.status === "__dev") { if (cls !== "unbuilt") return false; }
+        else if (!f.status) { if (cls === "archived" || cls === "unbuilt") return false; }
+        else if (r.task.status !== f.status) return false;
         if (f.domainState && r.domainState !== f.domainState) return false;
         if (f.health && r.health !== f.health && !(f.health === "invalid" && r.invalid)) return false;
         if (f.domain && r.reg !== f.domain) return false;
@@ -105,7 +110,7 @@
         '<p class="t-meta">' + esc(t("links.intro")) + "</p>" +
         '<div class="filterbar" role="search"><label class="search"><span class="sr-only">' + esc(t("filter.search")) + "</span>" + U.icon("search", "icon-sm") + '<input type="search" id="l-q" value="' + esc(f.q) + '" placeholder="' + esc(t("links.searchPlaceholder")) + '" autocomplete="off"></label>' +
         '<select class="select" id="l-market" aria-label="' + esc(t("common.market")) + '">' + options(["MY", "SG"], f.market, function (m) { return t("market." + m); }, "filter.allMarkets") + "</select>" +
-        '<select class="select" id="l-status" aria-label="' + esc(t("col.status")) + '">' + options(Object.keys(statuses).sort(), f.status, null, "filter.allStatuses") + "</select>" +
+        '<select class="select" id="l-status" aria-label="' + esc(t("col.status")) + '">' + options(Object.keys(statuses).sort().concat(["__dev", "__archived"]), f.status, function (v) { return v === "__archived" ? t("filter.archivedWebsites") : v === "__dev" ? t("filter.underDev") : v; }, "filter.builtOnly") + "</select>" +
         '<select class="select" id="l-health" aria-label="' + esc(t("links.health")) + '">' + options(HEALTH.concat(["invalid"]), f.health, function (k) { return t("vstate." + k); }, "links.allHealth") + "</select>" +
         '<select class="select" id="l-dstate" aria-label="' + esc(t("links.domainState")) + '">' + options(DOMAIN_STATES.concat(["invalid"]), f.domainState, function (k) { return t("dstate." + k); }, "links.allDomainStates") + "</select>" +
         '<select class="select select-wide" id="l-domain" aria-label="' + esc(t("filter.domain")) + '">' + options(Object.keys(domains).sort(function (a, b) { return domains[b] - domains[a]; }), f.domain, function (d) { return d + " (" + domains[d] + ")"; }, "filter.allDomains") + "</select>" +

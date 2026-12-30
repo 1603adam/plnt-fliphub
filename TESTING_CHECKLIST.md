@@ -1,4 +1,29 @@
-# Testing Checklist — PLNT FlipHub 2.3.0
+# Testing Checklist — PLNT FlipHub 2.3.2
+
+## 2.3.2 — tested locally (mocks + real Chromium; NOT production)
+How to run (from a folder where `playwright` is installed, e.g. `npm i playwright sharp` in a scratch folder, then
+`npx playwright install chromium`; `sharp` makes the mock CDN return real decodable images):
+- `cd tests && node --test --test-concurrency=1 v231.test.mjs v232.test.mjs worker.test.mjs v23.test.mjs free-plan.test.mjs`
+- `node tests/e2e.mjs` and `node tests/e2e-232.mjs`
+Results (29 Dec 2026): Node **63/63**; browser **76/76** and **42/42** — `tests/RESULTS-2.3.2.md`.
+- [x] Public portal opens without login; only published RUNNING products; no SKU/marketer/task-id/cost text; images via `/i/<pid>`
+- [x] Publication is OFF without `PUBLIC_AUTO_PUBLISH=1`; PAUSE/KILL removed automatically; newly RUNNING product added
+- [x] Public feed decisions use the latest data commit (`state/links.json`), not a lagging role view
+- [x] Public Worker: no `/api/fh/*`, no employee pages; killed product's image stops being served
+- [x] Private pages/APIs still 401 without Cloudflare Access; QA API 401 without session; role scoping on QA
+- [x] Marketer filter helmi / qisaidi / zulalif / akhmal in All, MY, SG (grid)
+- [x] KILL hidden by default; Show Killed Websites; row More menu does not change the global market filter
+- [x] Compare: only eligible products in the dropdown, two equal panels
+- [x] Quick QA: save → navigate → reopen keeps checks and remarks; export present
+- [x] Asset Library: coverage bar, categories, per-asset Retry/Choose image; Integration and Asset Library mount
+- [x] Hero repair: rotating cursor finds a deleted R2 object and re-imports it; genuine images preserved; retry on a stored image never drops it
+- [x] Backoff: temporary CDN failure → image kept → automatic recovery; ambiguous pages → review with candidates
+- [x] EN/BM and dark theme on both the employee app and the public portal; 390 px: no horizontal overflow
+- [ ] **Not tested here:** live Cloudflare deployment, real ClickUp list, real websites/embedding from Cloudflare's network, real R2, the public workers.dev host
+
+## Tests that could not run in this environment
+- None of the local suites were skipped. Production verification (above) requires the live deployment.
+
 
 ## 2.3.0 — tested locally against the modified code (mocks; not production)
 - [x] Worker 21/21, Free profile 9/9, 2.3 features 11/11, browser 76/76 (Free) and 75/75 (Paid) — `tests/RESULTS-2.3.md`

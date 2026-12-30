@@ -1,4 +1,40 @@
-# Deployment Checklist — PLNT FlipHub 2.2.1
+# Deployment Checklist — PLNT FlipHub 2.3.2
+
+## 0. What is in this package
+Same repository layout as before (`frontend/`, `integration/`, `tests/`, `wrangler.jsonc`, docs) plus, new in 2.3.2:
+`integration/public-worker.js`, `wrangler.public.jsonc`, `public-portal/` (index.html, preview.html, assets/portal.css,
+assets/portal.js), `tests/v232.test.mjs`, `tests/e2e-232.mjs`, `tests/RESULTS-2.3.2.md`. No file was renamed or moved.
+Copy the package over the repository root (`git add -A`, commit, push).
+
+## 1. Private employee Worker `plnt-fliphub-api` (existing)
+- [ ] Push to GitHub → Workers Builds runs `npx wrangler deploy` (Cron Trigger `*/5 * * * *` registered from `wrangler.jsonc`).
+      Manual alternative from the repository root: `npx wrangler deploy`.
+- [ ] Secrets unchanged: `CLICKUP_API_TOKEN`, `FLIPHUB_EMPLOYEE_ROLES`. R2 binding `FLIPHUB_ASSETS` → `plnt-fliphub-assets` unchanged.
+- [ ] Optional variables (Settings → Variables): `PUBLIC_AUTO_PUBLISH=1` (enable automatic publication — company decision),
+      `HERO_UNAVAILABLE_RECHECK_DAYS`, `HERO_REVIEW_RECHECK_DAYS`, `FLIPHUB_PLAN=paid` (only on Workers Paid).
+- [ ] Verify: open `/integration.html` as administrator → recent runs; `/assets.html` → coverage bar and categories;
+      `/websites.html` → product grid, marketer filter, Show Killed Websites.
+
+## 2. Public customer Worker `plnt-fliphub-public` (new, separate — no Cloudflare Access)
+```bash
+# from the repository root (same account, same R2 bucket)
+npx wrangler deploy --config wrangler.public.jsonc
+```
+- [ ] First deployment creates the Worker `plnt-fliphub-public` with the static assets from `public-portal/` and the
+      R2 binding `FLIPHUB_ASSETS` → `plnt-fliphub-assets` (read-only use by code).
+- [ ] Do **not** add this Worker to the Cloudflare Access application — customers must reach it without a login.
+      Keep the Access policy on `plnt-fliphub-api` exactly as it is.
+- [ ] Variable `EMPLOYEE_PORTAL_URL` (in `wrangler.public.jsonc`): the private portal URL used by the small "Employee access" link.
+- [ ] Verify in a private/incognito window: the catalogue opens with no login; products appear only after
+      `PUBLIC_AUTO_PUBLISH=1` is set on the private Worker and a scheduled run has passed (≤ 5 minutes on Paid,
+      first complete feed after the snapshot and views exist on Free).
+- [ ] `https://<public-host>/api/fh/private/snapshot` must return 404 (private APIs are not served by this Worker).
+
+## 3. Rollback
+- Private Worker: Cloudflare dashboard → Deployments → roll back to the previous version. R2 data is forward/backward
+  compatible; nothing is deleted by 2.3.2.
+- Public Worker: delete or roll back `plnt-fliphub-public`; the private application is unaffected.
+
 
 ## A. Before committing
 - [ ] Operating profile chosen (`CLOUDFLARE_SETUP.md` §1): Workers Free = nothing to set; Workers Paid = set variable `FLIPHUB_PLAN=paid`.
