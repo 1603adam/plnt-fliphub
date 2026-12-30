@@ -2,7 +2,7 @@
    Shows ONLY products returned by /api/public/catalogue (sanitized RUNNING products on approved domains). */
 (function () {
   "use strict";
-  var lang = "en", cat = "", q = "", market = "";
+  var lang = "en", cat = "", q = "", market = "", sort = "images";
   var products = [], enabled = false;
   var DICT = {
     en: { brandSub: "Malaysia & Singapore Catalogue", navCatalogue: "Product Catalogue", empAccess: "Employee access",
@@ -12,7 +12,7 @@
       emptyTitle: "Our product catalogue is being refreshed", emptySub: "Please check back shortly.", foot: "Product websites catalogue for Malaysia & Singapore.",
       viewWebsite: "View Website", preview: "Preview", all: "All categories", shown: "{n} products", backCat: "Back to catalogue",
       notListed: "This product is not currently listed", notListedSub: "It may no longer be available right now. Browse our live catalogue.",
-      myShort: "Malaysia", sgShort: "Singapore" },
+      myShort: "Malaysia", sgShort: "Singapore", sortLabel: "Sort", sortImages: "Images first", sortAz: "A–Z", noImage: "Image coming soon" },
     bm: { brandSub: "Katalog Malaysia & Singapura", navCatalogue: "Katalog Produk", empAccess: "Akses pekerja",
       eyebrow: "Laman web produk rasmi", title: "Terokai Laman Web Produk Kami", subtitle: "Temui produk yang tersedia di Malaysia dan Singapura.",
       searchLabel: "Cari produk", searchPh: "Cari produk...", marketLabel: "Pasaran", allMarkets: "Semua pasaran",
@@ -20,7 +20,7 @@
       emptyTitle: "Katalog produk sedang dikemas kini", emptySub: "Sila semak semula tidak lama lagi.", foot: "Katalog laman web produk untuk Malaysia & Singapura.",
       viewWebsite: "Lihat Laman Web", preview: "Pratonton", all: "Semua kategori", shown: "{n} produk", backCat: "Kembali ke katalog",
       notListed: "Produk ini tidak disenaraikan buat masa ini", notListedSub: "Mungkin tidak tersedia buat masa ini. Lihat katalog kami.",
-      myShort: "Malaysia", sgShort: "Singapura" }
+      myShort: "Malaysia", sgShort: "Singapura", sortLabel: "Susun", sortImages: "Bergambar dahulu", sortAz: "A–Z", noImage: "Imej akan datang" }
   };
   function t(k) { return DICT[lang][k] || DICT.en[k] || k; }
   function esc(v) { return String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -46,7 +46,7 @@
     var map = {};
     products.forEach(function (p) { if (p.category) map[p.category] = (map[p.category] || 0) + 1; });
     var cats = Object.keys(map).sort(function (a, b) { return a.localeCompare(b); });
-    var items = [{ v: "", label: t("all") }].concat(cats.map(function (c) { return { v: c, label: c }; }));
+    var items = [{ v: "", label: t("all") + " (" + products.length + ")" }].concat(cats.map(function (c) { return { v: c, label: c + " (" + map[c] + ")" }; }));
     box.innerHTML = items.map(function (c) { return '<button type="button" class="pub-chip' + (cat === c.v ? " is-active" : "") + '" data-cat="' + esc(c.v) + '">' + esc(c.label) + "</button>"; }).join("");
   }
   function renderHome() {
@@ -57,6 +57,8 @@
       if (q) { var h = (p.name + " " + (p.category || "")).toLowerCase(); if (h.indexOf(q.toLowerCase()) < 0) return false; }
       return true;
     });
+    // Products with a genuine hero image first (then A–Z) by default; plain A–Z on request. Nothing is hidden.
+    list.sort(function (a, b) { return (sort === "images" ? (b.image ? 1 : 0) - (a.image ? 1 : 0) : 0) || a.name.localeCompare(b.name); });
     var countEl = document.getElementById("pub-count");
     if (countEl) countEl.textContent = products.length ? t("shown").replace("{n}", list.length) : "";
     var grid = document.getElementById("pub-grid"), empty = document.getElementById("pub-empty");
@@ -66,7 +68,7 @@
       var badges = (p.available || []).map(function (m) { return '<span class="pub-mkt">' + m + "</span>"; }).join("");
       var media = p.image
         ? '<img src="/i/' + encodeURIComponent(p.pid) + '" alt="' + esc(p.name) + '" loading="lazy" decoding="async" data-pub-img>'
-        : '<div class="pub-ph" aria-hidden="true"><strong>' + esc(p.name.slice(0, 2).toUpperCase()) + "</strong><span>" + esc(p.category || "PLNT") + "</span></div>";
+        : '<div class="pub-ph" aria-hidden="true"><svg viewBox="0 0 64 64" width="46" height="46" fill="none"><path d="M18 46c0-18 14-28 30-28 0 18-10 30-28 30Z" fill="currentColor" opacity=".35"/><path d="M14 50c6-12 14-20 26-25" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span class="pub-ph-text">' + esc(t("noImage")) + "</span></div>";
       return '<article class="pub-card" data-pid="' + esc(p.pid) + '">' +
         '<a class="pub-media" href="' + esc(pick.url) + '" target="_blank" rel="noopener noreferrer">' + media + '<span class="pub-mkt-badges">' + badges + "</span></a>" +
         '<div class="pub-card-b">' + (p.category ? '<span class="pub-cat">' + esc(p.category) + "</span>" : "") +
@@ -194,6 +196,8 @@
         var qEl = document.getElementById("pub-q"), mEl = document.getElementById("pub-market");
         if (qEl) qEl.addEventListener("input", function () { q = qEl.value; renderHome(); });
         if (mEl) mEl.onchange = function () { market = mEl.value; renderHome(); };
+        var sEl = document.getElementById("pub-sort");
+        if (sEl) sEl.onchange = function () { sort = sEl.value === "az" ? "az" : "images"; renderHome(); };
         var cats = document.getElementById("pub-cats");
         if (cats) cats.addEventListener("click", function (e) { var b = e.target.closest("[data-cat]"); if (!b) return; cat = b.getAttribute("data-cat"); renderHome(); });
       }

@@ -1,4 +1,4 @@
-/* PLNT FlipHub 2.3.2 — PUBLIC Customer Catalogue Worker (separate deployment from plnt-fliphub-api).
+/* PLNT FlipHub 2.3.3 — PUBLIC Customer Catalogue Worker (separate deployment from plnt-fliphub-api).
    Deploy with: npx wrangler deploy --config wrangler.public.jsonc
    Security boundary by design:
    - No Cloudflare Access on this Worker, so customers open it without any login.

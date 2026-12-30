@@ -1,22 +1,22 @@
 import type { CSSProperties } from "react";
 const DONE = [
-  "Hero Asset Recovery: multi-candidate import, rotating R2 reconciliation, automatic repair, bounded backoff, admin review/upload",
-  "Public Customer Portal on a separate Worker (wrangler.public.jsonc) — explicit opt-in PUBLIC_AUTO_PUBLISH=1, automatic PAUSE/KILL removal, auto-refresh",
-  "Status rules for every real ClickUp status (REQUEST, PLANNING, IN PLANNING, PENDING FORM, KILL …)",
-  "Websites grid, Compare Studio, 6-check Quick QA saved in private R2, five-area Dashboard, Asset Library coverage, Team portfolios",
+  "HTTPS verification queue: real progress on Workers Free (no idle hero reserve, verification-first while RUNNING links wait, identical URLs once) with stop reason, throughput and ETA",
+  "HTTP 525 / 526 / 530 kept as distinct causes (TLS, certificate, DNS, timeout, unavailable) with bounded automatic retries",
+  "Confidence-based hero identification + rotating reassessment: wrong images replaced only by confident candidates, previous files kept, admin choices preserved",
+  "Complete public projection (no cap) with a reason for every excluded RUNNING product; Team classification + identity mapping; Asset Library eligible view",
 ];
-const TESTS = ["Node: 63 / 63 (worker 21, free-plan 9, v23 11, v231 15, v232 7)", "Chromium: tests/e2e.mjs 76 / 76 · tests/e2e-232.mjs 42 / 42", "All suites re-run from the extracted ZIP"];
-const PENDING = ["Live Cloudflare deployment of 2.3.2 (private + public Worker)", "Real hero coverage on the production R2 bucket", "Real website embedding behaviour from Cloudflare's network"];
+const TESTS = ["Node: 70 / 70 (incl. 7 production-sized v233 tests)", "Chromium: e2e 76 / 76 · e2e-232 42 / 42 · e2e-233 17 / 17", "All suites re-run from the extracted ZIP"];
+const PENDING = ["Redeploy BOTH Workers (private + public)", "Real verification throughput and hero coverage — read them in Integration and Asset Library", "Websites with 525/530 must be fixed at their origin"];
 export default function Page() {
   const card: CSSProperties = { background: "#fff", border: "1px solid #DCE6DD", borderRadius: 18, padding: 22 };
   return (
     <main style={{ maxWidth: 980, margin: "0 auto", padding: "40px 24px" }}>
       <p style={{ margin: 0, fontSize: 12, letterSpacing: ".14em", textTransform: "uppercase", color: "#287A54", fontWeight: 700 }}>PLNT.co · internship project</p>
-      <h1 style={{ margin: "6px 0 4px", fontSize: 30, color: "#12382A" }}>PLNT FlipHub 2.3.2 — release package</h1>
+      <h1 style={{ margin: "6px 0 4px", fontSize: 30, color: "#12382A" }}>PLNT FlipHub 2.3.3 — release package</h1>
       <p style={{ margin: "0 0 22px", color: "#35443D" }}>This sandbox page only describes the package. The application is HTML5 / CSS3 / vanilla JavaScript on Cloudflare Workers and is <b>not</b> served here.</p>
       <section style={{ ...card, marginBottom: 16 }}>
         <h2 style={{ margin: "0 0 8px", fontSize: 18 }}>Download</h2>
-        <a href="/plnt-fliphub-2.3.2.zip" style={{ display: "inline-block", background: "#12382A", color: "#fff", padding: "10px 16px", borderRadius: 10, textDecoration: "none", fontWeight: 600 }}>plnt-fliphub-2.3.2.zip</a>
+        <a href="/plnt-fliphub-2.3.3.zip" style={{ display: "inline-block", background: "#12382A", color: "#fff", padding: "10px 16px", borderRadius: 10, textDecoration: "none", fontWeight: 600 }}>plnt-fliphub-2.3.3.zip</a>
         <p style={{ margin: "10px 0 0", fontSize: 13, color: "#52665B" }}>Copy its contents over the repository root (same folders: frontend/, integration/, public-portal/, tests/, wrangler*.jsonc, docs). Deployment steps: DEPLOYMENT_CHECKLIST.md and CLOUDFLARE_SETUP.md §8.</p>
       </section>
       <div style={{ display: "grid", gap: 16, gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>

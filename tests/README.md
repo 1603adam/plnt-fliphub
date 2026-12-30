@@ -1,4 +1,4 @@
-# FlipHub 2.3.2 local tests
+# FlipHub 2.3.3 local tests
 
 These tests run the **real** `integration/worker.js` and `frontend/` in Node with mock bindings:
 an in-memory R2 bucket, a mock ClickUp list (881 tasks, GET-only, rate limited; only 98 are returned without
@@ -15,6 +15,8 @@ node --test v23.test.mjs         # 10 tests: TIML import, any-domain links, doma
 node --test v231.test.mjs        # 15 tests: shared visibility policy, marketer filter, compare eligibility, hero fallback (2.3.1)
 node --test v232.test.mjs        # 7 tests: public Worker, automatic RUNNING publication, PAUSE/KILL removal, repair fairness, backoff, QA (2.3.2)
 E2E_PLAN=free node e2e.mjs       # browser checks, Free profile (76); E2E_PLAN=paid for the Paid profile
+node --test v233.test.mjs        # 7 tests: production-sized projection, Free queue fairness, hero reassessment, MY=SG sharing, identity, coverage, translations
+node e2e-233.mjs                 # 17 browser checks for the 2.3.3 production defects
 node e2e-232.mjs                 # 42 browser checks: public portal without login, private routes, QA save/reopen, Compare, Asset Library, mobile
 node measure-cpu.mjs --count 881 --runs 200   # Worker CPU per scheduled run (V8 sampling profile)
 ```

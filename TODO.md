@@ -1,21 +1,19 @@
 # TODO — PLNT FlipHub
 
-## Deploy 2.3.2 (operator steps — see DEPLOYMENT_CHECKLIST.md)
-- [ ] Deploy the private Worker (push to GitHub / `npx wrangler deploy`).
-- [ ] Deploy the public Worker: `npx wrangler deploy --config wrangler.public.jsonc` (first time: confirm the R2 binding
-      and `EMPLOYEE_PORTAL_URL`; note the public URL for customers).
-- [ ] Decide publication: set `PUBLIC_AUTO_PUBLISH=1` on the private Worker when the company approves automatic
-      publication of RUNNING products. Until then the public portal shows an empty, customer-friendly state.
-- [ ] After ~1 hour on Workers Free: Integration shows the full task count; Asset Library coverage starts rising;
-      `public/catalogue.json` exists (if publication is enabled).
+## Deploy 2.3.3 (both Workers — see DEPLOYMENT_CHECKLIST.md)
+- [ ] Private Worker: push to GitHub (Workers Builds) or `npx wrangler deploy`.
+- [ ] Public Worker: `npx wrangler deploy --config wrangler.public.jsonc` (portal CSS/JS changed).
+- [ ] Keep `PUBLIC_AUTO_PUBLISH=1` as it is (kept by `keep_vars`).
 
-## Verify in production (cannot be done from the sandbox)
-- [ ] Real hero coverage after the first days (Asset Library) — record the number in PROJECT_STATE.md.
-- [ ] Spot-check 10 published products on the public portal: correct website, correct genuine hero, no internal data.
-- [ ] Spot-check restricted websites (X-Frame-Options/CSP): preview shows hero + Open website, not a blank frame.
-- [ ] Marketer filter with the real ClickUp assignees (All/MY/SG for Helmi, Qi Saidi, Zul Alif, Akhmal).
+## Check in production after 1–2 hours
+- [ ] Integration → Verification queue: "processed last run" > 0 on most runs; stop reason shown; ETA appears.
+- [ ] Integration → category check line says all links are accounted for.
+- [ ] Integration → Public customer catalogue: published = eligible; every excluded RUNNING product has a reason.
+- [ ] Team: confirm the suggested identities (e.g. "Adam Iskandar" → Iskandar, "ARISHA ZULFAH …" → Arisya) only if
+      they are the same people.
+- [ ] Asset Library → Low confidence: confirm or replace the flagged heroes; record coverage in PROJECT_STATE.md.
 
-## Later (not in 2.3.2)
-- [ ] Optional Cloudflare Images binding for real resized thumbnails (originals keep working without it).
-- [ ] Optional read-only ClickUp comments in task details.
-- [ ] Custom domain for the public portal (DNS + route in the Cloudflare dashboard).
+## Known limits (not code defects)
+- Websites returning 525/526/530 must be fixed at their origin; FlipHub only reports and retries.
+- No rendered-page (browser) hero detection: Cloudflare Browser Rendering is not configured on this account.
+- Workers Free throughput is bounded by the 10 ms CPU limit; the Integration page shows the real rate.

@@ -4,7 +4,7 @@
   var existing = window.FLIPHUB_CONFIG || {};
   window.FLIPHUB_CONFIG = Object.assign({
     appName: "PLNT FlipHub",
-    version: "2.3.2",
+    version: "2.3.3",
     apiBase: "/api/fh",
     authTimeoutMs: 6000,
     requestTimeoutMs: 15000,

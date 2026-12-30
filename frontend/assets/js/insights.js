@@ -343,6 +343,6 @@
     "customer-view": { title: "cv.title", mount: mountCustomerView },
     domains: { title: "domains.title", roles: ["admin"], mount: mountDomains }
   });
-  wrapWithPanel("team", "bottom", directoryPanel);
+  /* 2.3.3: the Team page renders the directory itself (Marketers / Website Production / Other discovered). */
   wrapWithPanel("dashboard", "top", notificationsPanel);
 })(window);

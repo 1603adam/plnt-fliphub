@@ -1,3 +1,69 @@
+## 2.3.3 — production bug fix and asset recovery (30 Dec 2026)
+
+Targeted stabilisation based on the production observations (929 tasks, 1,638 links, 192 verified, 542 pending,
+871 not checked, 21 failed, 160 stored heroes, 90 published). Same folders, pages, Workers, bindings, secrets and R2
+data as 2.3.2. ClickUp stays GET-only. Nothing in R2 is deleted or reset.
+
+### Root causes found in the code
+1. **HTTPS queue starved on Workers Free.** Each run reserved ~1.9 ms of the 5 ms CPU budget for a hero import even
+   after the hero step had already run, on top of fixed costs (work-list scan, index parse/commit). With ~900 tasks the
+   verification batch computed to 0–3 links per run, and runs with ClickUp changes had no queue budget at all.
+2. **The public catalogue is limited by verification, not by a cap.** A RUNNING product is published only when at least
+   one market has a verified HTTPS link on an approved domain. With 192 verified links, ~90 products qualified.
+3. **2.3.2 public projection parsed the whole admin view on every eligible run** with a CPU estimate ~30× too low —
+   a risk of exceeding the Free CPU limit, which also prevents the end-of-run state from being saved.
+4. **Retry records were shown as "pending"** (verificationView), hiding temporary failures inside the pending count;
+   the Integration page did not show retry / domain categories, so categories did not add up to the link total.
+5. **"This link uses HTTP"** was shown for HTTPS links waiting for their first check (since 2.3.1 every HTTPS link is
+   verified).
+6. **Team page put unknown people in Marketers** (2.3.2 gave every non-website-team person the marketer role), so
+   "Adam Iskandar" / "ARISHA …" (Website Assignee field) appeared as marketers.
+7. **Weekly hero re-checks replaced stored images with any automatic choice**, including low-confidence ones, and the
+   2.3.2 download fallback could store a different image from the same page.
+
+### Fixes
+- Verification queue: no hero reserve once heroes ran or have no work; verification-first on 2 of 3 Free runs while
+  RUNNING links wait; identical URLs verified once (MY = SG, duplicated sites) and fresh results reused; anti-starvation
+  slot; per-run diagnostics (`verifyStop`, `verifyLimit`, ok/fail/reused, backlog, RUNNING backlog); throughput sampled
+  also when work is waiting. Never switches to the Paid profile.
+- 525 / 526 / 530 / 52x / 50x kept as distinct reasons with categories (TLS, certificate, DNS, timeout, unavailable,
+  refused, not found, redirect, not HTML); `retry` is its own state; bounded backoff unchanged (1 h → 6 h → 24 h, then
+  daily recheck).
+- Hero identification: placement (first screen, before order/pricing/testimonial/footer), enclosing section
+  (hero/banner vs. testimonial/payment/certification/pricing), aspect ratio, plus existing slot/filename/alt/lazy/
+  srcset/background/JSON-LD signals. Every choice has a confidence (builder hero slot 0.95 … Open Graph only 0.4).
+  Low-confidence pages go to review instead of being guessed.
+- Hero reassessment: confidence, method, assessment date, suspect flag, shared-from and previous key stored per image.
+  Images from weaker rules are reassessed in a rotating, batch-limited order (RUNNING first); an image is replaced only
+  by a candidate with confidence ≥ 0.8 that beats the stored one; the previous file stays in R2; administrator choices
+  are never replaced. MY and SG with the same source share one stored file.
+- Priority: RUNNING without hero → RUNNING low-confidence → READY → PAUSE → periodic reassessment.
+- Public feed: one `publicationDecision()` used by the feed and the diagnostics; a small names file
+  (`state/public-names.json`) replaces parsing the admin view each run; status/link/domain changes publish at once,
+  verification/hero progress at most every 10 minutes on Free; publication still requires `PUBLIC_AUTO_PUBLISH=1`.
+- Integration: verification categories with a reconciliation line, queue diagnostics (eligible, never checked, due,
+  retry, by status, last run, stop reason, oldest waiting, throughput, ETA), public catalogue diagnostics (unique
+  RUNNING, with MY/SG, with a verified market, published, excluded, with/without hero, reason for every excluded
+  RUNNING product). Private only.
+- Asset Library: eligible assets by default; filters for available, missing, low confidence, awaiting verification,
+  recovering, review, failed, not applicable; product coverage and market coverage shown separately; separate Reason
+  and Next retry columns; Confirm / Replace / Retry actions (`POST /api/fh/private/hero/confirm`).
+- Team: Marketers (native assignees), Website Production (Website Assignee field; five known members always shown),
+  Other discovered assignees (never labelled former employees); administrator identity mapping by ClickUp user ID with
+  suggestions (never automatic); portfolio metrics separate tasks, built products, running, MY links, SG links, total
+  market links and unique websites.
+- Preview: accurate pending / retry / domain texts, genuine hero + "Preview unavailable" + Open website for
+  X-Frame-Options/CSP, no success claim from a cross-origin load event unless embedding was confirmed, stale handlers
+  ignored when switching product or market (preview and Compare).
+- Public portal: 1680 px container (6 cards/row at 1920 px, 5 at 1440 px, 3 on tablets, 2 on phones), equal card
+  heights, images-first sort with A–Z option, category counts, neutral "Image coming soon" card.
+- Translations: missing keys fixed (`admin.queuesOnly`, `admin.cause`, `hero.heroShort`, `marketer.other`) and an
+  automated completeness test for every literal key in EN and BM.
+
+### Tests (mock data — not production verification)
+- New `tests/v233.test.mjs` (7) and `tests/e2e-233.mjs` (17 Chromium checks). Totals: Node 70/70; browser 76/76,
+  42/42, 17/17. Details: `tests/RESULTS-2.3.3.md`.
+
 ## 2.3.2 — completion and stabilisation release (29 Dec 2026)
 
 Same folders, file names, pages, private Worker name, Access policy, R2 bucket and secrets as 2.3.1. ClickUp stays GET-only.

@@ -1,44 +1,35 @@
 # PLNT FlipHub — project state
 
-_Last updated: 29 Dec 2026 — version **2.3.2** (final stabilisation update; not yet deployed to production by this session)._
+_Last updated: 30 Dec 2026 — version **2.3.3** (targeted production fix; prepared in a sandbox, not deployed by this session)._
 _No tokens, passwords, cookies or employee e-mails are stored in this repository._
 
-## What 2.3.2 is
-The completion of the 2.3.x line: Hero Asset Recovery, status rules for every real ClickUp status, the public Customer
-Portal on a separate Worker with automatic RUNNING publication, Websites grid, Compare Studio, Quick QA with saved
-reviews, five-area Dashboard, Asset Library with real coverage, Team portfolios. Details in `CHANGELOG.md`.
+## Production observations that drove 2.3.3 (reported by the administrator, not measured here)
+929 tasks · 1,638 links · 454 built products · 90 published · 192 verified · 542 pending · 871 not checked · 21 failed ·
+160 stored heroes · 1,858 asset records. Root causes and fixes: `CHANGELOG.md` (2.3.3).
 
-## Architecture (unchanged shape)
-- `integration/worker.js` — private Worker `plnt-fliphub-api` (Cloudflare Access, ClickUp GET-only, R2 `FLIPHUB_ASSETS`,
-  cron every 5 minutes: sync → views → HTTPS verification → hero import → public feed projection).
-- `integration/public-worker.js` + `wrangler.public.jsonc` + `public-portal/` — public Worker `plnt-fliphub-public`
-  (no Access, no ClickUp token; reads `public/catalogue.json`, `public/images.json` and published hero objects only).
-- `frontend/` — employee application (HTML5, CSS3, vanilla JS). Script order per page: config, storage, i18n, theme,
-  app, api, auth, eligibility, preview, dashboard, workspace-extra, qa, insights, shell.
-- `tests/` — local harness (mock ClickUp/R2/web/Access) + Node suites + two Chromium suites.
+## Architecture (unchanged)
+- `integration/worker.js` — private Worker `plnt-fliphub-api` (Access, ClickUp GET-only, R2 `FLIPHUB_ASSETS`, cron */5).
+- `integration/public-worker.js` + `wrangler.public.jsonc` + `public-portal/` — public Worker `plnt-fliphub-public`.
+- `frontend/` — employee app (HTML5, CSS3, vanilla JS). `tests/` — mock harness, Node suites, Chromium suites.
 
-## Verification status (local, mocks — not production)
-- Node: `v231` 15, `v232` 7, `worker` 21, `v23` 11, `free-plan` 9 → **63/63 pass**.
-- Browser (real Chromium): `tests/e2e.mjs` **76/76**, `tests/e2e-232.mjs` **42/42**.
-- **Not verified:** the live deployment of 2.3.2, real ClickUp data, real R2 contents, real website embedding,
-  Workers Free CPU on Cloudflare, the public Worker on a real workers.dev host.
+## Verification status (local mocks + real Chromium; NOT production)
+Node 70/70 (worker 21, free-plan 9, v23 11, v231 15, v232 7, v233 7) · browser 76/76 + 42/42 + 17/17.
 
-## R2 objects added by 2.3.2 (created automatically)
-`public/catalogue.json`, `public/images.json`, `state/qa/<taskId>-<MARKET>.json`, `state/priority.json` fields
-`reconcileCursor` / `reconcileCheckedAt`. Nothing existing is moved or deleted.
+## New R2 objects / fields (created automatically, nothing deleted)
+`state/public-names.json`; hero index fields `cf` (confidence), `mn` (manual), `sp` (suspect), `as` (assessed),
+`sf` (shared from), `pk` (previous key); verification records keep `reason` and add `category`.
 
-## Configuration added by 2.3.2 (all optional except the first for publication)
-- Private Worker variable `PUBLIC_AUTO_PUBLISH=1` — enables automatic publication (default OFF).
-- `HERO_UNAVAILABLE_RECHECK_DAYS` (3), `HERO_REVIEW_RECHECK_DAYS` (14).
-- Public Worker variable `EMPLOYEE_PORTAL_URL` (link target of the small "Employee access" button).
+## Configuration
+Unchanged: `PUBLIC_AUTO_PUBLISH`, secrets, bindings, cron. Optional new variables (private Worker):
+`HERO_REASSESS_DAYS` (21), `HERO_REASSESS_WEAK_DAYS` (7).
 
-## Production numbers (fill in after deploying)
-| Item | Value | Where to read it |
-|---|---|---|
-| Tasks imported / home-list tasks | | Integration |
-| Hero coverage (eligible denominator) | | Asset Library |
-| Published products (public feed) | | `public/catalogue.json` count / public portal |
-| HTTPS verified / failed / pending | | Integration |
+## After deploying — read these numbers in Integration (do not estimate them)
+| Item | Where |
+|---|---|
+| Verification: eligible, never checked, due, retry, processed last run, stop reason | Integration → Verification queue |
+| Throughput + ETA (after ~30 min of runs) | Integration → Verification queue |
+| RUNNING / with verified market / published / excluded + reasons | Integration → Public customer catalogue |
+| Product coverage and market asset coverage | Asset Library |
 
 ## Open items
 See `TODO.md`.

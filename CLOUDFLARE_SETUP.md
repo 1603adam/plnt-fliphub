@@ -1,4 +1,4 @@
-# Cloudflare Setup — PLNT FlipHub 2.3.2
+# Cloudflare Setup — PLNT FlipHub 2.3.3
 
 Everything below is done in GitHub and the Cloudflare Dashboard. No local server is needed.
 
@@ -125,3 +125,8 @@ Set the variable to `0` (or remove it) to unpublish everything on the next run.
 
 ## 9. Variables added by 2.3.2 (private Worker, optional)
 `PUBLIC_AUTO_PUBLISH` (unset/0 = off), `HERO_UNAVAILABLE_RECHECK_DAYS` (3), `HERO_REVIEW_RECHECK_DAYS` (14).
+
+## 10. Variables added by 2.3.3 (private Worker, optional)
+`HERO_REASSESS_DAYS` (21) — how often confident hero images are re-checked against their page;
+`HERO_REASSESS_WEAK_DAYS` (7) — re-check interval for low-confidence images. Defaults suit Workers Free; nothing else
+changes. Both Workers must be redeployed for 2.3.3 (see DEPLOYMENT_CHECKLIST.md).

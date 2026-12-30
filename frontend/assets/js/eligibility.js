@@ -109,10 +109,27 @@
   /* Hero extraction: eligible statuses only (REQUEST, PLANNING and KILL never enter the queue). */
   function heroEligibleStatus(status) { return inList(POLICY.heroEligible, status); }
 
+  function editDistance(a, b) {
+    var m = a.length, n = b.length, d = [], i, j;
+    for (i = 0; i <= m; i += 1) d[i] = [i];
+    for (j = 0; j <= n; j += 1) d[0][j] = j;
+    for (i = 1; i <= m; i += 1) for (j = 1; j <= n; j += 1) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[m][n];
+  }
+  /* Suggests a known name for a discovered ClickUp user ("Adam Iskandar" → "Iskandar", "ARISHA ZULFAH …" → "Arisya").
+     A suggestion only: the administrator confirms it; different people are never merged automatically. */
+  function suggestIdentity(name, known) {
+    var tokens = String(name || "").toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(function (x) { return x.length >= 3; });
+    for (var i = 0; i < (known || []).length; i += 1) {
+      var k = String(known[i]).toLowerCase();
+      for (var j = 0; j < tokens.length; j += 1) if (tokens[j] === k || (k.length >= 5 && tokens[j].length >= 5 && editDistance(tokens[j], k) <= 1)) return known[i];
+    }
+    return null;
+  }
   FH.eligibility = {
     POLICY: POLICY, normKey: normKey, classify: classify, isBuilt: isBuilt, marketAvailable: marketAvailable,
     hasAnyLink: hasAnyLink, marketPreviewable: marketPreviewable, previewMarket: previewMarket,
     normalizeUrl: normalizeUrl, isBuiltWebsite: isBuiltWebsite, qaEligible: qaEligible, bestHeroMarket: bestHeroMarket,
-    compareEligibility: compareEligibility, heroEligibleStatus: heroEligibleStatus, matchMarketer: matchMarketer
+    compareEligibility: compareEligibility, heroEligibleStatus: heroEligibleStatus, matchMarketer: matchMarketer, suggestIdentity: suggestIdentity
   };
 })(window);

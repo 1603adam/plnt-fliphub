@@ -1,4 +1,31 @@
-# Deployment Checklist — PLNT FlipHub 2.3.2
+# Deployment Checklist — PLNT FlipHub 2.3.3
+
+## 2.3.3 — what to deploy
+**Both Workers need a redeploy.** No new bindings, secrets or variables are required; `PUBLIC_AUTO_PUBLISH` and every
+dashboard setting stay as they are (`keep_vars: true`). Do not delete R2 objects, reset synchronisation or recreate
+Workers — 2.3.3 reads the existing hero/verification indexes and upgrades them in place.
+
+```bash
+# from the repository root, same Cloudflare account
+npx wrangler deploy                                   # private plnt-fliphub-api (or push to GitHub → Workers Builds)
+npx wrangler deploy --config wrangler.public.jsonc    # public plnt-fliphub-public (portal assets changed)
+```
+
+### Files changed in 2.3.3
+- `integration/worker.js` — verification queue, failure categories, hero confidence/reassessment/sharing, publication
+  rule + names file, Integration/Asset Library/people diagnostics, `POST /api/fh/private/hero/confirm`.
+- `integration/public-worker.js` — header comment only (version).
+- `frontend/assets/js/{config,api,eligibility,insights,preview,workspace-extra,i18n}.js`, `frontend/assets/css/components.css`.
+- `public-portal/index.html`, `public-portal/assets/portal.css`, `public-portal/assets/portal.js`.
+- Docs: README, CHANGELOG, PROJECT_STATE, TODO, TESTING_CHECKLIST, DEPLOYMENT_CHECKLIST, CLOUDFLARE_SETUP.
+- Tests: new `tests/v233.test.mjs`, `tests/e2e-233.mjs`, `tests/RESULTS-2.3.3.md`; `tests/package.json`, `tests/README.md`.
+
+### Verify after deploying (≈ 30–60 minutes)
+- [ ] Private host still redirects to Cloudflare Access; public host opens without login.
+- [ ] Integration → Verification queue shows processed links and a stop reason for recent runs.
+- [ ] Integration → Public customer catalogue: published equals "eligible now"; excluded products have reasons.
+
+
 
 ## 0. What is in this package
 Same repository layout as before (`frontend/`, `integration/`, `tests/`, `wrangler.jsonc`, docs) plus, new in 2.3.2:

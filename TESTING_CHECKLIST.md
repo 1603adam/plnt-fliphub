@@ -1,4 +1,19 @@
-# Testing Checklist — PLNT FlipHub 2.3.2
+# Testing Checklist — PLNT FlipHub 2.3.3
+
+## 2.3.3 — tested locally (mocks at production size + real Chromium; NOT production)
+- `cd tests && node --test --test-concurrency=1 v231.test.mjs v232.test.mjs v233.test.mjs worker.test.mjs v23.test.mjs free-plan.test.mjs` → **70/70**
+- `node tests/e2e.mjs` → **76/76** · `node tests/e2e-232.mjs` → **42/42** · `node tests/e2e-233.mjs` → **17/17**
+- [x] 1,060 mock tasks / >1,600 links: every eligible RUNNING product published (no cap); excluded = sum of reasons; categories reconcile
+- [x] Free profile queue: progress in ≥60 % of runs with a backlog, stop reason every run, RUNNING first, KILL/REQUEST/IN PLANNING/PENDING FORM never verified, identical URLs verified once, queue drains
+- [x] Wrong stored hero replaced only by a confident builder hero slot; previous file kept in R2; administrator-confirmed hero never replaced
+- [x] MY = SG website: one download, one stored file shared
+- [x] Identity: suggestions only; confirmed alias merges the Website Team portfolio; no website team member in Marketers
+- [x] Asset Library: eligible-only categories, product and market coverage, not-applicable reasons
+- [x] Translation completeness (EN + BM) for every literal key
+- [x] Browser: HTTPS-pending copy, X-Frame-Options fallback with genuine hero, Team sections + alias confirmation, Asset Library default view, Integration without raw keys, portal 6/5/3/2 columns
+- [ ] **Not tested here:** the live deployment, real ClickUp data, real websites (525/530 origins), real R2 contents, real Free-plan CPU
+
+
 
 ## 2.3.2 — tested locally (mocks + real Chromium; NOT production)
 How to run (from a folder where `playwright` is installed, e.g. `npm i playwright sharp` in a scratch folder, then

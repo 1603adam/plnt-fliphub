@@ -2,19 +2,21 @@
   "name": "plnt-fliphub-tests",
   "private": true,
   "type": "module",
-  "description": "Local tests for PLNT FlipHub 2.3.2. Not deployed: the Worker bundles only include integration/*.js, frontend/ and public-portal/.",
+  "description": "Local tests for PLNT FlipHub 2.3.3. Not deployed: the Worker bundles only include integration/*.js, frontend/ and public-portal/.",
   "scripts": {
     "test:worker": "node --test --test-concurrency=1 worker.test.mjs",
     "test:browser": "node e2e.mjs",
-    "test": "npm run test:all && npm run test:browser && npm run test:browser:232",
+    "test": "npm run test:all && npm run test:browser && npm run test:browser:232 && npm run test:browser:233",
     "test:free": "node --test --test-concurrency=1 free-plan.test.mjs",
     "test:v23": "node --test --test-concurrency=1 v23.test.mjs",
     "test:browser:paid": "E2E_PLAN=paid node e2e.mjs",
     "measure:cpu": "node measure-cpu.mjs --count 881 --runs 200",
     "test:v231": "node --test --test-concurrency=1 v231.test.mjs",
     "test:v232": "node --test --test-concurrency=1 v232.test.mjs",
-    "test:all": "node --test --test-concurrency=1 v231.test.mjs v232.test.mjs worker.test.mjs v23.test.mjs free-plan.test.mjs",
-    "test:browser:232": "node e2e-232.mjs"
+    "test:all": "node --test --test-concurrency=1 v231.test.mjs v232.test.mjs v233.test.mjs worker.test.mjs v23.test.mjs free-plan.test.mjs",
+    "test:browser:232": "node e2e-232.mjs",
+    "test:v233": "node --test --test-concurrency=1 v233.test.mjs",
+    "test:browser:233": "node e2e-233.mjs"
   },
   "devDependencies": {
     "playwright": "^1.50.0",

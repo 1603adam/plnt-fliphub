@@ -25,7 +25,7 @@
 import { PSL_BY_TLD, PSL_VERSION } from "./psl.js";
 
 const SERVICE = "plnt-fliphub-api";
-const VERSION = "2.3.2";
+const VERSION = "2.3.3";
 const CLICKUP_BASE = "https://api.clickup.com/api/v2";
 const MAX_RETRIES = 2;
 const CLICKUP_TIMEOUT_MS = 15000;
@@ -38,7 +38,7 @@ const KEYS = {
   links: "state/links.json", delta: "snapshot/delta.json", changes: "snapshot/changes.json", head: "snapshot/head.json",
   domainConfig: "config/domains.json", domains: "state/domains.json", priority: "state/priority.json", 
   notifications: "state/notifications.json", people: "config/people.json", throughput: "state/throughput.json",
-  publicCatalogue: "public/catalogue.json", publicImages: "public/images.json"
+  publicCatalogue: "public/catalogue.json", publicImages: "public/images.json", publicNames: "state/public-names.json"
 };
 const LOCK_TTL_MS = 120000;
 const JOB_MAX_AGE_MS = 25 * 60 * 1000;
@@ -1353,12 +1353,43 @@ async function readLimitedBytes(res, maxBytes) {
 /* Cloudflare 52x codes describe the website's own server, not FlipHub: 525 = the origin failed the TLS handshake,
    526 = the origin's certificate is invalid; 520-524 = origin errors/timeouts. 403/429 = automated requests refused. */
 function httpReason(status) {
-  if (status === 525) return "ORIGIN_TLS_HANDSHAKE";
-  if (status === 526) return "ORIGIN_CERT_INVALID";
+  if (status === 525) return "ORIGIN_TLS_HANDSHAKE";          // SSL/TLS handshake between Cloudflare and the origin failed
+  if (status === 526) return "ORIGIN_CERT_INVALID";           // origin certificate invalid
+  if (status === 530) return "ORIGIN_DNS_ERROR";              // Cloudflare 530 / 1016: origin DNS error
   if (status >= 520 && status <= 524) return "ORIGIN_ERROR_" + status;
+  if (status === 502 || status === 503 || status === 504) return "SITE_UNAVAILABLE_" + status;
   if (status === 403 || status === 429) return "AUTOMATION_REFUSED_" + status;
   if (status === 404 || status === 410) return "PAGE_NOT_FOUND_" + status;
   return "HTTP_" + status;
+}
+/* Failure category for diagnostics and the UI (the original reason code is always kept as well). */
+function failureCategory(reason) {
+  const r = String(reason || "");
+  if (!r) return null;
+  if (r === "ORIGIN_TLS_HANDSHAKE" || r === "TLS_FAILED") return "tls";
+  if (r === "ORIGIN_CERT_INVALID" || /CERT/.test(r)) return "certificate";
+  if (r === "ORIGIN_DNS_ERROR" || r === "DNS_FAILED") return "dns";
+  if (r === "TIMEOUT" || r === "ORIGIN_ERROR_522" || r === "ORIGIN_ERROR_524") return "timeout";
+  if (/^(ORIGIN_ERROR_|SITE_UNAVAILABLE_|HTTP_5)/.test(r) || r === "UNREACHABLE") return "unavailable";
+  if (/^AUTOMATION_REFUSED_/.test(r)) return "refused";
+  if (/^PAGE_NOT_FOUND_/.test(r)) return "not_found";
+  if (/^REDIRECT_|TOO_MANY_REDIRECTS/.test(r)) return "redirect";
+  if (r === "NOT_HTML") return "not_html";
+  return "other";
+}
+function normLink(u) { try { const x = new URL(u); return (x.hostname.toLowerCase().replace(/^www\./, "") + x.pathname.replace(/\/+$/, "")).toLowerCase(); } catch (err) { return String(u || "").toLowerCase(); } }
+function editDistance(a, b) {
+  const m = a.length, n = b.length, d = [];
+  for (let i = 0; i <= m; i += 1) { d[i] = [i]; }
+  for (let j = 0; j <= n; j += 1) d[0][j] = j;
+  for (let i = 1; i <= m; i += 1) for (let j = 1; j <= n; j += 1) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[m][n];
+}
+/* Suggestion only (never applied automatically): a name token equal to a known team name, or one letter away (≥5 letters). */
+function suggestKnown(name, known) {
+  const tokens = String(name || "").toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter((x) => x.length >= 3);
+  for (const k of known) for (const tok of tokens) if (tok === k || (k.length >= 5 && tok.length >= 5 && editDistance(tok, k) <= 1)) return { alias: k.charAt(0).toUpperCase() + k.slice(1), group: "website_team" };
+  return null;
 }
 /* Embedding allowed by the response headers? X-Frame-Options (any value except ALLOWALL) or a CSP frame-ancestors list
    without * / https: means a browser will refuse to show the page in FlipHub's iframe. */
@@ -1481,6 +1512,12 @@ function extractHeroCandidates(html, baseUrl, env) {
     else if (existing.score < info.score) Object.assign(existing, info);
   }
   let ogUrl = "";
+  // 2.3.3 placement signals: where the content starts (after inline <style>) and where order/pricing/testimonial/footer begins.
+  const firstImg = html.search(/<img\b/i);
+  const styleEnd = firstImg > 0 ? html.lastIndexOf("</style>", firstImg) : -1;
+  const contentStart = styleEnd >= 0 ? styleEnd : 0;
+  const markerAt = html.slice(contentStart).search(/<form\b|<footer\b|\bid\s*=\s*["'][^"']*(order|checkout|harga|pricing|price|testimon|footer)[^"']*["']|class\s*=\s*["'][^"']*(order-form|checkout|pricing|testimon|site-footer)[^"']*["']/i);
+  const boundary = markerAt >= 0 ? contentStart + markerAt : -1;
   for (const m of html.matchAll(/<meta\b[^>]*(property|name)\s*=\s*["'](og:image|og:image:secure_url|twitter:image)["'][^>]*>/gi)) {
     const content = (m[0].match(/content\s*=\s*["']([^"']+)["']/i) || [])[1];
     if (content && !ogUrl) { try { ogUrl = new URL(decodeEntities(content), baseUrl).toString(); } catch (err) {} }
@@ -1506,6 +1543,11 @@ function extractHeroCandidates(html, baseUrl, env) {
     const lastOpener = openers.length ? openers[openers.length - 1][2] : "";
     const inPopup = /(^|[\s_-])(pop|popup|modal|toast|notif|alert|al|overlay|drawer)([\s_-]|$)/i.test(lastOpener) && !/<\/(div|section|aside|span)>[\s\S]*$/i.test(before.slice(before.lastIndexOf(lastOpener)));
     if (inPopup) { excluded.push("inside-popup"); continue; }
+    const enclosing = enclosingContext(html.slice(Math.max(0, m.index - 1500), m.index));
+    if (/(^|[\s_-])(footer|testimoni\w*|testimonial\w*|review\w*|ulasan|payment\w*|cert\w*|sijil|halal|kkm)([\s_-]|$)/i.test(enclosing) && !/^hero([\W_]|\d|$)/i.test(slot)) { excluded.push("non-hero-section"); continue; }
+    const offerSection = /(^|[\s_-])(pakej|package\w*|harga|price\w*|pricing|order\w*|checkout|faq|guarantee|jaminan|bonus)([\s_-]|$)/i.test(enclosing);
+    const sectionHero = /(^|[\s_-])(hero\w*|banner\w*|masthead|cover|poster|utama|header-image)([\s_-]|$)/i.test(enclosing);
+    const belowBoundary = boundary >= 0 && m.index > boundary;
     eligibleImages += 1;
     const heroSlot = /^hero([\W_]|\d|$)/i.test(slot);
     let score = 1;
@@ -1519,7 +1561,13 @@ function extractHeroCandidates(html, baseUrl, env) {
     let resolved = "";
     try { resolved = new URL(decodeEntities(src), baseUrl).toString(); } catch (err) {}
     if (ogUrl && resolved === ogUrl) score += 6;
-    addCandidate(src, { label: slot ? `slot ${slot}` : `${safeText(attrs.alt || attrs.class, 60) || "img"} · image`, score, kind: "img", width: w && w > 2 ? w : null, height: h && h > 2 ? h : null, heroSlot, slot: slot || null });
+    const firstScreen = boundary > contentStart && m.index < boundary && (eligibleImages === 1 || (m.index - contentStart) / (boundary - contentStart) <= 0.35);
+    if (sectionHero) score += 8;
+    if (firstScreen) score += 3;
+    if (offerSection) score -= 12;
+    if (belowBoundary) score -= 8;
+    if (w && h && (w / h > 3.2 || w / h < 0.3)) score -= 4;
+    addCandidate(src, { label: slot ? `slot ${slot}` : `${safeText(attrs.alt || attrs.class, 60) || "img"} · image`, score, kind: "img", width: w && w > 2 ? w : null, height: h && h > 2 ? h : null, heroSlot, slot: slot || null, heroSection: sectionHero, firstScreen });
   }
   for (const m of [...html.matchAll(/<source\b[^>]*>/gi)].slice(0, 30)) {
     const tag = m[0];
@@ -1531,7 +1579,7 @@ function extractHeroCandidates(html, baseUrl, env) {
   for (const m of html.matchAll(/background(?:-image)?\s*:[^;"'{}]*url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi)) {
     if (bgCount >= 12) break;
     const around = html.slice(Math.max(0, m.index - 200), m.index);
-    if (/hero|banner|masthead/i.test(around)) { bgCount += 1; addCandidate(m[2], { label: "hero background image", score: 9, kind: "background" }); continue; }
+    if (/hero|banner|masthead/i.test(around)) { bgCount += 1; addCandidate(m[2], { label: "hero background image", score: 9, kind: "background", heroSection: true }); continue; }
     if (EXCLUDE_ANY.test(m[2]) || EXCLUDE_CONTEXT.test(around.slice(-80))) continue;
     bgCount += 1; addCandidate(m[2], { label: "CSS background image", score: 3, kind: "background" });
   }
@@ -1553,22 +1601,38 @@ function extractHeroCandidates(html, baseUrl, env) {
     } catch (err) {}
   }
   const list = [...candidates.values()].sort((a, b) => b.score - a.score || a.order - b.order).slice(0, 8)
-    .map((c) => ({ url: c.url, label: c.label, score: c.score, width: c.width || null, height: c.height || null, kind: c.kind, order: c.order, heroSlot: Boolean(c.heroSlot), slot: c.slot || null }));
+    .map((c) => ({ url: c.url, label: c.label, score: c.score, width: c.width || null, height: c.height || null, kind: c.kind, order: c.order, heroSlot: Boolean(c.heroSlot), slot: c.slot || null, heroSection: Boolean(c.heroSection), firstScreen: Boolean(c.firstScreen) }));
   list.excluded = excluded.length;
   return list;
 }
+/* Enclosing section context of a position (class/id of still-open containers in the preceding markup). */
+function enclosingContext(before) {
+  const stack = [];
+  for (const t of before.matchAll(/<(\/?)(div|section|aside|span|header|figure|main|article|footer)\b([^>]*)>/gi)) {
+    if (t[1]) { stack.pop(); continue; }
+    const a = t[3] || "";
+    stack.push((t[2] + " " + ((a.match(/class\s*=\s*["']([^"']*)["']/i) || [])[1] || "") + " " + ((a.match(/\bid\s*=\s*["']([^"']*)["']/i) || [])[1] || "")).toLowerCase());
+  }
+  return stack.join(" ");
+}
+/* Decision + confidence (0–1). Only a builder hero slot or a clearly dominant image in the first screen / hero section
+   is confident enough to replace an existing image; weaker choices are kept for review instead of guessing. */
 function chooseHero(candidates) {
   const slots = candidates.filter((c) => c.heroSlot).sort((a, b) => a.order - b.order);
-  if (slots.length) return { decision: "auto", pick: slots[0], rule: "builder-hero-slot" };
+  if (slots.length) return { decision: "auto", pick: slots[0], rule: "builder-hero-slot", confidence: 0.95 };
   const primary = candidates.filter((c) => c.kind !== "og");
   const pool = primary.length ? primary : candidates;
-  if (!pool.length) return { decision: "none" };
+  if (!pool.length) return { decision: "none", confidence: 0 };
   const top = pool[0], second = pool[1];
-  if (pool.length === 1) return { decision: "auto", pick: top, rule: primary.length ? "single-candidate" : "open-graph-only" };
-  if (top.score >= 10 && top.score - second.score >= 4) return { decision: "auto", pick: top, rule: "dominant-hero" };
+  const placed = Boolean(top.heroSection || top.firstScreen);
+  if (pool.length === 1) return primary.length ? { decision: "auto", pick: top, rule: "single-candidate", confidence: placed ? 0.7 : 0.55 } : { decision: "auto", pick: top, rule: "open-graph-only", confidence: 0.4 };
+  if (top.score >= 10 && top.score - second.score >= 4) return { decision: "auto", pick: top, rule: "dominant-hero", confidence: placed ? 0.85 : 0.72 };
   const earliest = pool.slice().sort((a, b) => a.order - b.order)[0];
-  if (earliest === top && top.score >= 8 && top.score > second.score) return { decision: "auto", pick: top, rule: "first-large-image" };
-  return { decision: "ambiguous", candidates: pool.slice(0, 6) };
+  if (earliest === top && top.score >= 8 && top.score > second.score) return { decision: "auto", pick: top, rule: "first-large-image", confidence: placed ? 0.68 : 0.6 };
+  return { decision: "ambiguous", candidates: pool.slice(0, 6), confidence: 0 };
+}
+function heroStem(u) {
+  return String(u || "").split("?")[0].split("#")[0].split("/").pop().toLowerCase().replace(/\.(webp|png|jpe?g|avif)$/, "").replace(/[-_@](\d{2,4}x\d{2,4}|\d{2,4}w|\d{2,4}|scaled|large|medium|small|\dx)$/g, "");
 }
 async function fetchLandingHtml(url, env) {
   const { res, url: finalUrl } = await fetchManual(url, { method: "GET", timeoutMs: 10000, headers: { Accept: "text/html,application/xhtml+xml", "User-Agent": "PLNT-FlipHub/2.2 (approved worker asset discovery)" } }, (u) => isEmbeddableUrl(u, env));
@@ -1635,7 +1699,8 @@ function verificationView(task, market, vIndex, env) {
   if (rec && rec.original_url === url) {
     const base = { checked_at: rec.checked_at || null, http_status: rec.http_status || null, response_ms: rec.response_ms === undefined ? null : rec.response_ms, reason: rec.reason || null, attempts: rec.attempts || 0, next_attempt_at: rec.next_attempt_at || null, embed: rec.embed || null, embed_reason: rec.embed_reason || null };
     if (rec.status === "verified" && isEmbeddableUrl(rec.verified_url, env)) return Object.assign({ status: "verified", https_url: rec.verified_url }, base);
-    if (rec.status === "failed") return Object.assign({ status: "failed", https_url: null }, base);
+    if (rec.status === "failed") return Object.assign({ status: "failed", https_url: null, category: failureCategory(rec.reason) }, base);
+    if (rec.status === "retry") return Object.assign({ status: "retry", https_url: null, category: failureCategory(rec.reason) }, base);
     return Object.assign({ status: "pending", https_url: null }, base);
   }
   return { status: verifySkip(env).has(normStatus(task.status)) ? "not_checked" : "pending", https_url: null };
@@ -1653,7 +1718,7 @@ function heroView(task, market, hIndex, verify, env) {
   if (entry && entry.state === "available" && entry.key) {
     const v = entry.updated_at ? Date.parse(entry.updated_at) || 0 : 0;
     const base = `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}`;
-    return { state: "available", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, source_url: entry.source_url || null, width: entry.width || null, height: entry.height || null };
+    return { state: "available", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, source_url: entry.source_url || null, width: entry.width || null, height: entry.height || null, confidence: Math.round(heroConfidence(entry) * 100) / 100, manual: heroIsManual(entry), suspect: Boolean(entry.suspect), method: entry.method || null };
   }
   const diag = entry ? { reason: entry.reason || null, attempts: entry.attempts || 0, checked_at: entry.checked_at || null, next_attempt_at: entry.next_attempt_at || null } : {};
   if (entry && entry.state === "review") return Object.assign({ state: "review" }, diag, { reason: entry.reason || "AMBIGUOUS" });
@@ -1698,7 +1763,7 @@ function encodeH(e, taskKey) {
   // read a 2.3 index after a rollback and 2.3 reads every existing 2.2 entry exactly as before.
   const stdKey = e.format ? `heroes/${id}/${market}/original.${e.format}` : null;
   const stdThumb = `thumbnails/${id}/${market}/thumbnail.webp`;
-  return { s: H_CODE[e.state] || e.state, k: e.key && e.key !== stdKey ? e.key : undefined, f: e.format || undefined, z: e.size || undefined, t: e.thumb_key ? (e.thumb_key === stdThumb ? 1 : e.thumb_key) : undefined, hs: e.hash || undefined, wd: e.width || undefined, ht: e.height || undefined, u: e.source_url || undefined, w: e.website_url || undefined, d: sec(e.updated_at), c: sec(e.checked_at), me: e.method || undefined, mk: e.markup_source || undefined, sl: e.slot || undefined, a: e.attempts || undefined, n: sec(e.next_attempt_at), r: e.reason || undefined, ca: sec(e.claimed_at), e: e.excluded || undefined, x: e.retry_requested ? 1 : undefined };
+  return { s: H_CODE[e.state] || e.state, k: e.key && e.key !== stdKey ? e.key : undefined, f: e.format || undefined, z: e.size || undefined, t: e.thumb_key ? (e.thumb_key === stdThumb ? 1 : e.thumb_key) : undefined, hs: e.hash || undefined, wd: e.width || undefined, ht: e.height || undefined, u: e.source_url || undefined, w: e.website_url || undefined, d: sec(e.updated_at), c: sec(e.checked_at), me: e.method || undefined, mk: e.markup_source || undefined, sl: e.slot || undefined, a: e.attempts || undefined, n: sec(e.next_attempt_at), r: e.reason || undefined, ca: sec(e.claimed_at), e: e.excluded || undefined, x: e.retry_requested ? 1 : undefined, cf: typeof e.confidence === "number" ? Math.round(e.confidence * 100) : undefined, mn: e.manual ? 1 : undefined, sp: e.suspect ? 1 : undefined, as: sec(e.assessed_at), sf: e.shared_from || undefined, pk: e.previous_key || undefined };
 }
 function decodeH(c, taskKey) {
   if (!c || c.state !== undefined) return c;
@@ -1706,7 +1771,7 @@ function decodeH(c, taskKey) {
   const state = H_NAME[c.s] || c.s;
   const format = c.f || null;
   const key = c.k || (state === "available" && format ? `heroes/${id}/${market}/original.${format}` : null);
-  return { state, key, format, hash: c.hs || null, width: c.wd || null, height: c.ht || null, content_type: format ? `image/${format === "jpg" ? "jpeg" : format}` : null, size: c.z || null, thumb_key: c.t === 1 ? `thumbnails/${id}/${market}/thumbnail.webp` : (c.t || null), source_url: c.u || null, website_url: c.w || null, updated_at: iso(c.d), checked_at: iso(c.c), method: c.me || null, markup_source: c.mk || null, slot: c.sl || null, attempts: c.a || 0, next_attempt_at: iso(c.n), reason: c.r || null, claimed_at: iso(c.ca), excluded: c.e || 0, retry_requested: Boolean(c.x) };
+  return { state, key, format, hash: c.hs || null, width: c.wd || null, height: c.ht || null, content_type: format ? `image/${format === "jpg" ? "jpeg" : format}` : null, size: c.z || null, thumb_key: c.t === 1 ? `thumbnails/${id}/${market}/thumbnail.webp` : (c.t || null), source_url: c.u || null, website_url: c.w || null, updated_at: iso(c.d), checked_at: iso(c.c), method: c.me || null, markup_source: c.mk || null, slot: c.sl || null, attempts: c.a || 0, next_attempt_at: iso(c.n), reason: c.r || null, claimed_at: iso(c.ca), excluded: c.e || 0, retry_requested: Boolean(c.x), confidence: c.cf !== undefined ? c.cf / 100 : null, manual: Boolean(c.mn), suspect: Boolean(c.sp), assessed_at: iso(c.as), shared_from: c.sf || null, previous_key: c.pk || null };
 }
 function decodeIndex(data, kind, env) {
   if (!data || !data.entries) return { version: "0", entries: {} };
@@ -1759,59 +1824,107 @@ function verificationDue(task, market, url, rec, env, now) {
 }
 async function verificationPhase(tick) {
   const env = tick.env, bucket = tick.bucket, links = await loadLinks(tick);
-  if (!links) return;
+  if (!links) { tick.result.verifyStop = "no-work-list"; return; }
   const data = { tasks: linkTasks(links) };
   const index = tick.vIndex || await loadIndex(bucket, KEYS.verifyIndex, tick);
   tick.vIndex = index;
   spend(tick, data.tasks.length * 2 * COST.queueScan);
   const skip = verifySkip(env), now = Date.now();
   const viewed = await loadPriorityKeys(tick);
-  const due = [];
+  const ttlMs = numEnv(env, "VERIFY_TTL_HOURS", 168, 1, 2160) * 3600000;
+  // Identical links (MY = SG, the same site on two tasks) reuse a fresh verified result without another request.
+  const freshByUrl = new Map();
+  for (const k in index.entries) {
+    const e = index.entries[k];
+    if (e && e.status === "verified" && e.original_url && now - Date.parse(e.checked_at || 0) <= ttlMs && !freshByUrl.has(e.original_url)) freshByUrl.set(e.original_url, e);
+  }
+  const groups = new Map();
+  let eligible = 0, runningDue = 0;
   for (const task of data.tasks) {
+    // KILL, REQUEST, PLANNING, IN PLANNING, PENDING FORM: never verified (no capacity spent on archived/unbuilt websites).
     if (skip.has(normStatus(task.status)) || isUnbuiltStatus(task.status)) continue;
     for (const market of ["MY", "SG"]) {
       const url = marketUrl(task, market);
-      // Only approved domains are ever fetched. 2.3.1: HTTPS links are verified too (the scheme is not proof of health).
       if (!url || domainStateOf(url, env) !== "approved") continue;
-      const rec = index.entries[`${task.id}::${market}`];
-      if (verificationDue(task, market, url, rec, env, now)) due.push({ task, market, url, rec, priority: viewed.has(`${task.id}::${market}`) ? -1 : priorityOf(task.status, task.updated_ms), lastTry: rec && rec.original_url === url ? Date.parse(rec.checked_at || 0) || 0 : -1 });
+      eligible += 1;
+      const key = `${task.id}::${market}`;
+      const rec = index.entries[key];
+      if (!verificationDue(task, market, url, rec, env, now)) continue;
+      const priority = viewed.has(key) ? -1 : priorityOf(task.status, task.updated_ms);
+      if (normStatus(task.status) === "RUNNING") runningDue += 1;
+      const lastTry = rec && rec.original_url === url ? Date.parse(rec.checked_at || 0) || 0 : 0;
+      let g = groups.get(url);
+      if (!g) { g = { url, items: [], priority, lastTry, updated: task.updated_ms || 0 }; groups.set(url, g); }
+      g.items.push({ task, market, url, rec, key });
+      if (priority < g.priority) g.priority = priority;
+      if (lastTry < g.lastTry) g.lastTry = lastTry;
     }
   }
-  // Fair order: priority class, then never-checked links, then the longest-waiting rechecks (stale records are not starved).
-  due.sort((a, b) => a.priority - b.priority || a.lastTry - b.lastTry || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
-  // Reserve part of the per-run fetch budget for hero imports so neither queue starves the other.
-  // Each verification may use two requests (HEAD, then GET) plus an approved redirect hop.
-  const available = Math.max(0, fetchesLeft(tick));
-  const heroReserve = Math.min(tick.limits.heroBatch * 4, Math.floor(available * 0.4));
-  const byFetch = Math.floor((available - heroReserve) / 2);
-  const byCpu = Number.isFinite(tick.limits.cpuBudgetMs) ? Math.floor(Math.max(0, tick.limits.cpuBudgetMs - tick.cpu - indexCommitCost(tick, KEYS.verifyIndex) - COST.heroItem * Math.min(1, tick.limits.heroBatch)) / COST.verifyLink) : Infinity;
-  const limit = Math.max(0, Math.min(tick.limits.verifyBatch, byFetch, byCpu, Math.floor(storageLeft(tick) / 2) - 20));
-  const batch = due.slice(0, limit);
-  tick.result.verifyBacklog = due.length;
-  if (!batch.length) return;
+  const due = [...groups.values()];
+  // RUNNING (recently updated first), READY, PAUSE, COMPLETE, other; never-checked links first, then the longest-waiting retries.
+  due.sort((a, b) => a.priority - b.priority || a.lastTry - b.lastTry || b.updated - a.updated);
+  tick.result.verifyEligible = eligible;
+  tick.result.verifyBacklog = due.reduce((n, g) => n + g.items.length, 0);
+  tick.result.verifyBacklogRunning = runningDue;
+  if (!due.length) { tick.result.verifyStop = "queue-empty"; return; }
   const changes = {};
-  await runPool(batch, 4, async (item) => {
-    if (Date.now() > tick.deadline - 4000) return;
-    const key = `${item.task.id}::${item.market}`;
-    const prevAttempts = item.rec && item.rec.original_url === item.url && !item.rec.retry_requested ? item.rec.attempts || 0 : 0;
-    const check = await verifyHttpsLanding(item.url, env);
+  let reused = 0;
+  const pending = [];
+  for (const g of due) {
+    const fresh = freshByUrl.get(g.url);
+    if (fresh && canSpend(tick, 0.02)) {
+      for (const it of g.items) { changes[it.key] = { original_url: it.url, status: "verified", verified_url: fresh.verified_url, http_status: fresh.http_status, response_ms: fresh.response_ms, reason: null, checked_at: fresh.checked_at, attempts: 0, next_attempt_at: null, embed: fresh.embed || null, embed_reason: fresh.embed_reason || null }; reused += 1; }
+      spend(tick, 0.02);
+    } else pending.push(g);
+  }
+  // Hero imports only keep a CPU/subrequest reserve when they have not run in this tick and still have work to do.
+  const heroNeedsReserve = !tick.heroRan && tick.heroWanted !== false;
+  const available = Math.max(0, fetchesLeft(tick));
+  const heroReserve = heroNeedsReserve ? Math.min(tick.limits.heroBatch * 4, Math.floor(available * 0.4)) : 0;
+  const byFetch = Math.floor((available - heroReserve) / 2);
+  const cpuReserve = heroNeedsReserve ? COST.heroItem * Math.min(1, tick.limits.heroBatch) : 0;
+  const byCpu = Number.isFinite(tick.limits.cpuBudgetMs) ? Math.floor(Math.max(0, tick.limits.cpuBudgetMs - tick.cpu - indexCommitCost(tick, KEYS.verifyIndex) - cpuReserve) / COST.verifyLink) : Infinity;
+  const byStorage = Math.floor(storageLeft(tick) / 2) - 20;
+  const limit = Math.max(0, Math.min(tick.limits.verifyBatch, byFetch, byCpu, byStorage));
+  const batch = pending.slice(0, limit);
+  // Anti-starvation: with room for 3+, the last slot goes to the longest-waiting group further down the order.
+  if (batch.length >= 3 && pending.length > batch.length) {
+    let oldest = pending[batch.length];
+    for (const g of pending.slice(batch.length)) if ((g.lastTry || g.updated || 0) < (oldest.lastTry || oldest.updated || 0)) oldest = g;
+    batch[batch.length - 1] = oldest;
+  }
+  const limitBy = limit === tick.limits.verifyBatch ? "batch-limit" : limit === byCpu ? "cpu-budget" : limit === byFetch ? "subrequest-budget" : "storage-budget";
+  tick.result.verifyLimit = limit;
+  tick.result.verifyStop = pending.length > batch.length ? limitBy : (pending.length ? "batch-complete" : "reused-only");
+  let ok = 0, fail = 0, cut = false;
+  await runPool(batch, 4, async (g) => {
+    if (Date.now() > tick.deadline - 4000) { cut = true; return; }
+    const check = await verifyHttpsLanding(g.url, env);
     spend(tick, COST.verifyLink);
-    const at = new Date().toISOString();
-    const record = {
-      task_id: item.task.id, market: item.market, original_url: item.url, https_candidate: httpsCandidateFrom(item.url, env),
-      status: check.verified ? "verified" : (prevAttempts + 1 >= VERIFY_BACKOFF_MS.length + 1 ? "failed" : "retry"),
-      verified_url: check.verified ? check.url : null, http_status: check.responseStatus || null, response_ms: check.responseMs === undefined ? null : check.responseMs,
-      reason: check.verified ? null : check.reason || "UNREACHABLE", checked_at: at, attempts: check.verified ? 0 : prevAttempts + 1,
-      next_attempt_at: check.verified ? null : new Date(Date.now() + (prevAttempts + 1 >= VERIFY_BACKOFF_MS.length + 1 ? failedRecheckMs(env) : VERIFY_BACKOFF_MS[Math.min(prevAttempts, VERIFY_BACKOFF_MS.length - 1)])).toISOString(),
-      embed: check.embed || null, embed_reason: check.embedReason || null
-    };
-    await writeJson(bucket, `verification/${item.task.id}/${item.market}.json`, record);
-    const was = item.rec && item.rec.original_url === item.url ? item.rec.status : null;
-    if (was === "verified" && record.status !== "verified") note(tick, { kind: "availability_lost", task_id: item.task.id, market: item.market, reason: record.reason });
-    else if ((was === "failed" || was === "retry") && record.status === "verified") note(tick, { kind: "availability_restored", task_id: item.task.id, market: item.market });
-    changes[key] = { original_url: record.original_url, status: record.status, verified_url: record.verified_url, http_status: record.http_status, response_ms: record.response_ms, reason: record.reason, checked_at: at, attempts: record.attempts, next_attempt_at: record.next_attempt_at, embed: record.embed, embed_reason: record.embed_reason };
+    if (check.verified) ok += 1; else fail += 1;
+    for (const it of g.items) {
+      const prevAttempts = it.rec && it.rec.original_url === it.url && !it.rec.retry_requested ? it.rec.attempts || 0 : 0;
+      const failedNow = prevAttempts + 1 >= VERIFY_BACKOFF_MS.length + 1;
+      const at = new Date().toISOString();
+      const record = {
+        task_id: it.task.id, market: it.market, original_url: it.url, https_candidate: httpsCandidateFrom(it.url, env),
+        status: check.verified ? "verified" : (failedNow ? "failed" : "retry"),
+        verified_url: check.verified ? check.url : null, http_status: check.responseStatus || null, response_ms: check.responseMs === undefined ? null : check.responseMs,
+        reason: check.verified ? null : check.reason || "UNREACHABLE", category: check.verified ? null : failureCategory(check.reason || "UNREACHABLE"),
+        checked_at: at, attempts: check.verified ? 0 : prevAttempts + 1,
+        next_attempt_at: check.verified ? null : new Date(Date.now() + (failedNow ? failedRecheckMs(env) : VERIFY_BACKOFF_MS[Math.min(prevAttempts, VERIFY_BACKOFF_MS.length - 1)])).toISOString(),
+        embed: check.embed || null, embed_reason: check.embedReason || null
+      };
+      await writeJson(bucket, `verification/${it.task.id}/${it.market}.json`, record);
+      const was = it.rec && it.rec.original_url === it.url ? it.rec.status : null;
+      if (was === "verified" && record.status !== "verified") note(tick, { kind: "availability_lost", task_id: it.task.id, market: it.market, reason: record.reason });
+      else if ((was === "failed" || was === "retry") && record.status === "verified") note(tick, { kind: "availability_restored", task_id: it.task.id, market: it.market });
+      changes[it.key] = { original_url: record.original_url, status: record.status, verified_url: record.verified_url, http_status: record.http_status, response_ms: record.response_ms, reason: record.reason, checked_at: at, attempts: record.attempts, next_attempt_at: record.next_attempt_at, embed: record.embed, embed_reason: record.embed_reason };
+    }
   });
+  if (cut) tick.result.verifyStop = "deadline";
   tick.result.verified = Object.keys(changes).length;
+  tick.result.verifyOk = ok; tick.result.verifyFail = fail; tick.result.verifyReused = reused; tick.result.verifyRequests = batch.length;
   if (Object.keys(changes).length) spend(tick, indexCommitCost(tick, KEYS.verifyIndex));
   const committed = await commitIndex(bucket, KEYS.verifyIndex, changes, env, index);
   if (committed) tick.vIndex = committed;
@@ -1940,15 +2053,29 @@ async function storeHeroImage(env, bucket, taskId, market, imageUrl, websiteUrl,
   return saveHeroBytes(env, bucket, bytes, taskId, market, finalUrl || imageUrl, websiteUrl, method, prev, repair);
 }
 const HERO_RETRY_MS = [30 * 60000, 6 * 3600000, 24 * 3600000];
+/* Confidence model (0–1). Images stored before 2.3.3 get the value implied by the rule that selected them. */
+const HERO_CONF = { "builder-hero-slot": 0.95, "dominant-hero": 0.75, "first-large-image": 0.6, "single-candidate": 0.55, "open-graph-only": 0.4, "alternate-candidate": 0.3, "same-creative": 0.7, "legacy-import": 0.5 };
+const HERO_STORE_MIN = 0.5, HERO_REPLACE_MIN = 0.8;
+function heroIsManual(e) { return Boolean(e && (e.manual || /^admin-/.test(String(e.method || "")))); }
+function heroConfidence(e) {
+  if (!e) return 0;
+  if (heroIsManual(e)) return 1;
+  if (typeof e.confidence === "number") return e.confidence;
+  const m = String(e.method || "").replace(/^auto:/, "");
+  return HERO_CONF[m] !== undefined ? HERO_CONF[m] : 0.5;
+}
+function heroWeak(e) { return Boolean(e && e.state === "available" && !heroIsManual(e) && (e.suspect || heroConfidence(e) < HERO_REPLACE_MIN)); }
 function heroDue(entry, url, now, env) {
   if (!entry) return true;
   if (entry.retry_requested) return true;
   if (entry.website_url && entry.website_url !== url) return true;
-  if (entry.state === "available") return now - Date.parse(entry.checked_at || entry.updated_at || 0) > 7 * 24 * 3600000;
-  // Ambiguous pages wait for the administrator, but are re-analysed automatically every HERO_REVIEW_RECHECK_DAYS
-  // (default 14) in case the page gained a clear hero slot; the stored candidates stay available for manual choice.
+  if (entry.state === "available") {
+    if (heroIsManual(entry)) return false;                     // administrator choices are never re-extracted (missing objects are still repaired)
+    if (!entry.assessed_at && heroWeak(entry)) return true;    // images chosen by weaker rules are reassessed (rotating, batch-limited)
+    const days = heroWeak(entry) ? numEnv(env || {}, "HERO_REASSESS_WEAK_DAYS", 7, 1, 90) : numEnv(env || {}, "HERO_REASSESS_DAYS", 21, 1, 180);
+    return now - Date.parse(entry.assessed_at || entry.checked_at || entry.updated_at || 0) > days * 86400000;
+  }
   if (entry.state === "review") return now - Date.parse(entry.checked_at || 0) > numEnv(env || {}, "HERO_REVIEW_RECHECK_DAYS", 14, 1, 90) * 86400000;
-  // "Unavailable" is never permanent: rechecked on a bounded schedule (weekly by default, configurable HERO_UNAVAILABLE_RECHECK_DAYS).
   if (entry.state === "unavailable") return now - Date.parse(entry.checked_at || 0) > numEnv(env || {}, "HERO_UNAVAILABLE_RECHECK_DAYS", 3, 1, 30) * 86400000;
   if (entry.state === "importing") return !entry.claimed_at || now - Date.parse(entry.claimed_at) > 10 * 60000;
   return entry.next_attempt_at ? Date.parse(entry.next_attempt_at) <= now : true;
@@ -1964,11 +2091,7 @@ async function heroPhase(tick) {
   spend(tick, data.tasks.length * 2 * COST.queueScan);
   const viewed = await loadPriorityKeys(tick);
   const repair = tick.repairKeys || new Set();
-  // 2.3.2: proactive R2 reconciliation — verify a few stored "available" records actually have their object in R2.
-  // Missing objects are queued for repair immediately (no admin action needed) and the repair list persists for next run.
-  // Fairness: a rotating cursor (state/priority.json → reconcileCursor) walks every stored asset in key order, a few
-  // per run, so each one is eventually checked instead of the same few records being re-checked. 4 HEAD calls per run
-  // on Free, 12 on Paid — well inside the per-invocation R2 budget.
+  // Rotating R2 reconciliation (state/priority.json → reconcileCursor): a few stored assets per run, every one eventually.
   if (canSpend(tick, 0.3) && storageLeft(tick) > 60) {
     const keysSorted = Object.keys(index.entries || {}).filter((k) => { const e = index.entries[k]; return e && e.state === "available" && e.key && !repair.has(k); }).sort();
     if (keysSorted.length) {
@@ -1980,14 +2103,11 @@ async function heroPhase(tick) {
       const batch = [];
       for (let i = 0; i < Math.min(per, keysSorted.length); i += 1) batch.push(keysSorted[(start + i) % keysSorted.length]);
       const missingFound = [];
-      for (const k of batch) {
-        try { const head = await bucket.head(index.entries[k].key); if (!head) missingFound.push(k); } catch (err) {}
-      }
+      for (const k of batch) { try { const head = await bucket.head(index.entries[k].key); if (!head) missingFound.push(k); } catch (err) {} }
       const nextCursor = batch[batch.length - 1];
       await updateJson(bucket, KEYS.priority, () => ({ items: [], repair: [] }), (doc) => {
-        doc.repair = doc.repair || [];
         const now2 = Date.now();
-        doc.repair = doc.repair.filter((x) => now2 - x.at < 24 * 3600000);
+        doc.repair = (doc.repair || []).filter((x) => now2 - x.at < 24 * 3600000);
         missingFound.forEach((k) => { if (!doc.repair.some((x) => x.key === k)) doc.repair.push({ key: k, at: now2 }); });
         doc.repair = doc.repair.slice(-40);
         doc.reconcileCursor = nextCursor;
@@ -2001,92 +2121,124 @@ async function heroPhase(tick) {
   }
   const due = [];
   for (const task of data.tasks) {
-    if (!eligible.has(String(task.status).toUpperCase())) continue;
+    const st = normStatus(task.status);
+    if (!eligible.has(st) || isUnbuiltStatus(task.status)) continue;
     for (const market of ["MY", "SG"]) {
       const url = marketUrl(task, market);
       if (!url) continue;
       const key = `${task.id}::${market}`;
       const entry = index.entries[key];
       const isRepair = repair.has(key);
-      if (!isRepair && !heroDue(entry, url, now, env)) continue;          // cheap check first; most links are settled
+      if (!isRepair && !heroDue(entry, url, now, env)) continue;
       const verify = verificationView(task, market, vIndex, env);
-      if (verify.https_url) due.push({ task, market, url, landing: verify.https_url, entry, repair: isRepair, priority: isRepair || viewed.has(key) ? -1 : priorityOf(task.status, task.updated_ms) });
+      if (!verify.https_url) continue;
+      const hasImage = entry && entry.state === "available" && entry.key && (!entry.website_url || entry.website_url === url);
+      // 0 viewed/repair · 1 RUNNING without image · 2 RUNNING low-confidence image · 3 READY without · 4 PAUSE without ·
+      // 5 other built without · 6 READY/PAUSE/other low-confidence · 7 periodic reassessment of confident images
+      let cls;
+      if (isRepair || viewed.has(key)) cls = 0;
+      else if (!hasImage) cls = st === "RUNNING" ? 1 : st === "READY" ? 3 : st === "PAUSE" ? 4 : 5;
+      else if (heroWeak(entry)) cls = st === "RUNNING" ? 2 : 6;
+      else cls = 7;
+      due.push({ task, market, url, landing: verify.https_url, entry, repair: isRepair, cls, recent: st === "RUNNING" && task.updated_ms && now - task.updated_ms < 7 * 86400000 ? 0 : 1, last: entry ? Date.parse(entry.assessed_at || entry.checked_at || 0) || 0 : 0 });
     }
   }
-  // Order: viewed/repair records, recently updated RUNNING, RUNNING without an image, READY, PAUSE, others; first imports
-  // before periodic rechecks of images that already exist.
-  const hasImage = (e) => (e && e.state === "available" ? 1 : 0);
-  due.sort((a, b) => a.priority - b.priority || hasImage(a.entry) - hasImage(b.entry) || (a.entry ? 1 : 0) - (b.entry ? 1 : 0) || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
-  // Each import: Luxana page data (1), landing HTML fallback (1), image (1), plus an approved redirect hop.
+  due.sort((a, b) => a.cls - b.cls || a.recent - b.recent || (a.entry ? 1 : 0) - (b.entry ? 1 : 0) || a.last - b.last || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
   const byCpu = Number.isFinite(tick.limits.cpuBudgetMs) ? Math.floor(Math.max(0, tick.limits.cpuBudgetMs - tick.cpu - indexCommitCost(tick, KEYS.heroIndex)) / COST.heroItem) : Infinity;
   const limit = Math.max(0, Math.min(tick.limits.heroBatch, Math.floor(fetchesLeft(tick) / 4), byCpu, Math.floor(storageLeft(tick) / 12)));
-  const batch = due.slice(0, limit);
+  // MY and SG pointing at the very same website: import once in this batch and share the stored file with the other market.
+  const batch = [], dups = [], seenSite = new Map();
+  for (const it of due.slice(0, limit)) { const sk = it.task.id + "|" + it.url; if (seenSite.has(sk)) dups.push({ item: it, of: seenSite.get(sk) }); else { seenSite.set(sk, it); batch.push(it); } }
   tick.result.heroBacklog = due.length;
+  tick.result.heroBacklogMissing = due.filter((d) => d.cls <= 1 || (d.cls >= 3 && d.cls <= 5)).length;
   if (!batch.length) return;
   const changes = {};
+  let replaced = 0, reused = 0;
+  const mapCands = (list) => list.slice(0, 6).map((c) => ({ url: c.url, label: c.label, score: c.score, width: c.width, height: c.height, kind: c.kind }));
   await runPool(batch, 2, async (item) => {
     if (Date.now() > tick.deadline - 5000) return;
     const key = `${item.task.id}::${item.market}`;
-    // A stored, valid image is always "prev": a requested retry or a temporary source failure must never make a card
-    // lose its genuine image. Only a changed website link detaches the old record from this URL.
+    const other = item.market === "MY" ? "SG" : "MY";
     const sameSite = item.entry && (!item.entry.website_url || item.entry.website_url === item.url);
     const prev = item.entry && sameSite && (item.entry.state === "available" || !item.entry.retry_requested) ? item.entry : null;
+    const keepImage = prev && prev.state === "available" && prev.key ? prev : null;
+    const manualOld = item.entry && item.entry.state === "available" && item.entry.key && heroIsManual(item.entry) ? item.entry : null;
     const attempts = prev && prev.state !== "available" ? prev.attempts || 0 : 0;
+    const stamp = new Date().toISOString();
     try {
       const page = await loadLandingMarkup(item.landing, env, tick);
-      page.finalUrl = page.baseUrl;
       const candidates = extractHeroCandidates(page.html, page.baseUrl, env);
       spend(tick, COST.heroItem);
       const choice = chooseHero(candidates);
-      if (choice.decision === "auto") {
-        if (prev && prev.state === "available" && prev.source_url === choice.pick.url && prev.key && !item.repair) {
-          changes[key] = Object.assign({}, prev, { checked_at: new Date().toISOString(), website_url: item.url });
-          return;
+      const conf = choice.decision === "auto" ? choice.confidence || 0 : 0;
+      if (manualOld) {   // administrator choice: never replaced automatically; flagged when the website link changed
+        changes[key] = Object.assign({}, manualOld, { checked_at: stamp, assessed_at: stamp, website_url: item.url, retry_requested: false, suspect: Boolean(item.entry.website_url && item.entry.website_url !== item.url) });
+        return;
+      }
+      if (choice.decision === "auto" && keepImage && keepImage.source_url === choice.pick.url && !item.repair) {
+        changes[key] = Object.assign({}, keepImage, { checked_at: stamp, assessed_at: stamp, website_url: item.url, confidence: Math.max(heroConfidence(keepImage), conf), suspect: false, retry_requested: false });
+        return;
+      }
+      const canReplace = !keepImage || item.repair || (conf >= HERO_REPLACE_MIN && conf > heroConfidence(keepImage));
+      if (choice.decision === "auto" && conf >= HERO_STORE_MIN && canReplace) {
+        const oe = changes[`${item.task.id}::${other}`] || index.entries[`${item.task.id}::${other}`];
+        let stored = null;
+        if (oe && oe.state === "available" && oe.key && oe.source_url === choice.pick.url && !(item.repair && keepImage && oe.key === keepImage.key)) {
+          // MY and SG show the very same source image: reuse the stored file (no second download, no duplicate object).
+          stored = Object.assign({}, oe, { website_url: item.url, checked_at: stamp, assessed_at: stamp, shared_from: other, attempts: 0, reason: null, next_attempt_at: null, suspect: false, manual: false, retry_requested: false, method: "auto:" + choice.rule, confidence: conf, previous_key: null });
+          reused += 1;
+        } else {
+          // Same creative in another size/format may be tried when the chosen file itself cannot be downloaded.
+          const stem = heroStem(choice.pick.url);
+          const toTry = [choice.pick].concat(candidates.filter((c) => c.url !== choice.pick.url && heroStem(c.url) === stem).slice(0, 2));
+          const errs = [];
+          for (const cand of toTry) {
+            if (errs.length && fetchesLeft(tick) < 6) break;
+            try { stored = await storeHeroImage(env, bucket, item.task.id, item.market, cand.url, item.url, "auto:" + (cand === choice.pick ? choice.rule : "same-creative"), keepImage, item.repair); break; }
+            catch (e2) { errs.push(e2 instanceof WorkerError ? e2.code : "IMPORT_FAILED"); }
+          }
+          if (!stored) throw new WorkerError(502, errs[0] || "IMPORT_FAILED", "Hero image download failed.");
+          stored.confidence = conf; stored.assessed_at = stamp; stored.suspect = false; stored.manual = false; stored.retry_requested = false;
         }
-        // 2.3.2: multi-method recovery — if the top choice fails to download or is invalid bytes, try the next best
-        // candidates (up to 3 total per run, within subrequest budget) before marking the product as failing.
-        const toTry = [choice.pick].concat(candidates.filter((c) => c.url !== choice.pick.url && !c.heroSlot).slice(0, 2));
-        const errs = [];
-        let storedOk = null, storedPick = null;
-        for (const cand of toTry) {
-          if (errs.length && fetchesLeft(tick) < 6) break;
-          try {
-            const s2 = await storeHeroImage(env, bucket, item.task.id, item.market, cand.url, item.url, "auto:" + (cand === choice.pick ? choice.rule : "alternate-candidate"), prev, item.repair);
-            storedOk = s2; storedPick = cand; break;
-          } catch (e2) { errs.push(e2 instanceof WorkerError ? e2.code : "IMPORT_FAILED"); }
-        }
-        if (storedOk) {
-          storedOk.landing_url = page.finalUrl;
-          storedOk.markup_source = page.source;
-          storedOk.slot = storedPick.slot || null;
-          changes[key] = storedOk;
-          return;
-        }
-        if (errs.length) {
-          const err = new WorkerError(502, errs[0], "Candidate image downloads failed.");
-          throw err;
-        }
+        stored.landing_url = page.baseUrl; stored.markup_source = page.source; stored.slot = choice.pick.slot || null;
+        if (keepImage && keepImage.key && keepImage.key !== stored.key) { stored.previous_key = keepImage.key; replaced += 1; }   // earlier file stays in R2
+        changes[key] = stored;
+        return;
+      }
+      if (keepImage) {
+        // Keep the stored image; flag it for administrator review when the page no longer confirms it.
+        const stillOnPage = Boolean(keepImage.source_url) && candidates.some((c) => c.url === keepImage.source_url);
+        const different = choice.decision === "auto" && choice.pick.url !== keepImage.source_url;
+        const suspect = !stillOnPage || heroConfidence(keepImage) < HERO_STORE_MIN || (different && heroConfidence(keepImage) < HERO_REPLACE_MIN);
+        changes[key] = Object.assign({}, keepImage, { checked_at: stamp, assessed_at: stamp, website_url: item.url, suspect, retry_requested: false, candidates: suspect ? mapCands(choice.candidates || candidates) : null });
+        return;
       }
       const nextAttempts = attempts + 1;
-      const reason = choice.decision === "none" ? (page.empty ? "PAGE_DATA_EMPTY" : "NO_CANDIDATES") : "AMBIGUOUS";
+      const reason = choice.decision === "none" ? (page.empty ? "PAGE_DATA_EMPTY" : "NO_CANDIDATES") : choice.decision === "auto" ? "LOW_CONFIDENCE" : "AMBIGUOUS";
       const exhausted = nextAttempts >= 2;
-      const keepImage = prev && prev.state === "available" ? prev : null;
-      changes[key] = keepImage ? Object.assign({}, keepImage, { checked_at: new Date().toISOString(), website_url: item.url }) : {
-        state: exhausted ? (reason === "AMBIGUOUS" ? "review" : "unavailable") : "pending", reason, attempts: nextAttempts, website_url: item.url, landing_url: page.finalUrl, markup_source: page.source, excluded: candidates.excluded || 0,
-        candidates: (choice.candidates || candidates).slice(0, 6).map((c) => ({ url: c.url, label: c.label, score: c.score, width: c.width, height: c.height, kind: c.kind })),
-        checked_at: new Date().toISOString(), next_attempt_at: exhausted ? null : new Date(Date.now() + HERO_RETRY_MS[Math.min(attempts, HERO_RETRY_MS.length - 1)]).toISOString()
+      changes[key] = {
+        state: exhausted ? (reason === "AMBIGUOUS" || reason === "LOW_CONFIDENCE" ? "review" : "unavailable") : "pending", reason, attempts: nextAttempts, website_url: item.url, landing_url: page.baseUrl, markup_source: page.source, excluded: candidates.excluded || 0,
+        candidates: mapCands(choice.candidates || candidates),
+        checked_at: stamp, next_attempt_at: exhausted ? null : new Date(Date.now() + HERO_RETRY_MS[Math.min(attempts, HERO_RETRY_MS.length - 1)]).toISOString()
       };
     } catch (err) {
+      const code = err instanceof WorkerError ? err.code : "IMPORT_FAILED";
+      const keep = keepImage || manualOld;
+      if (keep) { changes[key] = Object.assign({}, keep, { checked_at: stamp, assessed_at: stamp, retry_requested: false }); return; }   // genuine image preserved while the site/CDN is down
       const nextAttempts = attempts + 1;
       const exhausted = nextAttempts >= 3;
-      const keepImage = prev && prev.state === "available" ? prev : null;
-      changes[key] = keepImage ? Object.assign({}, keepImage, { checked_at: new Date().toISOString() }) : {
-        state: exhausted ? "unavailable" : "pending", reason: err instanceof WorkerError ? err.code : "IMPORT_FAILED", attempts: nextAttempts, website_url: item.url,
-        checked_at: new Date().toISOString(), next_attempt_at: exhausted ? null : new Date(Date.now() + HERO_RETRY_MS[Math.min(attempts, HERO_RETRY_MS.length - 1)]).toISOString()
-      };
+      changes[key] = { state: exhausted ? "unavailable" : "pending", reason: code, attempts: nextAttempts, website_url: item.url, checked_at: stamp, next_attempt_at: exhausted ? null : new Date(Date.now() + HERO_RETRY_MS[Math.min(attempts, HERO_RETRY_MS.length - 1)]).toISOString() };
     }
   });
+  for (const d of dups) {
+    const src = changes[`${d.of.task.id}::${d.of.market}`];
+    if (!src || src.state !== "available" || !src.key || (d.item.entry && heroIsManual(d.item.entry))) continue;
+    changes[`${d.item.task.id}::${d.item.market}`] = Object.assign({}, src, { website_url: d.item.url, shared_from: d.of.market, previous_key: null, candidates: null });
+    reused += 1;
+  }
   tick.result.heroes = Object.keys(changes).length;
+  if (replaced) tick.result.heroReplaced = replaced;
+  if (reused) tick.result.heroReused = reused;
   for (const k of Object.keys(changes)) {
     const c = changes[k], before = index.entries[k];
     if (c && (c.state === "review" || c.state === "unavailable") && (!before || before.state !== c.state)) note(tick, { kind: "hero_attention", task_id: k.split("::")[0], market: k.split("::")[1], state: c.state, reason: c.reason || null });
@@ -2094,10 +2246,9 @@ async function heroPhase(tick) {
   const repaired = batch.filter((b) => b.repair && changes[`${b.task.id}::${b.market}`]).map((b) => `${b.task.id}::${b.market}`);
   if (repaired.length) await updateJson(bucket, KEYS.priority, () => ({ items: [], repair: [] }), (doc) => { doc.repair = (doc.repair || []).filter((x) => repaired.indexOf(x.key) < 0); return true; });
   if (Object.keys(changes).length) spend(tick, indexCommitCost(tick, KEYS.heroIndex));
-  // Review candidates are stored per item (admin review), not in the index.
   for (const k of Object.keys(changes)) {
     const c = changes[k];
-    if (c && c.candidates && c.candidates.length) { await writeJson(bucket, `state/hero-review/${k.replace("::", "-")}.json`, { candidates: c.candidates, checked_at: c.checked_at || null }); }
+    if (c && c.candidates && c.candidates.length) await writeJson(bucket, `state/hero-review/${k.replace("::", "-")}.json`, { candidates: c.candidates, checked_at: c.checked_at || null });
     if (c) delete c.candidates;
   }
   const committed = await commitIndex(bucket, KEYS.heroIndex, changes, env, index);
@@ -2355,11 +2506,17 @@ function runTick(env, opts) {
       // 3. Background queues: HTTPS verification, then hero images.
       if (!opts.syncOnly && merged.dataVersion && canSpend(tick, 1.0)) {
         // On the free profile the two queues take turns going first, so neither starves the other.
-        const heroFirst = limits.mode === "free" && ((tick.meta.queueTurn || 0) % 2 === 1);
-        tick.metaPatch.queueTurn = (tick.meta.queueTurn || 0) + 1;
-        if (heroFirst) { try { await heroPhase(tick); } catch (err) { tick.result.heroError = err instanceof WorkerError ? err.code : String(err && err.message || err); } }
+        // Verification feeds hero import and publication: while RUNNING links still wait for a check, hero imports go
+        // first only on every third free run (otherwise every other run) and get no reserve on verification-first runs.
+        const lastRun = (tick.meta && tick.meta.lastTick) || {};
+        const turn = tick.meta.queueTurn || 0;
+        const verifyHeavy = (lastRun.verifyBacklogRunning || 0) > 0;
+        const heroFirst = limits.mode === "free" && (verifyHeavy ? turn % 3 === 2 : turn % 2 === 1);
+        tick.metaPatch.queueTurn = turn + 1;
+        tick.heroWanted = !(verifyHeavy && limits.mode === "free") && !(lastRun.heroBacklog === 0 && turn % 6 !== 0);
+        if (heroFirst) { tick.heroRan = true; try { await heroPhase(tick); } catch (err) { tick.result.heroError = err instanceof WorkerError ? err.code : String(err && err.message || err); } }
         try { await verificationPhase(tick); } catch (err) { tick.result.verifyError = err instanceof WorkerError ? err.code : String(err && err.message || err); }
-        if (!heroFirst && canSpend(tick, COST.heroItem)) try { await heroPhase(tick); } catch (err) { tick.result.heroError = err instanceof WorkerError ? err.code : String(err && err.message || err); }
+        if (!heroFirst && canSpend(tick, COST.heroItem)) { tick.heroRan = true; try { await heroPhase(tick); } catch (err) { tick.result.heroError = err instanceof WorkerError ? err.code : String(err && err.message || err); } }
       }
       // 4. Views not finished in step 2 (budget) continue with whatever budget is left.
       await viewsPhase(tick, { reason: "data" });
@@ -2371,19 +2528,19 @@ function runTick(env, opts) {
       }
       try { await flushNotifications(tick); } catch (err) {}
       try { await recordThroughput(tick); } catch (err) {}
-      // 2.3.2 Public customer feed (automatic RUNNING policy) — runs after queues and reuses their in-memory indexes,
-      // so it never steals background hero/HTTPS recovery budget on Workers Free.
+      // Public customer feed (automatic RUNNING policy, explicit opt-in). Status/link/domain changes publish at once;
+      // verification and hero progress alone are folded in at most every 10 minutes on Free.
       try {
         const pubMeta = Object.assign({}, tick.meta || {}, tick.metaPatch || {});
-        const sv = tick.metaPatch.stateVersion || pubMeta.stateVersion || "0";
-        const pubSig = (pubMeta.dataVersion || "") + "|" + sv + "|" + domainState.version + "|" + publicPolicyVer(env);
-        if (pubMeta.publicSig !== pubSig) {
-          if (limits.mode === "paid" || opts.queuesOnly || canSpend(tick, 1.4)) {
-            await publicPhase(tick, opts);
-            tick.metaPatch.publicSig = pubSig;
-          }
-        } else if (pubMeta.publicSig === "disabled" || publicPolicyVer(env) === "0") {
-          tick.metaPatch.publicSig = "disabled";
+        if (!publicEnabled(env)) {
+          if (pubMeta.publicSig !== "off") { await clearPublicFeed(tick); tick.metaPatch.publicSig = "off"; }
+        } else {
+          const structural = (pubMeta.dataVersion || "") + "|" + domainState.version;
+          const pubSig = structural + "|" + (tick.metaPatch.stateVersion || pubMeta.stateVersion || "0");
+          const prevStructural = String(pubMeta.publicSig || "").split("|").slice(0, 2).join("|");
+          const lastAt = pubMeta.publicUpdatedAt ? Date.parse(pubMeta.publicUpdatedAt) : 0;
+          const due = pubMeta.publicSig !== pubSig && (structural !== prevStructural || limits.mode === "paid" || Date.now() - lastAt >= 10 * 60000);
+          if (due && (limits.mode === "paid" || opts.queuesOnly || canSpend(tick, 0.9))) { await publicPhase(tick, opts); tick.metaPatch.publicSig = pubSig; }
         }
       } catch (err) { tick.result.publicError = err instanceof WorkerError ? err.code : String(err && err.message || err); }
       tick.metaPatch.lastTickAt = new Date().toISOString();
@@ -2474,6 +2631,7 @@ async function handleHeroUpload(request, env, ctx) {
   const hIndex = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero");
   const prev = hIndex.entries ? hIndex.entries[`${task.id}::${market}`] : null;
   const stored = await saveHeroBytes(env, bucket, bytes, task.id, market, "", marketUrl(task, market), label, prev, false, "task");
+  stored.manual = true; stored.confidence = 1; stored.assessed_at = stored.checked_at;
   await commitIndex(bucket, KEYS.heroIndex, { [`${task.id}::${market}`]: stored }, env);
   memoClear("idx:");
   await rebuildViewsLater(env, ctx);
@@ -2521,80 +2679,93 @@ async function handleHeroRetryOne(request, env, ctx) {
 function publicEnabled(env) { return /^(1|true|yes|on)$/i.test(String(env.PUBLIC_AUTO_PUBLISH === undefined ? "" : env.PUBLIC_AUTO_PUBLISH).trim()); }
 function publicPolicyVer(env) { return publicEnabled(env) ? "1" : "0"; }
 async function publicPid(id) { return "p" + (await sha("plnt-public-232:" + String(id))).slice(0, 18); }
+/* One publication rule, shared by the public feed and the administrator diagnostics. */
+function publicationDecision(t, vIndex, env) {
+  if (normStatus(t.status) !== "RUNNING") return { publish: false, reason: "not_running", markets: {}, states: {} };
+  const markets = {}, states = {};
+  let links = 0, approved = 0, pending = 0, retry = 0, invalid = 0, domPending = 0;
+  for (const m of ["MY", "SG"]) {
+    const url = marketUrl(t, m);
+    if (!url) { if (t[(m === "SG" ? "sg" : "my") + "_link_invalid"]) invalid += 1; continue; }
+    links += 1;
+    const ds = domainStateOf(url, env);
+    if (ds === "blocked") { states[m] = { status: "domain_blocked" }; continue; }
+    if (ds !== "approved") { domPending += 1; states[m] = { status: "domain_pending" }; continue; }
+    approved += 1;
+    const v = verificationView(t, m, vIndex, env);
+    states[m] = v;
+    if (v.status === "verified" && v.https_url) markets[m] = v.https_url;
+    else if (v.status === "retry") retry += 1;
+    else if (v.status !== "failed") pending += 1;
+  }
+  if (Object.keys(markets).length) return { publish: true, reason: "published", markets, states };
+  let reason;
+  if (!links) reason = invalid ? "invalid_link" : "no_link";
+  else if (!approved) reason = domPending ? "domain_pending" : "domain_blocked";
+  else if (pending) reason = "verification_pending";
+  else if (retry) reason = "verification_retry";
+  else reason = "website_failed";
+  return { publish: false, reason, markets, states };
+}
+async function clearPublicFeed(tick) {
+  const cur = await readJson(tick.bucket, KEYS.publicCatalogue);
+  if (!cur.data || cur.data.enabled !== false || (cur.data.products || []).length) await writeJson(tick.bucket, KEYS.publicCatalogue, { schema: 1, enabled: false, updatedAt: new Date().toISOString(), products: [] });
+  await writeJson(tick.bucket, KEYS.publicImages, { schema: 1, updatedAt: new Date().toISOString(), images: {} });
+}
 async function publicPhase(tick, opts) {
   const env = tick.env, bucket = tick.bucket;
   const meta = Object.assign({}, tick.meta || {}, tick.metaPatch || {});
-  if (!meta.dataVersion || !publicEnabled(env)) {
-    // Policy disabled or no snapshot: clear the published feed so nothing stays publicly visible by accident.
-    if (!publicEnabled(env)) {
-      const cur = await readJson(bucket, KEYS.publicCatalogue);
-      if (cur.data && cur.data.products && cur.data.products.length) await writeJson(bucket, KEYS.publicCatalogue, { schema: 1, enabled: false, updatedAt: new Date().toISOString(), products: [] });
-      await writeJson(bucket, KEYS.publicImages, { schema: 1, updatedAt: new Date().toISOString(), images: {} });
-      tick.metaPatch.publicSig = "disabled";
-    }
-    return;
-  }
-  // Eligibility (RUNNING / PAUSE / KILL …) always comes from the CURRENT work list (state/links.json), which is
-  // rewritten by every data commit — incremental or full. The role view can lag behind on Workers Free, so it is
-  // used only to look up display names and categories, never to decide whether a product is published.
+  if (!meta.dataVersion) return;
+  // Eligibility always comes from the CURRENT work list (state/links.json, rewritten by every data commit).
   const links = await loadLinks(tick);
   if (!links || !Array.isArray(links.items)) return;
-  const current = linkTasks(links);
-  const runningIds = current.filter((t) => normStatus(t.status) === "RUNNING" && (t.my_link || t.sg_link));
+  const running = linkTasks(links).filter((t) => normStatus(t.status) === "RUNNING");
   const vIndex = tick.vIndex || await loadIndex(bucket, KEYS.verifyIndex, tick, env);
   tick.vIndex = vIndex;
   const hIndex = tick.hIndex || await loadHeroIndex(bucket, tick);
   tick.hIndex = hIndex;
-  const names = {};
-  const viewObj = runningIds.length ? await bucket.get("snapshot/views/admin.json") : null;
-  if (viewObj) {
-    const text = await viewObj.text();
-    spend(tick, 0.35 + (text.length / 1024) * 0.00012);
-    const want = new Set(runningIds.map((t) => t.id));
-    try { ((JSON.parse(text) || {}).tasks || []).forEach((it) => { if (want.has(it.id)) names[it.id] = { name: it.name, niche: it.niche }; }); } catch (err) {}
+  // Display names come from a small names file (RUNNING tasks only). It is refreshed from the admin view only when that
+  // view changed and the run has budget for it — the full view is never parsed on every run.
+  const namesRead = await readJson(bucket, KEYS.publicNames);
+  spend(tick, namesRead.kb * COST.parsePerKB);
+  let names = (namesRead.data && namesRead.data.names) || null;
+  const adminVersion = (meta.viewVersions && meta.viewVersions.admin) || meta.version || null;
+  const missing = running.some((t) => !(names && names[t.id]));
+  if (!names || (missing && namesRead.data.viewVersion !== adminVersion)) {
+    const sizeKb = ((meta.viewSizes && meta.viewSizes.admin) || 600 * 1024) / 1024;
+    if (tick.limits.mode === "paid" || opts && opts.queuesOnly || canSpend(tick, sizeKb * COST.parsePerKB + 0.3)) {
+      const viewObj = await bucket.get("snapshot/views/admin.json");
+      if (viewObj) {
+        const text = await viewObj.text();
+        spend(tick, (text.length / 1024) * COST.parsePerKB + 0.2);
+        const want = new Set(running.map((t) => t.id));
+        const next = Object.assign({}, names || {});
+        try { ((JSON.parse(text) || {}).tasks || []).forEach((it) => { if (want.has(it.id)) next[it.id] = [safeText(it.name, 180), safeText(it.niche || "", 80)]; }); } catch (err) {}
+        Object.keys(next).forEach((id) => { if (!want.has(id)) delete next[id]; });
+        names = next;
+        await writeJson(bucket, KEYS.publicNames, { schema: 1, viewVersion: adminVersion, updatedAt: new Date().toISOString(), names });
+      }
+    }
   }
+  if (!names) return;
   const products = [], images = {};
-  for (const t of runningIds) {
-    const disp = names[t.id];
-    if (!disp && !viewObj) break;     // names not available yet (first run on Free): keep the previous feed, next tick completes it
-    const item = { id: t.id, status: t.status, name: disp ? disp.name : "", niche: disp ? disp.niche : "", markets: { MY: { url: t.my_link || null }, SG: { url: t.sg_link || null } } };
-    if (!item.name) continue;
-    const markets = {}, mkStates = {};
-    let anyApprovedVerified = false;
-    for (const m of ["MY", "SG"]) {
-      const rawU = (item.markets && item.markets[m] && item.markets[m].url) || null;
-      if (!rawU || domainStateOf(rawU, env) !== "approved") continue;
-      const v = verificationView({ id: item.id, status: item.status, my_link: m === "MY" ? rawU : null, sg_link: m === "SG" ? rawU : null }, m, vIndex, env);
-      if (v.status !== "verified" || !v.https_url) continue;
-      markets[m] = { url: v.https_url };
-      mkStates[m] = v;
-      anyApprovedVerified = true;
-    }
-    if (!anyApprovedVerified) continue;   // RUNNING but link failed verification or on unapproved domain stays off public site
-    const pid = await publicPid(item.id);
-    // Genuine hero image for this product: its own MY image first, else its own SG image (same product, never another product).
-    const rawM = (item.markets.MY && item.markets.MY.url) || "";
-    const rawS = (item.markets.SG && item.markets.SG.url) || "";
-    const hvM = heroView({ id: item.id, status: "RUNNING", my_link: rawM, sg_link: rawS }, "MY", hIndex, mkStates.MY || verificationView({ id: item.id, status: "RUNNING", my_link: rawM }, "MY", vIndex, env), env);
-    const hvS = heroView({ id: item.id, status: "RUNNING", my_link: rawM, sg_link: rawS }, "SG", hIndex, mkStates.SG || verificationView({ id: item.id, status: "RUNNING", sg_link: rawS, my_link: null }, "SG", vIndex, env), env);
-    let heroPick = null;
-    if (hvM && hvM.state === "available") heroPick = { m: "MY", url: hvM.hero_url };
-    else if (hvS && hvS.state === "available") heroPick = { m: "SG", url: hvS.hero_url, fallback: true };
-    // Store R2 object key (internal only — never sent to public browsers).
-    const heM = hIndex.entries && hIndex.entries[`${item.id}::MY`];
-    const heS = hIndex.entries && hIndex.entries[`${item.id}::SG`];
-    if (heroPick) {
-      const use = heroPick.m === "MY" && heM && heM.state === "available" ? heM : (heS && heS.state === "available" ? heS : heM);
-      if (use && use.key) images[pid] = { key: use.key, ct: use.content_type || (use.format === "png" ? "image/png" : use.format === "jpg" ? "image/jpeg" : "image/webp") };
-    }
-    products.push({
-      pid, name: safeText(item.name, 180), category: safeText(item.niche || "", 80),
-      markets,
-      available: Object.keys(markets),
-      image: Boolean(images[pid]),
-      heroMarket: heroPick ? heroPick.m : null
-    });
+  let awaitingName = 0;
+  for (const t of running) {
+    const d = publicationDecision(t, vIndex, env);
+    if (!d.publish) continue;
+    const nm = names[t.id];
+    if (!nm || !nm[0]) { awaitingName += 1; continue; }
+    const pid = await publicPid(t.id);
+    const heM = hIndex.entries && hIndex.entries[`${t.id}::MY`], heS = hIndex.entries && hIndex.entries[`${t.id}::SG`];
+    const okM = heM && heM.state === "available" && heM.key && (!heM.website_url || heM.website_url === t.my_link);
+    const okS = heS && heS.state === "available" && heS.key && (!heS.website_url || heS.website_url === t.sg_link);
+    const use = okM ? heM : okS ? heS : null;
+    if (use) images[pid] = { key: use.key, ct: use.content_type || (use.format === "png" ? "image/png" : use.format === "jpg" ? "image/jpeg" : use.format === "avif" ? "image/avif" : "image/webp") };
+    const markets = {};
+    Object.keys(d.markets).forEach((m) => { markets[m] = { url: d.markets[m] }; });
+    products.push({ pid, name: nm[0], category: nm[1] || "", markets, available: Object.keys(markets), image: Boolean(use), heroMarket: use ? (use === heM ? "MY" : "SG") : null });
   }
+  spend(tick, running.length * 0.004 + products.length * 0.003);
   products.sort((a, b) => a.name.localeCompare(b.name));
   const nowIso = new Date().toISOString();
   await writeJson(bucket, KEYS.publicCatalogue, { schema: 1, enabled: true, policy: "RUNNING", updatedAt: nowIso, products });
@@ -2602,8 +2773,28 @@ async function publicPhase(tick, opts) {
   tick.metaPatch.publicUpdatedAt = nowIso;
   tick.metaPatch.publicCount = products.length;
   tick.result.publicPublished = products.length;
-  spend(tick, products.length * 0.004);
-  void publicPolicyVer; void opts;
+  if (awaitingName) tick.result.publicAwaitingName = awaitingName;
+}
+async function handleHeroConfirm(request, env, ctx) {
+  const user = await authed(request, env, ["admin"]);
+  assertRecordRoleMapping(user);
+  const bucket = assetBucket(env);
+  const body = await request.json().catch(() => ({}));
+  const task = await getTaskRecord(env, String(body.taskId || "").trim());
+  if (!task) throw new WorkerError(404, "NOT_FOUND", "Task not found.");
+  const market = String(body.market || "MY").toUpperCase() === "SG" ? "SG" : "MY";
+  const key = `${task.id}::${market}`;
+  let ok = false;
+  await updateJson(bucket, KEYS.heroIndex, () => ({ version: "0", entries: {} }), (idx) => {
+    const e = idx.entries && idx.entries[key] ? decodeH(idx.entries[key], key) : null;
+    if (!e || e.state !== "available" || !e.key) return false;
+    Object.assign(e, { manual: true, suspect: false, confidence: 1, assessed_at: new Date().toISOString() });
+    idx.entries[key] = encodeH(e, key); idx.schema = 3; idx.version = Date.now().toString(36); ok = true;
+    return true;
+  });
+  if (!ok) throw new WorkerError(409, "NO_STORED_IMAGE", "There is no stored image to confirm for this market.");
+  await rebuildViewsLater(env, ctx);
+  return json({ success: true, confirmed: key }, 200);
 }
 
 function publicMeta(meta, env, viewKey) {
@@ -2855,6 +3046,7 @@ async function handleHeroCache(request, env, ctx) {
   if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found.");
   if (!heroEligible(env).has(normStatus(task.status)) || isUnbuiltStatus(task.status)) return jsonError(422, "ASSET_NOT_ELIGIBLE", "Hero import is limited to eligible workflow statuses.");
   const stored = await storeHeroImage(env, bucket, taskId, market, imageUrl, marketUrl(task, market), "admin-review");
+  stored.manual = true; stored.confidence = 1; stored.assessed_at = stored.checked_at;
   await loadHeroIndex(bucket);
   await commitIndex(bucket, KEYS.heroIndex, { [`${taskId}::${market}`]: stored }, env);
   await rebuildViewsLater(env, ctx);
@@ -2873,81 +3065,66 @@ async function handleAssetLibrary(request, env) {
   const vIndex = await loadIndex(bucket, KEYS.verifyIndex, null, env);
   const hIndex = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero") || { entries: {} };
   const he = heroEligible(env);
-  const nowIso = new Date().toISOString();
   const items = [];
-  const stats = { eligibleProducts: 0, eligibleMarketAssets: 0, available: 0, missing: 0, recovering: 0, failed: 0, review: 0, notApplicable: 0, domainPending: 0, coverage: 0, lastBackgroundAssetAt: null };
+  const stats = { eligibleProducts: 0, productsWithHero: 0, productCoverage: 0, eligibleMarketAssets: 0, withImage: 0, available: 0, lowConfidence: 0, missing: 0, awaitingVerification: 0, recovering: 0, failed: 0, review: 0, notApplicable: 0, coverage: 0, lastBackgroundAssetAt: null };
+  const productHas = new Map();
   let lastBgAt = null;
   for (const t of ((data && data.tasks) || [])) {
-    const eligibleStatus = he.has(normStatus(t.status)) && !isUnbuiltStatus(t.status);
-    let productHasApprovedLink = false;
+    const st = normStatus(t.status);
+    const eligibleStatus = he.has(st) && !isUnbuiltStatus(t.status);
     for (const m of ["MY", "SG"]) {
-      const url = marketUrl(t, m);
-      const mkUrl = url || "";
+      const url = marketUrl(t, m) || "";
       const domState = url ? domainStateOf(url, env) : "missing";
       const verify = verificationView(t, m, vIndex, env);
       const h = heroView(t, m, hIndex, verify, env);
-      const heEntry = (hIndex.entries && hIndex.entries[`${t.id}::${m}`]) || null;
-      const storedHeroOk = Boolean(heEntry && heEntry.state === "available" && heEntry.key);
-      const other = m === "MY" ? "SG" : "MY";
-      const otherHe = (hIndex.entries && hIndex.entries[`${t.id}::${other}`]) || null;
-      const otherHasImage = Boolean(otherHe && otherHe.state === "available" && otherHe.key);
+      const e = (hIndex.entries && hIndex.entries[`${t.id}::${m}`]) || null;
+      const stored = Boolean(e && e.state === "available" && e.key);
+      const oe = (hIndex.entries && hIndex.entries[`${t.id}::${m === "MY" ? "SG" : "MY"}`]) || null;
+      const inDenom = eligibleStatus && Boolean(url) && domState === "approved";
+      const naReason = inDenom ? null : !url ? "no_url" : (st === "KILL" || st === "KILLED") ? "archived" : isUnbuiltStatus(t.status) ? "unbuilt" : !eligibleStatus ? "status" : domState === "blocked" ? "domain_blocked" : "domain_pending";
       let category = "not_applicable";
-      const inDenom = eligibleStatus && Boolean(mkUrl) && domState === "approved";
       if (inDenom) {
-        if (h.state === "available") category = "available";
+        if (h.state === "available") category = heroWeak(e) ? "low_confidence" : "available";
         else if (h.state === "review") category = "review";
         else if (h.state === "unavailable") category = "failed";
         else if (h.state === "retry" || h.state === "importing") category = "recovering";
+        else if (verify.status !== "verified") category = "awaiting_verification";
         else category = "missing";
-      }
-      if (inDenom) {
         stats.eligibleMarketAssets += 1;
-        if (category === "available") stats.available += 1;
-        else if (category === "missing") stats.missing += 1;
-        else if (category === "recovering") stats.recovering += 1;
-        else if (category === "failed") stats.failed += 1;
-        else if (category === "review") stats.review += 1;
-      } else {
-        if (eligibleStatus && mkUrl && (domState === "pending" || domState === "approved") === false) stats.domainPending += 1;
-        else stats.notApplicable += 1;
-      }
-      if (eligibleStatus && mkUrl && domState === "approved") productHasApprovedLink = true;
-      const heroUrls = storedHeroOk ? { hero: `/api/fh/private/assets/${encodeURIComponent(t.id)}/${m.toLowerCase()}/hero?v=${encodeURIComponent(String(Date.parse(heEntry.updated_at) || 0))}`, thumb: `/api/fh/private/assets/${encodeURIComponent(t.id)}/${m.toLowerCase()}/${heEntry.thumb_key ? "thumbnail" : "hero"}?v=${encodeURIComponent(String(Date.parse(heEntry.updated_at) || 0))}` } : { hero: "", thumb: "" };
-      if (heEntry && heEntry.updated_at && (!lastBgAt || heEntry.updated_at > lastBgAt)) lastBgAt = heEntry.updated_at;
+        if (!productHas.has(t.id)) productHas.set(t.id, false);
+        if (category === "available" || category === "low_confidence") { stats.withImage += 1; productHas.set(t.id, true); }
+        const statKey = { available: "available", low_confidence: "lowConfidence", missing: "missing", awaiting_verification: "awaitingVerification", recovering: "recovering", failed: "failed", review: "review" }[category];
+        stats[statKey] += 1;
+      } else stats.notApplicable += 1;
+      if (e && e.updated_at && (!lastBgAt || e.updated_at > lastBgAt)) lastBgAt = e.updated_at;
+      const v = stored ? String(Date.parse(e.updated_at) || 0) : "";
+      const base = `/api/fh/private/assets/${encodeURIComponent(t.id)}/${m.toLowerCase()}`;
       items.push({
-        taskId: t.id, name: t.name, status: t.status, statusColor: t.status_color || "", market: m,
-        niche: t.niche || "", domain: mkUrl ? urlInfo(mkUrl).host : "",
-        marketers: (t.marketers || []).map((x) => x.name).concat((t.unmapped_assignees || []).map((x) => x.name)),
-        websiteAssignees: (t.website_assignees || []).map((x) => x.name || x.username),
-        websiteUrl: mkUrl, originalLink: url || "", domainState: domState,
-        health: verify.status, healthDetail: verify.reason || null,
-        inDenominator: inDenom, eligibleStatus, category,
-        heroState: h.state, imageState: category,
-        sourceUrl: (heEntry && heEntry.source_url) || (heEntry && heEntry.website_url === url ? heEntry.source_url : null),
-        r2Key: (heEntry && heEntry.key) || null, thumbKey: (heEntry && heEntry.thumb_key) || null,
-        width: (heEntry && heEntry.width) || null, height: (heEntry && heEntry.height) || null,
-        size: (heEntry && heEntry.size) || null, format: (heEntry && heEntry.format) || null,
-        method: (heEntry && heEntry.method) || null,
-        storedHeroUrl: heroUrls.hero, thumbUrl: heroUrls.thumb,
-        lastImport: (heEntry && heEntry.updated_at) || null, lastAttempt: (heEntry && heEntry.checked_at) || null,
-        attempts: (heEntry && heEntry.attempts) || (h.attempts || 0), reason: h.reason || (heEntry && heEntry.reason) || null,
-        nextAttemptAt: h.next_attempt_at || (heEntry && heEntry.next_attempt_at) || null,
-        altMarketAvailable: otherHasImage && !storedHeroOk, hasSavedImage: storedHeroOk
+        taskId: t.id, name: t.name, status: t.status, statusColor: t.status_color || "", market: m, niche: t.niche || "",
+        domain: url ? urlInfo(url).host : "", marketers: (t.marketers || []).map((x) => x.name).concat((t.unmapped_assignees || []).map((x) => x.name)),
+        websiteUrl: url, domainState: domState, health: verify.status, healthReason: verify.reason || null, healthCategory: verify.category || null,
+        inDenominator: inDenom, eligibleStatus, category, naReason, heroState: h.state,
+        confidence: stored ? Math.round(heroConfidence(e) * 100) : null, method: (e && e.method) || null, manual: heroIsManual(e), suspect: Boolean(e && e.suspect), sharedFrom: (e && e.shared_from) || null,
+        sourceUrl: (e && e.source_url) || null, r2Key: (e && e.key) || null, thumbKey: (e && e.thumb_key) || null, width: (e && e.width) || null, height: (e && e.height) || null, size: (e && e.size) || null, format: (e && e.format) || null,
+        storedHeroUrl: stored ? `${base}/hero?v=${v}` : "", thumbUrl: stored ? `${base}/${e.thumb_key ? "thumbnail" : "hero"}?v=${v}` : "",
+        lastImport: (e && e.updated_at) || null, lastAssessed: (e && e.assessed_at) || null, attempts: (e && e.attempts) || h.attempts || 0,
+        reason: h.reason || (e && e.reason) || (category === "awaiting_verification" ? "WAITING_FOR_HTTPS" : null), nextAttemptAt: h.next_attempt_at || (e && e.next_attempt_at) || (category === "awaiting_verification" ? verify.next_attempt_at || null : null),
+        altMarketAvailable: !stored && Boolean(oe && oe.state === "available" && oe.key), hasSavedImage: stored
       });
     }
   }
-  stats.eligibleProducts = new Set(items.filter((x) => x.inDenominator).map((x) => x.taskId)).size;
-  stats.coverage = stats.eligibleMarketAssets ? Math.round(stats.available / stats.eligibleMarketAssets * 1000) / 10 : 0;
+  stats.eligibleProducts = productHas.size;
+  stats.productsWithHero = [...productHas.values()].filter(Boolean).length;
+  stats.productCoverage = stats.eligibleProducts ? Math.round(stats.productsWithHero / stats.eligibleProducts * 1000) / 10 : 0;
+  stats.coverage = stats.eligibleMarketAssets ? Math.round(stats.withImage / stats.eligibleMarketAssets * 1000) / 10 : 0;
   stats.lastBackgroundAssetAt = lastBgAt || (meta && meta.lastTickAt) || null;
-  stats.generatedAt = nowIso;
-  // Legacy shape (previously saved R2 objects) is kept in `assets` for manifest export and scripts that read it.
+  stats.generatedAt = new Date().toISOString();
   const assets = Object.entries(hIndex.entries || {}).filter(([, e]) => e && e.state === "available").map(([k, e]) => {
     const [taskId, market] = k.split("::");
-    return { taskId, market, websiteUrl: e.website_url || "", sourceUrl: e.source_url || "", r2Key: e.key, format: e.format || null, size: e.size || null, extractionStatus: e.method || "stored", lastUpdated: e.updated_at || null, thumbnailKey: e.thumb_key || null, thumbnailKind: e.thumb_key ? "derivative" : "original-fallback" };
+    return { taskId, market, websiteUrl: e.website_url || "", sourceUrl: e.source_url || "", r2Key: e.key, format: e.format || null, size: e.size || null, extractionStatus: e.method || "stored", confidence: Math.round(heroConfidence(e) * 100), lastUpdated: e.updated_at || null, thumbnailKey: e.thumb_key || null, thumbnailKind: e.thumb_key ? "derivative" : "original-fallback" };
   });
-  return json({ success: true, assets, items, stats, heroesEligible: Array.from(he), r2Configured: true, imagesConfigured: Boolean(env.IMAGES), updatedAt: meta && meta.lastTickAt || null }, 200);
+  return json({ success: true, assets, items, stats, r2Configured: true, imagesConfigured: Boolean(env.IMAGES), updatedAt: (meta && meta.lastTickAt) || null }, 200);
 }
-
 /* Small bounded lists in R2 used to move items to the front of the queues (records being viewed; repairs). */
 const priorityWrites = new Map();
 async function requestPriority(env, list, key) {
@@ -3236,11 +3413,16 @@ async function handlePeople(request, env) {
   let unassignedNative = 0, unassignedWebsite = 0;
   const count = (p, t, role) => {
     p.roles[role] = (p.roles[role] || 0) + 1;
+    p._ids = p._ids || new Set();
+    if (p._ids.has(t.id)) return;                       // one task counted once per person
+    p._ids.add(t.id);
     p.tasks += 1;
-    const st = String(t.status || "").toUpperCase();
+    const st = normStatus(t.status);
     if (st === "RUNNING") p.running += 1; else if (st === "PAUSE") p.paused += 1; else if (st === "KILL") p.killed += 1;
-    if (t.my_link) { p.my += 1; p.websites += 1; }
-    if (t.sg_link) { p.sg += 1; p.websites += 1; }
+    if (st !== "KILL" && !isUnbuiltStatus(t.status)) p.built = (p.built || 0) + 1;
+    p._urls = p._urls || new Set();
+    if (t.my_link) { p.my += 1; p.websites += 1; p._urls.add(normLink(t.my_link)); }
+    if (t.sg_link) { p.sg += 1; p.websites += 1; p._urls.add(normLink(t.sg_link)); }
     if (t.niche) p.niches[t.niche] = (p.niches[t.niche] || 0) + 1;
     if (!p.last_updated || (t.date_updated && t.date_updated > p.last_updated)) p.last_updated = t.date_updated || p.last_updated;
   };
@@ -3259,9 +3441,11 @@ async function handlePeople(request, env) {
     if (!web.length) unassignedWebsite += 1;
     for (const w of web) {
       const alias = people.aliases[w.id] || null;
-      const nameKey = firstToken(w.name || w.username);
+      // A confirmed alias (administrator, by ClickUp user ID) merges e.g. "Adam Iskandar" into the known "Iskandar".
+      const aliasKey = alias && alias.group === "website_team" && alias.alias ? firstToken(alias.alias) : "";
+      const nameKey = aliasKey && knownTeam.indexOf(aliasKey) >= 0 ? aliasKey : firstToken(w.name || w.username);
       const known = knownTeam.indexOf(nameKey) >= 0 || (alias && alias.group === "website_team");
-      const key = known && knownTeam.indexOf(nameKey) >= 0 ? "t:" + nameKey : "w:" + (w.id || nameKey);
+      const key = knownTeam.indexOf(nameKey) >= 0 ? "t:" + nameKey : "w:" + (w.id || nameKey);
       const p = person(key, { name: w.name || w.username || "Unknown", group: known ? "known_website_team" : "other", ids: [], confirmed: Boolean(known) });
       if (w.id && p.ids.indexOf(String(w.id)) < 0) p.ids.push(String(w.id));
       if (w.name && !p.display_names) p.display_names = [w.name];
@@ -3270,8 +3454,8 @@ async function handlePeople(request, env) {
       count(p, t, "website_assignee");
     }
   }
-  const list = [...dir.values()].map((p) => Object.assign(p, { niches: Object.entries(p.niches).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([n, c]) => ({ niche: n, count: c })), employment: p.group === "other" ? "unconfirmed" : "known_current" }));
-  return json({ success: true, people: list, unassigned: { native: unassignedNative, website: unassignedWebsite }, knownWebsiteTeam: knownTeam }, 200);
+  const list = [...dir.values()].map((p) => Object.assign(p, { niches: Object.entries(p.niches).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([n, c]) => ({ niche: n, count: c })), employment: p.group === "other" ? "unconfirmed" : "known_current", built: p.built || 0, unique_websites: p._urls ? p._urls.size : 0, suggestion: p.group === "other" ? suggestKnown((p.display_names && p.display_names[0]) || p.name, knownTeam) : null, _ids: undefined, _urls: undefined }));
+  return json({ success: true, people: list, unassigned: { native: unassignedNative, website: unassignedWebsite }, knownWebsiteTeam: knownTeam, aliases: people.aliases || {} }, 200);
 }
 
 /* ---- authenticated Customer View (administrator demonstration; public catalogue rules still apply publicly) ---- */
@@ -3301,7 +3485,7 @@ async function handleCustomerView(request, env) {
 async function recordThroughput(tick) {
   const v = tick.result.verified || 0, h = tick.result.heroes || 0;
   const vb = tick.result.verifyBacklog, hb = tick.result.heroBacklog;
-  if (!v && !h) return;   // samples only when queue work happened (keeps idle runs to the minimum of storage calls)
+  if (!v && !h && !(vb > 0) && !(hb > 0)) return;   // samples when work happened or is waiting (stalled runs become visible)
   await updateJson(tick.bucket, KEYS.throughput, () => ({ samples: [] }), (doc) => {
     const now = Date.now();
     doc.samples = (doc.samples || []).filter((x) => now - x.t < 24 * 3600000).slice(-400);
@@ -3351,7 +3535,7 @@ async function handleAdminOverview(request, env) {
       if (mv.hero.state !== "not_applicable") h.eligible += 1;
       if (mv.hero.updated_at && (!lastImport || mv.hero.updated_at > lastImport)) lastImport = mv.hero.updated_at;
       if (mv.hero.state === "available") { if (mv.hero.thumb_kind === "derivative") h.derivative += 1; else h.fallback += 1; }
-      if ((mv.verify.status === "failed" || mv.verify.status === "retry") && failures.length < 60) failures.push({ id: t.id, name: t.name, market: m, status: t.status, state: mv.verify.status, reason: mv.verify.reason, http_status: mv.verify.http_status || null, checked_at: mv.verify.checked_at, next_attempt_at: mv.verify.next_attempt_at || null, attempts: mv.verify.attempts || 0, url: mv.url });
+      if ((mv.verify.status === "failed" || mv.verify.status === "retry") && failures.length < 60) failures.push({ id: t.id, name: t.name, market: m, status: t.status, state: mv.verify.status, reason: mv.verify.reason, category: failureCategory(mv.verify.reason), http_status: mv.verify.http_status || null, checked_at: mv.verify.checked_at, next_attempt_at: mv.verify.next_attempt_at || null, attempts: mv.verify.attempts || 0, url: mv.url });
       if (mv.hero.state === "review" && reviews.length < 30) reviews.push({ id: t.id, name: t.name, market: m, status: t.status });
       const he = hIndex.entries && hIndex.entries[`${t.id}::${m}`];
       if (he && ["review", "unavailable"].indexOf(he.state) >= 0 || (he && he.state === "pending" && he.attempts > 0)) {
@@ -3359,8 +3543,55 @@ async function handleAdminOverview(request, env) {
       }
     });
   });
+  // 2.3.3 diagnostics: verification queue, publication decisions for every RUNNING product, category reconciliation.
+  const nowMs = Date.now(), skipSet = verifySkip(env);
+  const q = { plan: planMode(env), eligibleLinks: 0, neverChecked: 0, dueNow: 0, retryScheduled: 0, failed: 0, verified: 0, byStatus: { RUNNING: 0, READY: 0, PAUSE: 0, other: 0 }, oldestPending: null };
+  const pub = { enabled: publicEnabled(env), running: 0, runningWithMy: 0, runningWithSg: 0, runningWithVerified: 0, eligible: 0, withHero: 0, withoutHero: 0, reasons: {}, excluded: [] };
+  for (const t of (data && data.tasks) || []) {
+    const st = normStatus(t.status);
+    if (!skipSet.has(st) && !isUnbuiltStatus(t.status)) {
+      for (const m of ["MY", "SG"]) {
+        const url = marketUrl(t, m);
+        if (!url || domainStateOf(url, env) !== "approved") continue;
+        q.eligibleLinks += 1;
+        const rec = vIndex.entries && vIndex.entries[`${t.id}::${m}`];
+        const fresh = Boolean(rec && rec.original_url === url);
+        if (!fresh) q.neverChecked += 1; else if (rec.status === "retry") q.retryScheduled += 1; else if (rec.status === "failed") q.failed += 1; else if (rec.status === "verified") q.verified += 1;
+        if (verificationDue(t, m, url, rec, env, nowMs)) {
+          q.dueNow += 1;
+          q.byStatus[st === "RUNNING" || st === "READY" || st === "PAUSE" ? st : "other"] += 1;
+          const since = fresh ? Date.parse(rec.checked_at || 0) : (t.updated_ms || Date.parse(t.date_updated || 0) || 0);
+          if (since && (!q.oldestPending || since < q.oldestPending.since)) q.oldestPending = { since, name: t.name, market: m, status: t.status, kind: fresh ? "retry" : "first-check" };
+        }
+      }
+    }
+    if (st !== "RUNNING") continue;
+    pub.running += 1;
+    if (t.my_link) pub.runningWithMy += 1;
+    if (t.sg_link) pub.runningWithSg += 1;
+    const d = publicationDecision(t, vIndex, env);
+    if (d.publish) {
+      pub.runningWithVerified += 1; pub.eligible += 1;
+      const hasHero = ["MY", "SG"].some((m) => { const e = hIndex.entries && hIndex.entries[`${t.id}::${m}`]; return e && e.state === "available" && e.key && (!e.website_url || e.website_url === marketUrl(t, m)); });
+      if (hasHero) pub.withHero += 1; else pub.withoutHero += 1;
+      continue;
+    }
+    pub.reasons[d.reason] = (pub.reasons[d.reason] || 0) + 1;
+    const cell = (m) => { const url = marketUrl(t, m); if (!url) return null; const x = d.states[m] || {}; return { url, state: x.status || null, reason: x.reason || null, category: x.category || null, next: x.next_attempt_at || null }; };
+    if (pub.excluded.length < 400) pub.excluded.push({ id: t.id, name: t.name, reason: d.reason, my: cell("MY"), sg: cell("SG") });
+  }
+  if (q.oldestPending) q.oldestPending.since = new Date(q.oldestPending.since).toISOString();
+  const feedDoc = (await readJson(bucket, KEYS.publicCatalogue)).data;
+  pub.publishedInFeed = feedDoc && feedDoc.enabled !== false ? (feedDoc.products || []).length : 0;
+  pub.feedUpdatedAt = feedDoc ? feedDoc.updatedAt || null : null;
+  pub.excludedCount = pub.running - pub.eligible;
+  const lt = (meta && meta.lastTick) || {};
+  q.lastRun = { at: (meta && meta.lastTickAt) || null, processed: lt.verified || 0, requests: lt.verifyRequests || 0, ok: lt.verifyOk || 0, fail: lt.verifyFail || 0, reused: lt.verifyReused || 0, stop: lt.verifyStop || null, limit: lt.verifyLimit === undefined ? null : lt.verifyLimit, backlog: lt.verifyBacklog === undefined ? null : lt.verifyBacklog, cpuEstimateMs: lt.cpuEstimateMs || null, heroes: lt.heroes || 0, heroBacklog: lt.heroBacklog === undefined ? null : lt.heroBacklog };
+  q.nextRunAt = publicMeta(meta, env).nextSyncAt;
+  const vSum = ["verified", "pending", "retry", "failed", "not_checked", "domain_pending", "domain_blocked", "https_original"].reduce((n, k) => n + (v[k] || 0), 0);
   return json({
     success: true, r2Configured: true, imagesConfigured: Boolean(env.IMAGES), meta: publicMeta(meta, env),
+    queue: q, publication: pub, verificationSum: { total: v.total, sum: vSum, matches: vSum === v.total },
     sync: meta ? { lastTick: meta.lastTick || null, lastTickAt: meta.lastTickAt || null, lastFullAt: meta.lastFullAt || null, lastMode: meta.lastMode || null, lastDurationMs: meta.lastDurationMs || null, consecutiveFailures: meta.consecutiveFailures || 0, lastError: meta.lastError || null, nextRetryAt: meta.nextRetryAt || null, pendingDrop: meta.pendingDrop || null, lastManualAt: meta.lastManualAt || null } : null,
     job: job ? { runId: job.runId, startedAt: new Date(job.startedAt).toISOString(), nextPage: job.nextPage } : null,
     lockActive: Boolean(lock && lock.expiresAt > Date.now()),
@@ -3448,6 +3679,7 @@ export default {
         if (path === "/api/fh/private/qa" && (method === "GET" || method === "POST")) return await handleQaReviews(request, env, url);
         if (path === "/api/fh/private/hero/upload" && method === "POST") return await handleHeroUpload(request, env, ctx);
         if (path === "/api/fh/private/hero/retry-one" && method === "POST") return await handleHeroRetryOne(request, env, ctx);
+        if (path === "/api/fh/private/hero/confirm" && method === "POST") return await handleHeroConfirm(request, env, ctx);
         if (path === "/api/fh/private/marketer-map" && (method === "GET" || method === "PUT")) return await handleMarketerMap(request, env, ctx);
         if (/^\/api\/fh\/(private|public)\/assets\//.test(path) && method === "GET") return await handleAssetRequest(request, env, url);
         if ((path === "/tasks" || path === "/api/fh/private/tasks") && method === "GET") return await handleTasksPage(request, env, ctx, url);

@@ -261,6 +261,7 @@
     retryOne: function (queue, taskId, market) { return adminCall("/private/admin/retry", { method: "POST", body: { queue: queue, taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     qaGet: function (taskId) { return adminCall("/private/qa?id=" + encodeURIComponent(U.cleanId(taskId))); },
     qaSave: function (data) { return adminCall("/private/qa", { method: "POST", timeoutMs: 20000, body: data }); },
+    confirmHero: function (taskId, market) { return adminCall("/private/hero/confirm", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     retryHeroOne: function (taskId, market) { return adminCall("/private/hero/retry-one", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     uploadHero: function (taskId, market, file) {
       var fd = new FormData(); fd.append("taskId", U.cleanId(taskId)); fd.append("market", U.cleanMarket(market)); fd.append("file", file);
