@@ -129,13 +129,16 @@
     var E = FH.eligibility;
     var webTerms = (raw.website_assignees || []).map(function (u) {
       var res = E && E.resolveWebsitePerson ? E.resolveWebsitePerson(u, state.teamAliases) : null;
-      return [u.name, u.username, res && res.name].filter(Boolean).join(" ");
+      var formatted = FH.people ? FH.people.resolve(u, u && u.id, state.teamAliases) : null;
+      return [u.id, u.name, u.username, res && res.name, formatted && formatted.name, formatted && formatted.fullName].filter(Boolean).join(" ");
     }).join(" ");
     var otherTerms = (raw.unmapped_assignees || []).map(function (u) {
       var c = E && E.canonicalTeamName ? E.canonicalTeamName(u.name) : null;
-      return [u.name, c].filter(Boolean).join(" ");
+      var formatted = FH.people ? FH.people.resolve(u, u && u.id, state.teamAliases) : null;
+      return [u.id, u.name, u.username, c, formatted && formatted.name, formatted && formatted.fullName].filter(Boolean).join(" ");
     }).join(" ");
-    raw._search = [raw.name, raw.id, raw.sku, raw.markets.MY.url, raw.markets.SG.url, (raw.marketers || []).map(function (m) { return m.name; }).join(" "), webTerms, otherTerms, raw.niche].join(" ").toLowerCase();
+    var marketerTerms = (raw.marketers || []).map(function (m) { var fn = FH.people ? FH.people.formatName(m.name) : m.name; return [m.id, m.name, fn].filter(Boolean).join(" "); }).join(" ");
+    raw._search = [raw.name, raw.id, raw.sku, raw.markets.MY.url, raw.markets.SG.url, marketerTerms, webTerms, otherTerms, raw.niche].join(" ").toLowerCase();
     return raw;
   }
   function fingerprint(task) {
@@ -321,6 +324,13 @@
     getSession: getSession, getHealth: getHealth, start: start, watch: watch, loadSnapshot: loadSnapshot, checkVersion: checkVersion,
     stopPolling: stopPolling, getTasks: function () { return state.tasks; }, getTaskById: function (id) { return state.byId[U.cleanId(id)] || null; },
     getStatuses: function () { return state.statuses; }, getChanges: function () { return state.changes; }, getTeamAliases: function () { return state.teamAliases; }, setTeamAliases: function (a) { state.teamAliases = a || Object.create(null); },
+    updateTaskDetailCache: function (task) {
+      if (!task || !task.id) return;
+      var id = U.cleanId(task.id), prepared = prepareTask(JSON.parse(JSON.stringify(task)));
+      prepared._print = fingerprint(prepared);
+      state.details[id + "@" + (state.version || "")] = prepared;
+      if (state.byId[id]) { state.byId[id] = prepared; var idx = state.tasks.indexOf(state.byId[id]); if (idx >= 0) state.tasks[idx] = prepared; }
+    },
     getTaskDetail: getTaskDetail, taskOptions: taskOptions, taskActivity: taskActivity, createTask: createTask, updateTask: updateTask, admin: admin, getPublicCatalogue: getPublicCatalogue, getCustomerView: getCustomerView, isAuthError: isAuthError,
     isAuthenticated: function () { return Boolean(state.user); }
   };

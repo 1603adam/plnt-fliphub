@@ -23,7 +23,7 @@
 
   /* ---------------- 2.4.2 Team Visual Portfolios ---------------- */
   function mountTeam(root, ctx) {
-    var st = { selected: (ctx.params && ctx.params.get("person")) || "", formerOpen: false, formerQ: "", projectQ: "", projectStatus: "" };
+    var st = { selected: (ctx.params && (ctx.params.get("person") || ctx.params.get("id"))) || "", formerOpen: false, formerQ: "", projectQ: "", projectStatus: "", error: null };
 
     function normUrl(u) { try { var x = new URL(u); return (x.hostname.toLowerCase().replace(/^www\./, "") + x.pathname.replace(/\/+$/, "")).toLowerCase(); } catch (e) { return String(u || "").toLowerCase(); } }
     function pct(n, d) { return d ? Math.round((n / d) * 100) : 0; }
@@ -115,7 +115,7 @@
       var changes = (FH.data.getChanges() || []).filter(function (c) { return tasks.some(function (t) { return t.id === c.id; }); }).slice(0, 8);
       var activity = changes.length ? '<ul class="list pf-activity">' + changes.map(function (c) { return '<li class="list-item"><span class="min-w-0"><strong>' + esc(c.name || c.id) + '</strong><span class="t-meta">' + esc(t("change." + c.kind)) + (c.to ? " → " + esc(c.to) : "") + "</span></span><span class=\"t-meta\">" + esc(U.relativeTime(c.at)) + "</span></li>"; }).join("") + "</ul>" : '<p class="panel-empty">' + esc(t("dash.noChanges")) + "</p>";
       return '<a class="back-link" href="team.html" data-pf-back>' + U.icon("arrowLeft", "icon-sm") + "<span>" + esc(t("teampf.back")) + "</span></a>" +
-        '<section class="panel pf-hero"><div class="pf-hero-in"><span class="pf-avatar">' + esc(U.initials(pp.name)) + '</span><div class="min-w-0"><h2 class="pf-name">' + esc(pp.name) + '</h2><div class="row-xs row-wrap"><span class="chip">' + esc(t(pp.labelKey)) + '</span><span class="t-meta">' + esc(isWeb ? t("teampf.assignedNote") : t("teampf.managedNote")) + '</span></div></div><div class="pf-hero-actions"><a class="btn btn-secondary btn-sm" href="websites.html?' + (isWeb ? "assignee=" + encodeURIComponent(pp.key) : "marketer=" + encodeURIComponent(pp.key)) + '">' + U.icon("globe", "icon-sm") + "<span>" + esc(t("teampf.openWebsiteList")) + "</span></a></div></div></section>" +
+        '<section class="panel pf-hero"><div class="pf-hero-in"><span class="pf-avatar">' + esc(U.initials(pp.name)) + '</span><div class="min-w-0"><h2 class="pf-name">' + esc(pp.name) + '</h2><div class="row-xs row-wrap"><span class="chip">' + esc(t(pp.labelKey)) + '</span><span class="t-meta">' + esc(isWeb ? t("teampf.assignedNote") : t("teampf.managedNote")) + '</span></div></div><div class="pf-hero-actions"><a class="btn btn-secondary btn-sm" href="tasks.html?' + (isWeb ? "assignee=" + encodeURIComponent(pp.key) : "marketer=" + encodeURIComponent(pp.key)) + '">' + U.icon("globe", "icon-sm") + "<span>" + esc(t("teampf.openWebsiteList")) + "</span></a></div></div></section>" +
         '<section class="dash-sec"><div class="metric-grid pf-metrics">' + metrics + "</div></section>" +
         '<div class="split pf-split"><section class="panel"><div class="panel-head"><h3>' + esc(t("teampf.categories")) + '</h3></div><div class="panel-body">' + catHtml + "</div></section>" +
         '<section class="panel"><div class="panel-head"><h3>' + esc(t("teampf.recent")) + '</h3></div><div class="panel-body">' + (recent || '<p class="panel-empty">' + esc(t("common.noData")) + "</p>") + "</div></section></div>" +
@@ -142,11 +142,27 @@
     }
     function render() {
       var tasks = FH.data.getTasks();
-      if (st.selected) {
-        var pp = build(tasks).filter(function (x) { return x.key === st.selected; })[0];
-        if (pp) { root.innerHTML = profileHtml(pp); return; }
-        st.selected = "";
+      if (!FH.data.getState().loaded || !Array.isArray(tasks) || !tasks.length) {
+        root.innerHTML = head(t("page.team")) + '<div class="panel"><div class="panel-body"><div class="stack-12">' + U.skeletonRows(4) + '<p class="t-meta">' + esc(t("teampf.loading")) + '</p></div></div></div>';
+        return;
       }
+      if (st.selected) {
+        try {
+          var people = build(tasks);
+          var pp = people.filter(function (x) { return x.key === st.selected; })[0];
+          if (!pp) {
+            var qKey = st.selected.replace(/^w:/, "").replace(/^(t|u):/, "");
+            pp = people.filter(function (x) { return x.ids && x.ids.some(function (id) { return String(id) === qKey; }) || x.name && x.name.toLowerCase() === qKey.toLowerCase(); })[0];
+          }
+          if (pp) { st.error = null; root.innerHTML = profileHtml(pp); return; }
+          root.innerHTML = head(t("page.team")) + '<section class="panel"><div class="panel-body stack-12"><div class="note note-warn">' + U.icon("alert", "icon-sm") + '<span>' + esc(t("teampf.invalidIdentity", { id: st.selected })) + '</span></div><a class="btn btn-secondary btn-sm" href="team.html" data-pf-back>' + esc(t("teampf.back")) + "</a></div></section>";
+          return;
+        } catch (err) {
+          root.innerHTML = head(t("page.team")) + '<section class="panel"><div class="panel-body stack-12"><div class="note note-warn">' + esc(t("teampf.loadFailed")) + ': ' + esc(err && err.message ? err.message : "error") + '</div><a class="btn btn-secondary btn-sm" href="team.html" data-pf-back>' + esc(t("teampf.back")) + "</a></div></section>";
+          return;
+        }
+      }
+      st.error = null;
       root.innerHTML = directoryHtml(tasks);
     }
     var onImgDiagSearch = U.debounce(function (val) { st.imgQ = val; render(); var n = root.querySelector("#im-diag-q"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 160);
@@ -157,7 +173,7 @@
     });
     root.addEventListener("click", function (e) {
       if (e.target.closest("#t-former-toggle")) { st.formerOpen = !st.formerOpen; render(); return; }
-      if (e.target.closest("[data-pf-back]")) { st.selected = ""; st.projectQ = ""; st.projectStatus = ""; render(); return; }
+      if (e.target.closest("[data-pf-back]")) { e.preventDefault(); st.selected = ""; st.projectQ = ""; st.projectStatus = ""; if (ctx.navigate) ctx.navigate("team.html", { replace: true }); else history.replaceState({}, "", "team.html"); render(); return; }
     });
     var onProjectSearch = U.debounce(function (val) { st.projectQ = val; render(); var n = root.querySelector("#pf-q"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 160);
     root.addEventListener("input", function (e) {
@@ -169,7 +185,10 @@
     return {
       onData: function (e) { if (e.type === "data" && FH.data.getState().loaded) render(); },
       onShow: function (params, info) {
-        if (params && params.get) { var who = params.get("person") || ""; if (who !== st.selected) { st.selected = who; st.projectQ = ""; st.projectStatus = ""; } }
+        if (params && params.get) {
+          var who = params.get("person") || params.get("id") || "";
+          if (who !== st.selected) { st.selected = who; st.projectQ = ""; st.projectStatus = ""; st.error = null; }
+        }
         if (FH.data.getState().loaded) render();
       },
       onLang: function () { if (FH.data.getState().loaded) render(); }
@@ -269,7 +288,7 @@
             dd("admin.reconcile", s.lastFullAt ? U.formatDateTime(s.lastFullAt) : "") +
           "</dl></details>" +
         "</div></section>" +
-        '<section class="panel"><div class="panel-head"><h3>' + esc(t("writecfg.title")) + '</h3><span class="status-pill ' + (d.meta && d.meta.clickupWrite ? "is-running" : "") + '">' + esc(d.meta && d.meta.clickupWrite ? t("writecfg.enabled") : t("writecfg.disabled")) + '</span></div><div class="panel-body stack-8"><p class="t-meta">' + esc(t("writecfg.desc")) + '</p><p class="t-mono t-meta">CLICKUP_WRITE_ENABLED=1 · CLICKUP_WRITE_ROLES=' + esc((d.meta && d.meta.clickupWriteRoles || ["admin"]).join(",")) + '</p></div></section>' +
+        '<section class="panel"><div class="panel-head"><h3>' + esc(t("writecfg.title")) + '</h3><span class="status-pill ' + (d.meta && d.meta.clickupWrite ? "is-running" : "") + '">' + esc(d.meta && d.meta.clickupWrite ? t("writecfg.enabled") : t("writecfg.disabled")) + '</span></div><div class="panel-body stack-8"><p class="t-meta">' + esc(t("writecfg.desc")) + '</p><p class="t-mono t-meta">CLICKUP_WRITE_ENABLED=' + (d.meta && d.meta.clickupWrite ? "1" : "0 (disabled)") + ' · CLICKUP_API_TOKEN=' + (d.meta && d.meta.clickupTokenConfigured ? "configured (write scope must be set in ClickUp)" : "MISSING") + ' · CLICKUP_WRITE_ROLES=' + esc((d.meta && d.meta.clickupWriteRoles || []).join(",") || "none") + '</p></div></section>' +
         ((st.activity && st.activity.items && st.activity.items.length) ? '<section class="panel"><div class="panel-head"><h3>' + esc(t("audit.title")) + '</h3><span class="count-pill">' + st.activity.items.length + '</span></div><div class="table-wrap"><table class="mini-table"><thead><tr><th>' + esc(t("audit.when")) + "</th><th>" + esc(t("audit.actor")) + "</th><th>" + esc(t("col.product")) + "</th><th>" + esc(t("audit.event")) + "</th><th>" + esc(t("audit.changes")) + "</th></tr></thead><tbody>" + st.activity.items.slice(0, 25).map(function (ev) {
           var ch = (ev.changes || []).slice(0, 4).map(function (c) { return esc(c.field) + (c.previousValue !== null && c.previousValue !== undefined ? ": " + esc(String(c.previousValue).slice(0, 30)) + " → " : ": ") + esc(String(c.newValue === null || c.newValue === undefined ? "—" : c.newValue).slice(0, 30)); }).join("; ");
           return '<tr><td class="t-meta">' + esc(U.relativeTime(ev.at)) + '</td><td class="t-meta">' + esc(ev.actor && ev.actor.name || "—") + '</td><td class="t-meta">' + (ev.taskId ? '<a class="link" href="' + esc(M.taskHref(ev.taskId)) + '">' + esc(ev.taskName || ev.taskId) + "</a>" : esc(ev.taskName || "—")) + '</td><td class="t-meta">' + esc(ev.kind || "—") + (ev.result === "partial" ? ' <span class="status-pill is-pause">partial</span>' : "") + '</td><td class="t-meta break">' + (ch || esc((ev.fields || []).join(", ") || "—")) + "</td></tr>";

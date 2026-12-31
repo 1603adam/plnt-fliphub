@@ -6,7 +6,8 @@
   var shown = 24, PAGE_SIZE = 24, recentOrder = [];
   function recentRank(p) { var i = recentOrder.indexOf(p.pid); return i < 0 ? 1e9 : i; }
   var products = [], enabled = false;
-  var imgState = Object.create(null), preloadQueue = [], preloadActive = 0, MAX_PRELOAD = 3, preloadSeen = Object.create(null);
+  var imgState = Object.create(null), imgCooldown = Object.create(null), preloadQueue = [], preloadActive = 0, MAX_PRELOAD = 3, preloadSeen = Object.create(null);
+  function isCooling(k) { return imgCooldown[k] && Date.now() - imgCooldown[k] < 30000; }
   function imgKey(p) { return p.pid + ":" + (p.iv || ""); }
   function neutralPlaceholder(p) {
     return '<div class="pub-ph"><span class="pub-ph-mark" aria-hidden="true"><svg viewBox="0 0 64 64" width="42" height="42" fill="none"><path d="M18 46c0-18 14-28 30-28 0 18-10 30-28 30Z" fill="currentColor" opacity=".35"/><path d="M14 50c6-12 14-20 26-25" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></span><strong class="pub-ph-name">' + esc(p.name) + '</strong><span class="pub-ph-text">' + esc(t("noImage")) + "</span></div>";
@@ -20,7 +21,14 @@
         var loader = new Image();
         loader.decoding = "async";
         loader.onload = function () { imgState[j.key] = "loaded"; preloadActive -= 1; pumpPreload(); };
-        loader.onerror = function () { imgState[j.key] = "failed"; preloadActive -= 1; pumpPreload(); };
+        loader.onerror = function () {
+          if (!j.attempt && j.original) {
+            j.attempt = 1; loader.src = j.original;
+          } else {
+            imgState[j.key] = "failed"; imgCooldown[j.key] = Date.now();
+            preloadActive -= 1; pumpPreload();
+          }
+        };
         loader.src = j.src;
       })(job);
     }
@@ -31,17 +39,33 @@
       var key = imgKey(p);
       if (preloadSeen[key] || imgState[key] === "loaded" || imgState[key] === "failed") return;
       preloadSeen[key] = 1;
-      preloadQueue.push({ key: key, src: "/i/" + encodeURIComponent(p.pid) + (p.iv ? "?v=" + encodeURIComponent(p.iv) : "") });
+      if (isCooling(key)) return;
+      var baseSrc = "/i/" + encodeURIComponent(p.pid) + (p.iv ? "?v=" + encodeURIComponent(p.iv) : "");
+      preloadQueue.push({ key: key, src: baseSrc, original: baseSrc.replace(/\/i\//, "/i/" + encodeURIComponent(p.pid) + "/hero?") });
     });
     pumpPreload();
   }
-  document.addEventListener("load", function (e) { var img = e.target; if (img && img.tagName === "IMG" && img.hasAttribute("data-pub-img")) { var k = img.getAttribute("data-img-key"); if (k) imgState[k] = "loaded"; } }, true);
+  document.addEventListener("load", function (e) {
+    var img = e.target;
+    if (img && img.tagName === "IMG" && img.hasAttribute("data-pub-img")) {
+      var k = img.getAttribute("data-img-key");
+      if (k) imgState[k] = "loaded";
+    }
+  }, true);
   document.addEventListener("error", function (e) {
     var img = e.target;
-    if (!img || img.tagName !== "IMG" || !img.hasAttribute("data-pub-img") || img.getAttribute("data-img-fallback-done") === "1") return;
+    if (!img || img.tagName !== "IMG" || !img.hasAttribute("data-pub-img")) return;
+    var key = img.getAttribute("data-img-key");
+    if (key && imgState[key] === "loaded") return; // Never downgrade an already-verified hero.
+    if (img.getAttribute("data-img-fallback-done") === "1") return;
+    if (img.getAttribute("data-img-original-retried") !== "1") {
+      img.setAttribute("data-img-original-retried", "1");
+      var base = "/i/" + encodeURIComponent(img.getAttribute("data-pid") || "") + "/hero";
+      img.src = base + "?t=" + Date.now();
+      return;
+    }
     img.setAttribute("data-img-fallback-done", "1");
-    var k = img.getAttribute("data-img-key");
-    if (k) imgState[k] = "failed";
+    if (key) { imgState[key] = "failed"; imgCooldown[key] = Date.now(); }
     var holder = img.closest(".pub-media");
     if (holder) {
       var tmp = document.createElement("div");
@@ -49,32 +73,6 @@
       if (tmp.firstChild) holder.replaceChild(tmp.firstChild, img);
     }
   }, true);
-  var DICT = {
-    en: { brandSub: "Malaysia & Singapore Catalogue", navCatalogue: "Product Catalogue", empAccess: "Employee access",
-      eyebrow: "Official product websites", title: "Explore Our Product Websites", subtitle: "Discover products available in Malaysia and Singapore.",
-      searchLabel: "Search products", searchPh: "Search products...", marketLabel: "Market", allMarkets: "All markets",
-      langLabel: "Language", themeLabel: "Theme", thLight: "Botanical Light", thSand: "Warm Ivory", thDark: "Forest Night",
-      emptyTitle: "Our product catalogue is being refreshed", emptySub: "Please check back shortly.", foot: "Product websites catalogue for Malaysia & Singapore.",
-      viewWebsite: "View Website", preview: "Preview", all: "All categories", shown: "{n} products", backCat: "Back to catalogue",
-      notListed: "This product is not currently listed", notListedSub: "It may no longer be available right now. Browse our live catalogue.",
-      myShort: "Malaysia", sgShort: "Singapore", sortLabel: "Sort", sortImages: "Images first", sortAz: "A–Z", noImage: "No image", previewBlocked: "Preview cannot be shown here", previewBlockedSub: "This website does not allow embedded previews. Open the website to view it.", previewUnconfirmed: "Embedding is not confirmed. If the preview stays blank, open the website.", previewLoading: "Loading preview…" },
-    bm: { brandSub: "Katalog Malaysia & Singapura", navCatalogue: "Katalog Produk", empAccess: "Akses pekerja",
-      eyebrow: "Laman web produk rasmi", title: "Terokai Laman Web Produk Kami", subtitle: "Temui produk yang tersedia di Malaysia dan Singapura.",
-      searchLabel: "Cari produk", searchPh: "Cari produk...", marketLabel: "Pasaran", allMarkets: "Semua pasaran",
-      langLabel: "Bahasa", themeLabel: "Tema", thLight: "Botanical Cerah", thSand: "Putih Gading", thDark: "Malam Hutan",
-      emptyTitle: "Katalog produk sedang dikemas kini", emptySub: "Sila semak semula tidak lama lagi.", foot: "Katalog laman web produk untuk Malaysia & Singapura.",
-      viewWebsite: "Lihat Laman Web", preview: "Pratonton", all: "Semua kategori", shown: "{n} produk", backCat: "Kembali ke katalog",
-      notListed: "Produk ini tidak disenaraikan buat masa ini", notListedSub: "Mungkin tidak tersedia buat masa ini. Lihat katalog kami.",
-      myShort: "Malaysia", sgShort: "Singapura", sortLabel: "Susun", sortImages: "Bergambar dahulu", sortAz: "A–Z", noImage: "Tiada imej", previewBlocked: "Pratonton tidak dapat dipaparkan di sini", previewBlockedSub: "Laman web ini tidak membenarkan paparan terbenam. Buka laman web untuk melihatnya.", previewUnconfirmed: "Pembenaman tidak disahkan. Jika pratonton kosong, buka laman web.", previewLoading: "Memuatkan pratonton…" }
-  };
-  Object.assign(DICT.en, { sortRecent: "Recently added", loadMore: "Load more products", shownOf: "{shown} of {total} products", noImage: "Image unavailable", catLabel: "Category" });
-  Object.assign(DICT.bm, { sortRecent: "Baru ditambah", loadMore: "Muat lagi produk", shownOf: "{shown} daripada {total} produk", noImage: "Imej tidak tersedia", catLabel: "Kategori" });
-  function t(k) { return DICT[lang][k] || DICT.en[k] || k; }
-  function catClass(c) { var s = String(c || ""), n = 0; for (var i = 0; i < s.length; i += 1) n = (n + s.charCodeAt(i)) % 6; return "c" + n; }
-  /* 2.4: ClickUp category names are kept as stored; Bahasa Melayu labels are shown when a translation exists (EN fallback). */
-  var CAT_BM = { "Beauty": "Kecantikan", "Health": "Kesihatan", "Food & Grocery": "Makanan & Barangan Runcit", "Home Appliances": "Perkakas Rumah", "Book": "Buku", "Agriculture": "Pertanian", "Cleaning Supplies": "Barangan Pembersihan", "Home & Living": "Rumah & Gaya Hidup", "Personal Care": "Penjagaan Diri", "Supplements": "Suplemen", "Fashion": "Fesyen", "Baby": "Bayi", "Kitchen": "Dapur", "Pet": "Haiwan Peliharaan" };
-  function catLabel(c) { return lang === "bm" && CAT_BM[c] ? CAT_BM[c] : c; }
-  function esc(v) { return String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function applyTexts() {
     document.querySelectorAll("[data-i]").forEach(function (el) { el.textContent = t(el.getAttribute("data-i")); });
     document.querySelectorAll("[data-ph]").forEach(function (el) { el.setAttribute("placeholder", t(el.getAttribute("data-ph"))); });
@@ -127,7 +125,7 @@
       var canShowImg = Boolean(p.image) && imgState[key] !== "failed";
       var prioAttr = idx < 6 ? ' loading="eager" fetchpriority="high"' : (idx < 12 ? ' loading="eager"' : ' loading="lazy"');
       var media = canShowImg
-        ? '<img src="' + imgSrc + '" alt="' + esc(p.name) + '"' + prioAttr + ' decoding="async" data-pub-img data-img-key="' + esc(key) + '">'
+        ? '<img src="' + imgSrc + '" alt="' + esc(p.name) + '"' + prioAttr + ' decoding="async" data-pub-img data-pid="' + esc(p.pid) + '" data-img-key="' + esc(key) + '">'
         : neutralPlaceholder(p);
       var canPreview = (p.available || []).some(function (m) { return p.markets && p.markets[m] && p.markets[m].embed !== "restricted"; });
       return '<article class="pub-card" data-pid="' + esc(p.pid) + '">' +

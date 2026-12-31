@@ -54,22 +54,23 @@
     var id = u && u.id !== undefined && u.id !== null ? String(u.id) : "";
     var rawName = (u && (u.name || u.username)) || id || "";
     var al = id && aliases ? aliases[id] : null;
+    var formatted = FH.people ? FH.people.resolve(u || {}, id, aliases || {}) : { name: rawName || "—", fullName: rawName, search: rawName.toLowerCase() };
     if (al && al.group === "other") {
-      return { key: "w:" + (id || cleanPersonText(rawName)), id: id, name: al.alias || rawName || "—", fullName: rawName, group: "other" };
+      return { key: id ? "w:" + id : "w:" + cleanPersonText(rawName), id: id, name: formatted.name, fullName: rawName, search: formatted.search, group: "other" };
     }
     if (al && al.group === "marketer") {
-      return { key: "w:" + (id || cleanPersonText(rawName)), id: id, name: al.alias || rawName || "—", fullName: rawName, group: "marketer" };
+      return { key: id ? "w:" + id : "w:" + cleanPersonText(rawName), id: id, name: formatted.name, fullName: rawName, search: formatted.search, group: "marketer" };
     }
     var target = al && al.group === "website_team" && al.alias ? al.alias : rawName;
     var canon = canonicalTeamEntry(target) || canonicalTeamEntry(rawName);
     if (canon) {
       var full = cleanPersonText(rawName) !== cleanPersonText(canon.name) ? rawName : "";
-      return { key: "t:" + canon.key, id: id, name: canon.name, fullName: full, group: "website_team" };
+      return { key: "t:" + canon.key, id: id, name: canon.name, fullName: full, search: formatted.search, group: "website_team" };
     }
     if (al && al.group === "website_team") {
-      return { key: "w:" + (id || cleanPersonText(target)), id: id, name: al.alias || rawName || "—", fullName: rawName, group: "website_team" };
+      return { key: "w:" + (id || cleanPersonText(target)), id: id, name: formatted.name, fullName: rawName, search: formatted.search, group: "website_team" };
     }
-    return { key: "w:" + (id || cleanPersonText(rawName)), id: id, name: rawName || "—", fullName: "", group: "other" };
+    return { key: "w:" + (id || cleanPersonText(rawName)), id: id, name: formatted.name || "—", fullName: rawName !== formatted.name ? rawName : "", search: formatted.search, group: "other" };
   }
 
   function matchAssignee(task, filterValue, aliases) {

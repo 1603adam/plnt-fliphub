@@ -655,3 +655,18 @@ tbody tr:hover { background: var(--hover); }
   .td-edit-grid { grid-template-columns: minmax(0, 1fr); }
   .td-edit-bar { position: sticky; bottom: 8px; top: auto; }
 }
+
+/* 2.5.0 ClickUp-style inline editing on Task Details */
+.td-field { position: relative; }
+.td-field.is-writable { border-color: color-mix(in srgb, var(--brand-2) 30%, var(--border)); }
+.td-field.is-inline-editing { border-color: var(--brand-2); box-shadow: inset 3px 0 0 var(--brand-2); background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface)); }
+.td-inline-btn { position: absolute; top: 7px; right: 7px; width: 24px; height: 24px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--muted); display: inline-grid; place-items: center; cursor: pointer; opacity: .55; transition: opacity var(--t-fast), background var(--t-fast), color var(--t-fast); }
+.td-field:hover .td-inline-btn, .td-inline-btn:focus-visible { opacity: 1; color: var(--brand-2); background: var(--accent-soft); }
+.td-field.is-inline-editing dd { padding-right: 0; }
+.td-inline-form { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.td-inline-form .input, .td-inline-form .select, .td-inline-form .textarea { width: 100%; max-width: 100%; }
+.td-empty-hint { font-style: italic; font-size: 12.5px; }
+.td-add-menu { position: absolute; top: calc(100% + 4px); right: 0; min-width: 210px; z-index: 40; }
+.td-add-menu .select { width: 100%; }
+.pf-person-card.is-error { border-color: var(--st-kill); }
+@media (max-width: 700px) { .td-inline-btn { position: static; margin-top: 4px; } .d-card .g-foot { flex-wrap: wrap; } .pf-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pf-project-grid { grid-template-columns: minmax(0, 1fr); } }

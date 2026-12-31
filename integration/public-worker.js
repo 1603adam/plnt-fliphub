@@ -147,29 +147,50 @@ export default {
         });
       }
 
-      const im = path.match(/^\/i\/([A-Za-z0-9]{1,32})$/);
+      const im = path.match(/^\/i(?:\/([A-Za-z0-9]{1,32}))?(?:\/(hero|thumbnail))?$/);
       if (im) {
-        const pid = im[1];
+        const pid = im[1]; const kind = im[2] || "hero";
         const pub = await loadPublished(env);
         // Image is served ONLY while its product is currently in the published RUNNING catalogue with a matched image.
         const stillPublished = pub.products.some((p) => p.pid === pid && p.image);
         if (!stillPublished || !pub.images[pid]) return json({ ok: false, code: "NOT_FOUND" }, 404);
         const entry = pub.images[pid];
+        const validKey = (k) => {
+          const s = String(k || "");
+          return /^(products|heroes|thumbnails)\/[A-Za-z0-9/_.-]+$/.test(s) && s.indexOf("..") < 0;
+        };
         const key = String(entry && entry.key || "");
-        if (!/^(products|heroes)\/[A-Za-z0-9/_.-]+$/.test(key) || key.indexOf("..") >= 0) return json({ ok: false, code: "NOT_FOUND" }, 404);
+        if (!validKey(key)) return json({ ok: false, code: "NOT_FOUND" }, 404);
         const b = bucketOf(env);
-        const obj = b ? await b.get(key) : null;
+        if (!b) return json({ ok: false, code: "NOT_FOUND" }, 404);
+        let obj = await b.get(key), servedEntry = entry, fallback = null;
+        if (!obj && kind === "thumbnail" && validKey(entry && entry.thumb)) {
+          obj = await b.get(entry.thumb);
+          servedEntry = Object.assign({}, entry, { ct: "image/webp" });
+          fallback = "thumbnail";
+        }
+        if (!obj && validKey(entry && entry.prev)) {
+          obj = await b.get(entry.prev);
+          fallback = "previous";
+        }
+        if (!obj && validKey(entry && entry.alt) && entry.alt !== pid) {
+          const other = pub.images[entry.alt];
+          if (other && validKey(other.key)) {
+            obj = await b.get(other.key);
+            if (obj) { servedEntry = other; fallback = "cross-market"; }
+          }
+        }
         if (!obj) return json({ ok: false, code: "NOT_FOUND" }, 404);
-        const ct = (obj.httpMetadata && obj.httpMetadata.contentType) || entry.ct || "image/webp";
+        if (fallback === "previous") servedEntry = Object.assign({}, entry, { ct: (obj.httpMetadata && obj.httpMetadata.contentType) || "image/webp" });
+        const ct = (obj.httpMetadata && obj.httpMetadata.contentType) || servedEntry.ct || "image/webp";
         if (!/^image\/(webp|jpeg|png|avif)$/.test(ct)) return json({ ok: false, code: "UNSUPPORTED_MEDIA" }, 415);
-        return new Response(obj.body, {
-          status: 200,
-          headers: headers({
-            "Content-Type": ct,
-            "Cache-Control": "public, max-age=60, must-revalidate",
-            "Content-Security-Policy": "default-src 'none'; sandbox"
-          })
-        });
+        const respHeaders = {
+          "Content-Type": ct,
+          "Cache-Control": "public, max-age=60, must-revalidate",
+          "Content-Security-Policy": "default-src 'none'; sandbox"
+        };
+        if (fallback) respHeaders["X-FlipHub-Fallback"] = fallback;
+        return new Response(obj.body, { status: 200, headers: headers(respHeaders) });
       }
 
       // Never proxy private APIs or private employee pages on this host.

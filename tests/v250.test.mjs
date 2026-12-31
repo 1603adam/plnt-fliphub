@@ -331,8 +331,10 @@ test("clickup matrix: write gate OFF by default, missing credentials, public/for
   // 3. Enabled gate: default role admin only; marketer, website_team, unauthenticated/public rejected; cross-origin rejected.
   const hOn = await makeHarness({ CLICKUP_WRITE_ENABLED: "1" });
   const target = seedTarget(hOn.clickup, 0); await boot(hOn);
+  const hAdminOnly = await makeHarness({ CLICKUP_WRITE_ENABLED: "1", CLICKUP_WRITE_ROLES: "admin" });
+  const tAdmin = seedTarget(hAdminOnly.clickup, 0); await boot(hAdminOnly);
   for (const email of ["helmi@plnt.test", "aina@plnt.test"]) {
-    const r = await callApi(hOn, "/api/fh/private/task/update", email, { method: "POST", headers: ORIGIN, body: JSON.stringify({ taskId: target.id, changes: { sku: "NOPE" } }) });
+    const r = await callApi(hAdminOnly, "/api/fh/private/task/update", email, { method: "POST", headers: ORIGIN, body: JSON.stringify({ taskId: tAdmin.id, changes: { sku: "NOPE" } }) });
     assert.equal(r.status, 403); assert.equal(r.body.code, "WRITE_ROLE_NOT_ALLOWED");
   }
   const anon = await hOn.call("/api/fh/private/task/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });

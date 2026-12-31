@@ -23,6 +23,7 @@
  */
 
 import { PSL_BY_TLD, PSL_VERSION } from "./psl.js";
+import FHPeople from "../frontend/assets/js/people.js";
 
 const SERVICE = "plnt-fliphub-api";
 const VERSION = "2.5.0";
@@ -1899,14 +1900,14 @@ function heroView(task, market, hIndex, verify, env) {
   // KILL / request-only records leave the gallery; any saved image stays in R2 and returns without re-download.
   // A previously saved image stays visible while its domain waits for approval.
   const eligibleNow = heroEligible(env).has(String(task.status).toUpperCase());
-  if (!eligibleNow) return { state: "not_applicable", reason: "STATUS_NOT_ELIGIBLE", stored: Boolean(entry && entry.state === "available") };
-  if (verify.status === "domain_pending" && !(entry && entry.state === "available")) return { state: "not_applicable", reason: "DOMAIN_NOT_APPROVED" };
-  if (verify.status === "domain_blocked") return { state: "not_applicable", reason: "DOMAIN_BLOCKED" };
   if (entry && entry.state === "available" && entry.key) {
     const v = entry.updated_at ? Date.parse(entry.updated_at) || 0 : 0;
     const base = `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}`;
-    return { state: "available", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, last_success_at: entry.last_success_at || entry.updated_at || null, landing_url: entry.landing_url || null, source_url: entry.source_url || null, width: entry.width || null, height: entry.height || null, confidence: Math.round(heroConfidence(entry) * 100) / 100, manual: heroIsManual(entry), suspect: Boolean(entry.suspect), last_known_good: Boolean(entry.last_known_good), method: entry.method || null, has_previous: Boolean(entry.previous_key) };
+    return { state: eligibleNow ? "available" : "stored", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, last_success_at: entry.last_success_at || entry.updated_at || null, landing_url: entry.landing_url || null, source_url: entry.source_url || null, width: entry.width || null, height: entry.height || null, confidence: Math.round(heroConfidence(entry) * 100) / 100, manual: heroIsManual(entry), suspect: Boolean(entry.suspect), last_known_good: Boolean(entry.last_known_good), method: entry.method || null, has_previous: Boolean(entry.previous_key), status_not_auto_eligible: !eligibleNow };
   }
+  if (!eligibleNow) return { state: "not_applicable", reason: "STATUS_NOT_ELIGIBLE", stored: false };
+  if (verify.status === "domain_pending") return { state: "not_applicable", reason: "DOMAIN_NOT_APPROVED" };
+  if (verify.status === "domain_blocked") return { state: "not_applicable", reason: "DOMAIN_BLOCKED" };
   const diag = entry ? { reason: entry.reason || null, attempts: entry.attempts || 0, checked_at: entry.checked_at || null, next_attempt_at: entry.next_attempt_at || null } : {};
   if (entry && entry.state === "review") return Object.assign({ state: "review" }, diag, { reason: entry.reason || "AMBIGUOUS" });
   if (entry && entry.state === "unavailable" && sameWebsite(entry.website_url, url)) return Object.assign({ state: "unavailable" }, diag, { next_attempt_at: entry.checked_at ? new Date(Date.parse(entry.checked_at) + 3 * 86400000).toISOString() : null });
@@ -2137,7 +2138,7 @@ async function bootstrapHeroIndex(bucket) {
       let listed;
       try { listed = await bucket.list({ prefix, limit: 1000, cursor, include: ["customMetadata", "httpMetadata"] }); } catch (err) { listed = await bucket.list({ prefix, limit: 1000, cursor }); }
       for (const obj of listed.objects || []) {
-        const hero = String(obj.key).match(/^heroes\/([^/]+)\/(my|sg)\/(original-image|original)\.([a-z0-9]+)$/i);
+        const hero = String(obj.key).match(/^heroes\/([^/]+)\/(my|sg)\/(original-image|original)(?:-[a-f0-9]{12,24})?\.([a-z0-9]+)$/i);
         const thumb = String(obj.key).match(/^thumbnails\/([^/]+)\/(my|sg)\/thumbnail\.([a-z0-9]+)$/i);
         const m = hero || thumb;
         if (!m) continue;
@@ -2217,29 +2218,27 @@ async function saveHeroBytes(env, bucket, bytes, taskId, market, finalUrl, websi
     throw new WorkerError(422, "IMAGE_TOO_SMALL", "Image is too small to be a hero creative (icon-sized).");
   }
   const base = keyMode === "task" ? null : productBase(websiteUrl, market);
-  const originalKey = (keyMode === "task" || !base) ? `heroes/${taskId}/${market}/original.${detected.ext}` : `${base}/hero.${detected.ext}`;
-  const thumbnailKey = (keyMode === "task" || !base) ? `thumbnails/${taskId}/${market}/thumbnail.webp` : `${base}/thumbnail.webp`;
   const updatedAt = new Date().toISOString();
   const hash = (await shaBinary(bytes)).slice(0, 24);
-  // Identical image already stored at this key: keep it (no rewrite). Previous valid image is never deleted before the
-  // replacement has been downloaded, validated and written; earlier objects are not deleted at all.
-  if (!repair && prev && prev.state === "available" && prev.hash === hash && prev.key === originalKey) {
-    return Object.assign({}, prev, { checked_at: updatedAt, website_url: websiteUrl || prev.website_url, reason: null, attempts: 0, next_attempt_at: null });
+  const legacyKey = (keyMode === "task" || !base) ? `heroes/${taskId}/${market}/original.${detected.ext}` : `${base}/hero.${detected.ext}`;
+  const legacyThumb = (keyMode === "task" || !base) ? `thumbnails/${taskId}/${market}/thumbnail.webp` : `${base}/thumbnail.webp`;
+  const preservedPrevKey = prev && prev.state === "available" && prev.key ? prev.key : null;
+  if (!repair && prev && prev.state === "available" && prev.hash === hash) {
+    const old = await bucket.head(prev.key || legacyKey);
+    if (old) return Object.assign({}, prev, { checked_at: updatedAt, website_url: websiteUrl || prev.website_url, reason: null, last_error: null, last_error_at: null, attempts: 0, next_attempt_at: null });
   }
-  // Preserve the previous valid hero under a dedicated key before overwriting the exact same R2 key with new bytes.
-  let preservedPrevKey = prev && prev.key && prev.key !== originalKey ? prev.key : null;
-  if (prev && prev.state === "available" && prev.key === originalKey && prev.hash && prev.hash !== hash) {
-    try {
-      const oldObj = await bucket.get(originalKey);
-      if (oldObj && typeof oldObj.arrayBuffer === "function") {
-        const prevBytes = await oldObj.arrayBuffer();
-        if (prevBytes && prevBytes.byteLength) {
-          const prevKey = originalKey.replace(/\.[a-z0-9]+$/i, "") + `.prev-${Date.now().toString(36)}.${detected.ext}`;
-          await bucket.put(prevKey, prevBytes, { httpMetadata: oldObj.httpMetadata || { contentType: detected.mime }, customMetadata: Object.assign({}, oldObj.customMetadata || {}, { preservedPrevious: "1" }) });
-          preservedPrevKey = prevKey;
-        }
-      }
-    } catch (err) {}
+  // Immutable versioning: reuse legacy key ONLY when no object exists there; never overwrite an existing R2 object.
+  let originalKey = legacyKey, thumbnailKey = legacyThumb;
+  const existingLegacy = await bucket.head(legacyKey);
+  if (existingLegacy) {
+    const prefix = legacyKey.replace(/\.[a-z0-9]+$/i, "");
+    originalKey = `${prefix}-${hash}.${detected.ext}`;
+    const thumbPrefix = legacyThumb.replace(/\.webp$/i, "");
+    thumbnailKey = `${thumbPrefix}-${hash}.webp`;
+  }
+  const already = await bucket.head(originalKey);
+  if (already) {
+    return { state: "available", key: originalKey, previous_key: preservedPrevKey, format: detected.ext, content_type: detected.mime, size: bytes.byteLength, thumb_key: await bucket.head(thumbnailKey) ? thumbnailKey : null, thumb_size: bytes.byteLength, source_url: finalUrl || null, website_url: websiteUrl || null, landing_url: landingUrl || websiteUrl || null, updated_at: updatedAt, checked_at: updatedAt, last_success_at: updatedAt, last_verify_at: updatedAt, last_known_good: false, last_error: null, last_error_at: null, retry_after: null, next_attempt_at: null, attempts: 0, reason: null, candidates: null, method: method || "auto", hash, width: dims.width, height: dims.height };
   }
   let thumbKey = null, thumbBytes = null;
   if (env.IMAGES) {
@@ -2247,15 +2246,18 @@ async function saveHeroBytes(env, bucket, bytes, taskId, market, finalUrl, websi
       const transformed = await env.IMAGES.input(bytes).transform({ width: 640, fit: "scale-down" }).output({ format: "image/webp", quality: 82 });
       const derivative = await transformed.response().arrayBuffer();
       if (derivative.byteLength > 0) {
-        await bucket.put(thumbnailKey, derivative, { httpMetadata: { contentType: "image/webp", cacheControl: "private, max-age=3600" }, customMetadata: { taskId, market, sourceUrl: finalUrl || "", thumbnailKind: "derivative", format: "webp", updatedAt } });
-        thumbKey = thumbnailKey; thumbBytes = derivative.byteLength;
+        await bucket.put(thumbnailKey, derivative, { httpMetadata: { contentType: "image/webp", cacheControl: "private, max-age=3600" }, customMetadata: { taskId, market, sourceUrl: finalUrl || "", thumbnailKind: "derivative", format: "webp", updatedAt, hash } });
+        const th = await bucket.head(thumbnailKey);
+        if (th) { thumbKey = thumbnailKey; thumbBytes = derivative.byteLength; }
       }
     } catch (err) { thumbKey = null; }
   }
   await bucket.put(originalKey, bytes, {
     httpMetadata: { contentType: detected.mime, cacheControl: "private, max-age=3600" },
-    customMetadata: { taskId, market, sourceUrl: finalUrl || "", websiteUrl: websiteUrl || "", landingUrl: landingUrl || websiteUrl || "", extractionStatus: "stored", format: detected.ext, contentType: detected.mime, thumbnailKind: thumbKey ? "derivative" : "original-fallback", updatedAt, method: method || "auto", width: String(dims.width || ""), height: String(dims.height || ""), sha256: hash, assetVersion: "2.5.0" }
+    customMetadata: { taskId, market, sourceUrl: finalUrl || "", websiteUrl: websiteUrl || "", landingUrl: landingUrl || websiteUrl || "", extractionStatus: "stored", format: detected.ext, contentType: detected.mime, thumbnailKind: thumbKey ? "derivative" : "original-fallback", updatedAt, method: method || "auto", width: String(dims.width || ""), height: String(dims.height || ""), sha256: hash, assetVersion: "2.5.0-immutable" }
   });
+  // Verify stored R2 object BEFORE activating active index reference.
+  if (!await bucket.head(originalKey)) throw new WorkerError(502, "R2_VERIFY_FAILED", "Saved hero image could not be verified in R2.");
   return { state: "available", key: originalKey, previous_key: preservedPrevKey, format: detected.ext, content_type: detected.mime, size: bytes.byteLength, thumb_key: thumbKey, thumb_size: thumbBytes, source_url: finalUrl || null, website_url: websiteUrl || null, landing_url: landingUrl || websiteUrl || null, updated_at: updatedAt, checked_at: updatedAt, last_success_at: updatedAt, last_verify_at: updatedAt, last_known_good: false, last_error: null, last_error_at: null, retry_after: null, next_attempt_at: null, attempts: 0, reason: null, candidates: null, method: method || "auto", hash, width: dims.width, height: dims.height };
 }
 async function storeHeroImage(env, bucket, taskId, market, imageUrl, websiteUrl, method, prev, repair, landingUrl) {
@@ -2806,8 +2808,7 @@ function runTick(env, opts) {
       }
       try { await flushNotifications(tick); } catch (err) {}
       try { await recordThroughput(tick); } catch (err) {}
-      // Public customer feed (automatic RUNNING policy, explicit opt-in). Status/link/domain changes publish at once;
-      // verification and hero progress alone are folded in at most every 10 minutes on Free.
+      // Public customer feed (automatic RUNNING policy, explicit opt-in). Publish hero progress promptly.
       try {
         const pubMeta = Object.assign({}, tick.meta || {}, tick.metaPatch || {});
         if (!publicEnabled(env)) {
@@ -2818,7 +2819,7 @@ function runTick(env, opts) {
           const pubSig = structural + "|" + adminView + "|" + (tick.metaPatch.stateVersion || pubMeta.stateVersion || "0");
           const prevStructural = String(pubMeta.publicSig || "").split("|").slice(0, 2).join("|");
           const lastAt = pubMeta.publicUpdatedAt ? Date.parse(pubMeta.publicUpdatedAt) : 0;
-          const due = pubMeta.publicSig !== pubSig && (structural !== prevStructural || Boolean(pubMeta.publicDeferred) || limits.mode === "paid" || Date.now() - lastAt >= 10 * 60000);
+          const due = pubMeta.publicSig !== pubSig && (structural !== prevStructural || Boolean(pubMeta.publicDeferred) || limits.mode === "paid" || Date.now() - lastAt >= 5 * 60000 || (tick.result.heroes || 0) > 0);
           if (due && (limits.mode === "paid" || opts.queuesOnly || canSpend(tick, 0.9))) {
             const published = await publicPhase(tick, opts);
             if (published) { tick.metaPatch.publicSig = pubSig; tick.metaPatch.publicDeferred = false; }
@@ -2879,7 +2880,7 @@ async function handleHeroUpload(request, env, ctx) {
   }
   const task = await getTaskRecord(env, taskId);
   if (!task || !canManageHero(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted for this role.");
-  if (!heroEligible(env).has(normStatus(task.status)) || isUnbuiltStatus(task.status)) throw new WorkerError(422, "ASSET_NOT_ELIGIBLE", "Manual hero upload is for built eligible products (RUNNING, READY, PAUSE, COMPLETE).");
+  if (!marketUrl(task, market)) throw new WorkerError(422, "NO_WEBSITE", "Add a MY or SG website URL before managing a hero.");
   const hIndex = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero");
   const prev = hIndex.entries ? hIndex.entries[`${task.id}::${market}`] : null;
   const stored = await saveHeroBytes(env, bucket, bytes, task.id, market, "", marketUrl(task, market), label, prev, false, "task");
@@ -2903,7 +2904,7 @@ async function handleHeroRetryOne(request, env, ctx) {
   const market = String(body.market || "MY").toUpperCase() === "SG" ? "SG" : "MY";
   const task = await getTaskRecord(env, taskId);
   if (!task || !task.id || !canManageHero(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted for this role.");
-  if (!heroEligible(env).has(normStatus(task.status))) throw new WorkerError(422, "ASSET_NOT_ELIGIBLE", "Hero recovery is limited to built eligible statuses.");
+  if (!marketUrl(task, market)) throw new WorkerError(422, "NO_WEBSITE", "This task has no URL for the selected market.");
   const key = `${task.id}::${market}`;
   await updateJson(bucket, KEYS.heroIndex, () => ({ version: "0", entries: {} }), (idx) => {
     idx.entries = idx.entries || {};
@@ -3031,13 +3032,31 @@ async function publicPhase(tick, opts) {
     const okM = heM && heM.state === "available" && heM.key && sameWebsite(heM.website_url, t.my_link);
     const okS = heS && heS.state === "available" && heS.key && sameWebsite(heS.website_url, t.sg_link);
     const use = okM ? heM : okS ? heS : null;
-    if (use) images[pid] = { key: use.key, ct: use.content_type || (use.format === "png" ? "image/png" : use.format === "jpg" ? "image/jpeg" : use.format === "avif" ? "image/avif" : "image/webp"), hash: use.hash ? String(use.hash).slice(0, 8) : undefined };
+    if (use) {
+      const imgEntry = { key: use.key, ct: use.content_type || (use.format === "png" ? "image/png" : use.format === "jpg" ? "image/jpeg" : use.format === "avif" ? "image/avif" : "image/webp"), hash: use.hash ? String(use.hash).slice(0, 8) : undefined };
+      if (use.previous_key) imgEntry.prev = use.previous_key;
+      if (use.thumb_key) imgEntry.thumb = use.thumb_key;
+      images[pid] = imgEntry;
+    }
     const markets = {};
     Object.keys(d.markets).forEach((m) => {
       const embed = d.states[m] && d.states[m].embed;
       markets[m] = { url: d.markets[m], embed: embed === "restricted" || embed === "allowed" ? embed : "unconfirmed" };
     });
     products.push({ pid, name: nm[0], category: nm[1] || "", markets, available: Object.keys(markets), image: Boolean(use), heroMarket: use ? (use === heM ? "MY" : "SG") : null });
+  }
+  // Same-product cross-market fallback hints in the private public-images manifest only (opaque public PIDs).
+  const visiblePids = new Set(products.map((p) => p.pid));
+  for (const p of products) {
+    if (!p.image || !images[p.pid]) continue;
+    if (p.available.length === 2) {
+      for (const otherPid of Object.keys(images)) {
+        if (otherPid !== p.pid && visiblePids.has(otherPid)) {
+          const otherProd = products.find((q) => q.pid === otherPid);
+          if (otherProd && !otherProd.image) { images[otherPid].alt = p.pid; break; }
+        }
+      }
+    }
   }
   spend(tick, running.length * 0.004 + products.length * 0.003);
   products.sort((a, b) => a.name.localeCompare(b.name));
@@ -3303,9 +3322,9 @@ const WRITE_CUSTOM_KEYS = new Set(["my_link", "sg_link", "sku", "website_assigne
 function clickupWriteEnabled(env) { return /^(1|true|yes|on)$/i.test(String((env && env.CLICKUP_WRITE_ENABLED) || "").trim()); }
 function clickupWriteRoles(env) {
   if (!clickupWriteEnabled(env)) return [];
-  const raw = String((env && env.CLICKUP_WRITE_ROLES) || "admin").toLowerCase();
+  const raw = String((env && env.CLICKUP_WRITE_ROLES) || "admin,website_team,marketer").toLowerCase();
   const out = raw.split(/[,\s]+/).map(normalizeRole).filter((r) => ALLOWED_ROLES.indexOf(r) >= 0);
-  return out.length ? [...new Set(out)] : ["admin"];
+  return out.length ? [...new Set(out)] : ["admin", "website_team", "marketer"];
 }
 function updatedValueMs(v) {
   if (v === null || v === undefined || v === "") return null;
@@ -3522,15 +3541,34 @@ function canEditSpecificTask(user, env, task) {
   }
   return false;
 }
+let activeWriteMarketers = null;
 function normalizeComparable(key, val) {
   if (val === undefined || val === null || val === "") return "";
   if (key === "status") return normStatus(val);
   if (key === "checkbox" || key === "html_order_form" || key === "pixel_order_form" || key === "request_sample") return val === true || val === "true" || val === 1 ? true : (val === false || val === "false" || val === 0 ? false : "");
   if (key === "my_link" || key === "sg_link") return sanitizeLinkUrl(val) || String(val).trim();
-  if (key === "marketerIds") return (Array.isArray(val) ? val : [val]).map((x) => String(x && typeof x === "object" ? (x.id || x.key) : x).trim()).filter(Boolean).sort().join(",");
-  if (key === "website_assignee") return (Array.isArray(val) ? val : [val]).map((x) => String(x && typeof x === "object" ? (x.name || x.username || x.id) : x).trim().toLowerCase()).filter(Boolean).sort().join(",");
-  if (key === "tags") return (Array.isArray(val) ? val : [val]).map((x) => String(x && typeof x === "object" ? x.name : x).trim().toLowerCase()).filter(Boolean).sort().join(",");
-  if (key === "campaign_labels" || key === "labels") return (Array.isArray(val) ? val : String(val).split(",")).map((x) => String(x && typeof x === "object" ? x.name : x).trim().toLowerCase()).filter(Boolean).sort().join(",");
+  function stableIdList(arr, splitComma) {
+    const out = [];
+    const parts = Array.isArray(arr) ? arr : (splitComma && typeof arr === "string" ? arr.split(",") : [arr]);
+    for (const item of parts) {
+      if (item && typeof item === "object") { if (item.id) out.push(String(item.id)); else if (item.key) out.push(String(item.key)); else if (item.name) out.push(String(item.name)); }
+      else if (item !== undefined && item !== null && item !== "") out.push(String(item));
+    }
+    return out.map((x) => x.replace(/^u:/, "").trim().toLowerCase()).filter(Boolean).sort().join(",");
+  }
+  if (key === "marketerIds") {
+    const out = [];
+    for (const item of (Array.isArray(val) ? val : [val])) {
+      const raw = (item && typeof item === "object") ? (item.id || item.key || item.name) : item;
+      if (raw === undefined || raw === null || raw === "") continue;
+      const s = String(raw);
+      const mk = activeWriteMarketers && (activeWriteMarketers.byId.get(s) || activeWriteMarketers.byId.get(s.replace(/^u:/, "")) || activeWriteMarketers.list.find((x) => x.key === s));
+      out.push(mk ? mk.key : s.toLowerCase());
+    }
+    return out.sort().join(",");
+  }
+  if (key === "website_assignee" || key === "users") return stableIdList(val);
+  if (key === "tags" || key === "campaign_labels" || key === "labels") return stableIdList(val, true);
   if (key === "start_date" || key === "due_date" || key === "date") {
     const str = String(val).trim();
     const dm = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -3547,7 +3585,7 @@ function currentTaskFieldValue(task, key) {
   if (key === "marketerIds") return (task.marketers || []).filter((m) => m.confirmed !== false).map((m) => m.id || m.key);
   if (key === "my_link") return task.my_link || "";
   if (key === "sg_link") return task.sg_link || "";
-  if (key === "website_assignee") return (task.website_assignees || []).map((u) => u.name || u.username || u.id);
+  if (key === "website_assignee") return (task.website_assignees || []).map((u) => u.id || u.name || u.username);
   return task[key];
 }
 function auditPreview(v) {
@@ -3641,7 +3679,7 @@ async function handleTaskOptions(request, env) {
       ? "ClickUp write access is disabled on the server. An administrator must set CLICKUP_WRITE_ENABLED=1 on the private Worker and confirm the API token has write scope."
       : !tokenConfigured
         ? "ClickUp API token or List ID is not configured on the Worker."
-        : `Role "${user.role}" is read-only. Configured write roles: ${roles.join(", ") || "admin"}.`;
+        : `Role "${user.role}" is read-only. Configured write roles: ${roles.join(", ")}.`;
     return json({ success: true, writeEnabled: enabled, tokenConfigured, writeRoles: roles, canWrite: false, canCreate: false, role: user.role, reason, note: reason, fields: {}, readOnlyFields: [] }, 200);
   }
   const bucket = assetBucket(env);
@@ -3776,6 +3814,7 @@ async function handleTaskUpdate(request, env, ctx) {
   if (homeList !== String(env.CLICKUP_LIST_ID)) throw new WorkerError(403, "OUT_OF_LIST", "This task is not in the configured ClickUp List and cannot be edited from FlipHub.");
   const bucket = assetBucket(env);
   const { defsInfo, defs, marketers } = await loadWriteDefs(env);
+  activeWriteMarketers = marketers;
   const before = normalizeTask(raw, { env, defs, htmlOrderFormId: defsInfo.htmlOrderFormId, requestSampleId: defsInfo.requestSampleId || null, contentBriefId: defsInfo.contentBriefId || null, shopeeId: defsInfo.shopeeId || null, extraIds: defsInfo.extraIds || {}, marketers });
   if (!canEditSpecificTask(user, env, before)) throw new WorkerError(403, "TASK_OWNERSHIP_REQUIRED", "You do not have permission to edit this ClickUp task.");
   const changes = body.changes && typeof body.changes === "object" ? body.changes : {};
@@ -3804,7 +3843,7 @@ async function handleTaskUpdate(request, env, ctx) {
       let latest = null; try { latest = await buildDetailItem(before, env); } catch (err) {}
       return json({ success: false, code: "CONFLICT", error: "One or more fields changed in ClickUp while you were editing.", conflicts, latestUpdatedAt: raw.date_updated || null, task: latest }, 409);
     }
-  } else if (body.baseUpdatedAt !== undefined && body.baseUpdatedAt !== null && body.baseUpdatedAt !== "" && !body.resolveConflicts && updatedValueMs(body.baseUpdatedAt) !== updatedValueMs(raw.date_updated)) {
+  } else if (!body.inline && body.baseUpdatedAt !== undefined && body.baseUpdatedAt !== null && body.baseUpdatedAt !== "" && !body.resolveConflicts && updatedValueMs(body.baseUpdatedAt) !== updatedValueMs(raw.date_updated)) {
     let latest = null; try { latest = await buildDetailItem(before, env); } catch (err) {}
     return json({ success: false, code: "CONFLICT", error: "This task changed in ClickUp since it was loaded. Reload it before saving.", conflicts: Object.keys(changes).map((k) => ({ field: k, label: k, originalValue: null, remoteValue: auditPreview(currentTaskFieldValue(before, k)), proposedValue: auditPreview(changes[k]) })), latestUpdatedAt: raw.date_updated || null, task: latest }, 409);
   }
@@ -3882,6 +3921,22 @@ async function handleHealth(env) {
   const access = getAccessConfig(env);
   const meta = await getMetaCached(env).catch(() => null);
   return json({ success: true, service: SERVICE, version: VERSION, mode: "connected", configured: { clickup: Boolean(env.CLICKUP_API_TOKEN && env.CLICKUP_LIST_ID), access: Boolean(access.teamDomain && access.aud), roles: Boolean(getRoleProfiles(env)), assets: Boolean(env.ASSETS), r2: Boolean(assetBucket(env)), images: Boolean(env.IMAGES), clickupWrite: clickupWriteEnabled(env), clickupWriteRoles: clickupWriteRoles(env), clickupTokenConfigured: Boolean(env.CLICKUP_API_TOKEN && env.CLICKUP_LIST_ID) }, snapshot: { ready: Boolean(meta && meta.version), syncedAt: meta && meta.syncedAt || null }, time: new Date().toISOString() }, 200);
+}
+async function assertSafeRequestOrigin(request) {
+  const method = String(request.method || "GET").toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
+  const origin = String(request.headers.get("Origin") || "").trim();
+  const site = String(request.headers.get("Sec-Fetch-Site") || "").toLowerCase();
+  if (site && site !== "same-origin" && site !== "none") throw new WorkerError(403, "ORIGIN_NOT_ALLOWED", "Cross-site mutation request rejected.");
+  if (origin) {
+    let same = false;
+    try { same = new URL(origin).origin === new URL(request.url).origin; } catch (err) {}
+    if (!same) throw new WorkerError(403, "ORIGIN_NOT_ALLOWED", "Cross-origin mutation request rejected.");
+  }
+  const ct = String(request.headers.get("Content-Type") || "").toLowerCase();
+  if (!origin && ct && !ct.includes("application/json") && !ct.includes("multipart/form-data")) {
+    if (!request.headers.get("Cf-Access-Jwt-Assertion")) throw new WorkerError(403, "ORIGIN_NOT_ALLOWED", "Form submissions require a same-origin browser request.");
+  }
 }
 async function authed(request, env, roles) {
   const auth = await authorize(request, env, roles || ALLOWED_ROLES);
@@ -4053,7 +4108,7 @@ async function handleHeroCache(request, env, ctx) {
   if (!isApprovedImageUrl(imageUrl, env)) return jsonError(400, "INVALID_IMAGE_URL", "Image URL must be an approved HTTPS source.");
   const task = await getTaskRecord(env, taskId);
   if (!task || !canManageHero(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted for this role.");
-  if (!heroEligible(env).has(normStatus(task.status)) || isUnbuiltStatus(task.status)) return jsonError(422, "ASSET_NOT_ELIGIBLE", "Hero import is limited to eligible workflow statuses.");
+  if (!marketUrl(task, market)) return jsonError(422, "NO_WEBSITE", "Add a MY or SG website URL before selecting an image.");
   const idxPrev = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero");
   const prevEntry = idxPrev && idxPrev.entries ? idxPrev.entries[`${taskId}::${market}`] : null;
   const stored = await storeHeroImage(env, bucket, taskId, market, imageUrl, marketUrl(task, market), "admin-review", prevEntry, false);
@@ -4416,6 +4471,7 @@ async function handleDomains(request, env) {
 
 /* ---- employee directory (independent of login accounts) ---- */
 const DEFAULT_WEBSITE_TEAM = "Hasnul,Adam Iskandar,Nadeel,Farah,Arisha";
+function displayPersonName(raw, id, aliases) { return FHPeople.resolve(raw || {}, id, aliases || {}).name; }
 async function handlePeople(request, env) {
   const user = await authed(request, env, ["admin"]);
   const bucket = assetBucket(env);
@@ -4506,7 +4562,7 @@ async function handlePeople(request, env) {
           }
         }
       }
-      const p = person(a.key, { name: a.name, group: a.known ? "known_marketer" : (alias && alias.group === "marketer" ? "known_marketer" : "other"), ids: a.id ? [String(a.id)] : [], confirmed: a.known });
+      const p = person(a.key, { name: displayPersonName(a.name, a.id), group: a.known ? "known_marketer" : (alias && alias.group === "marketer" ? "known_marketer" : "other"), ids: a.id ? [String(a.id)] : [], confirmed: a.known });
       if (alias && !a.known) { p.alias = alias.alias || null; if (alias.group === "marketer") p.group = "known_marketer"; else if (alias.group === "other") p.group = "other"; }
       if (a.id && p.ids.indexOf(String(a.id)) < 0) p.ids.push(String(a.id));
       recordName(p, a.name);
@@ -4517,7 +4573,7 @@ async function handlePeople(request, env) {
     for (const w of web) {
       const rawName = w.name || w.username || "Unknown";
       const r = resolveWebPerson(rawName, w.id);
-      const p = person(r.key, { name: r.name, group: r.group, ids: [], confirmed: r.confirmed });
+      const p = person(r.key, { name: displayPersonName(rawName, w.id), group: r.group, ids: [], confirmed: r.confirmed });
       if (w.id && p.ids.indexOf(String(w.id)) < 0) p.ids.push(String(w.id));
       recordName(p, rawName);
       if (r.alias && r.group !== "known_website_team") p.alias = r.alias.alias || null;
@@ -4817,6 +4873,7 @@ export default {
       const path = url.pathname;
       const method = request.method.toUpperCase();
       if (method === "OPTIONS") return new Response(null, { status: 204, headers: securityHeaders() });
+      if (method !== "GET" && method !== "HEAD") await assertSafeRequestOrigin(request);
 
       /* API routes */
       if (path.startsWith("/api/fh/") || path === "/tasks" || path === "/schema" || path === "/test") {

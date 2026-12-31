@@ -62,7 +62,7 @@
     opts = opts || {};
     var pick = bestHero(task, m), h = pick.hero;
     var src = opts.full ? pick.full : pick.src;
-    if (h.state !== "available" || !src) return heroPlaceholder(h.state, false, task);
+    if ((h.state !== "available" && h.state !== "stored") || !src) return heroPlaceholder(h.state, false, task);
     var label = h.thumb_kind === "original-fallback" && !opts.full && opts.showFallbackLabel ? '<span class="hero-tag" title="' + esc(t("hero.fallbackTip")) + '">' + esc(t("hero.originalAsThumb")) + "</span>" : "";
     if (pick.fallback && opts.showAltLabel) label = '<span class="hero-tag is-alt" title="' + esc(t("hero.altMarketTip")) + '">' + esc(t("hero.altMarket", { market: pick.market })) + "</span>" + label;
     return '<img class="hero-img" src="' + esc(src) + '" alt="' + esc(task.name + " · " + U.cleanMarket(pick.market)) + '" loading="' + (opts.eager ? "eager" : "lazy") + '" decoding="async" data-hero-img data-hero-market="' + esc(pick.market) + '">' + label;
