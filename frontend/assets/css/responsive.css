@@ -18,11 +18,12 @@
   .vis-row { grid-template-columns: 200px var(--vf) minmax(0, 1fr); }
 }
 @media (max-width: 1024px) {
-  .app-shell { grid-template-columns: 1fr; }
+  .app-shell, .app-shell.is-collapsed { grid-template-columns: 1fr; }
   .sidebar { position: fixed; top: 0; left: 0; bottom: 0; width: min(280px, 86vw); transform: translateX(-100%); transition: transform var(--t-base); z-index: 80; }
   .sidebar.is-open { transform: none; box-shadow: 0 0 40px rgba(0,0,0,.25); }
   .side-backdrop.is-open { display: block; position: fixed; inset: 0; background: var(--scrim); z-index: 75; }
   .icon-btn.side-close, .icon-btn.menu-btn { display: inline-flex; }
+  .icon-btn.side-collapse { display: none; }
   .detail-grid { grid-template-columns: 1fr; }
   .detail-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vis-row { grid-template-columns: minmax(0, 1fr) var(--vf); }

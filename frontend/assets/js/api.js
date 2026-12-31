@@ -17,7 +17,7 @@
 
   var state = {
     user: null, sessionPromise: null, health: null,
-    version: null, meta: null, statuses: [], tasks: [], byId: Object.create(null), changes: [], loaded: false,
+    version: null, meta: null, statuses: [], tasks: [], byId: Object.create(null), changes: [], teamAliases: Object.create(null), loaded: false,
     connection: "idle", lastPollAt: 0, lastPollOk: 0, pollTimer: null, loading: null, initAttempts: 0,
     details: Object.create(null), listeners: [], authLost: null, apiAvailable: false, publicResult: null, wantData: false
   };
@@ -124,7 +124,16 @@
     raw.markets.SG = marketOf(raw, "SG");
     raw.statusKey = String(raw.status || "").toUpperCase();
     raw.updatedMs = raw.date_updated ? Date.parse(raw.date_updated) || 0 : 0;
-    raw._search = [raw.name, raw.id, raw.sku, raw.markets.MY.url, raw.markets.SG.url, (raw.marketers || []).map(function (m) { return m.name; }).join(" "), (raw.website_assignees || []).map(function (u) { return u.name + " " + u.username; }).join(" "), raw.niche].join(" ").toLowerCase();
+    var E = FH.eligibility;
+    var webTerms = (raw.website_assignees || []).map(function (u) {
+      var res = E && E.resolveWebsitePerson ? E.resolveWebsitePerson(u, state.teamAliases) : null;
+      return [u.name, u.username, res && res.name].filter(Boolean).join(" ");
+    }).join(" ");
+    var otherTerms = (raw.unmapped_assignees || []).map(function (u) {
+      var c = E && E.canonicalTeamName ? E.canonicalTeamName(u.name) : null;
+      return [u.name, c].filter(Boolean).join(" ");
+    }).join(" ");
+    raw._search = [raw.name, raw.id, raw.sku, raw.markets.MY.url, raw.markets.SG.url, (raw.marketers || []).map(function (m) { return m.name; }).join(" "), webTerms, otherTerms, raw.niche].join(" ").toLowerCase();
     return raw;
   }
   function fingerprint(task) {
@@ -147,6 +156,8 @@
     });
     var removed = Object.keys(previous).filter(function (id) { return !byId[id]; });
     var first = !state.loaded;
+    state.teamAliases = view.teamAliases && typeof view.teamAliases === "object" ? view.teamAliases : Object.create(null);
+    if (view.teamAliases) next.forEach(function (t) { prepareTask(t); });
     state.tasks = next; state.byId = byId; state.statuses = Array.isArray(view.statuses) ? view.statuses : [];
     state.changes = Array.isArray(view.changes) ? view.changes : [];
     state.version = view.version || (meta && meta.version) || null;
@@ -260,6 +271,7 @@
     markRead: function (id) { return adminCall("/private/notifications", { method: "POST", body: id ? { id: id } : { all: true } }); },
     retryOne: function (queue, taskId, market) { return adminCall("/private/admin/retry", { method: "POST", body: { queue: queue, taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     confirmHero: function (taskId, market) { return adminCall("/private/hero/confirm", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
+    restoreHero: function (taskId, market) { return adminCall("/private/hero/restore", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     retryHeroOne: function (taskId, market) { return adminCall("/private/hero/retry-one", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     uploadHero: function (taskId, market, file) {
       var fd = new FormData(); fd.append("taskId", U.cleanId(taskId)); fd.append("market", U.cleanMarket(market)); fd.append("file", file);
@@ -299,7 +311,7 @@
     ApiError: ApiError, request: request, subscribe: subscribe, getState: getState,
     getSession: getSession, getHealth: getHealth, start: start, watch: watch, loadSnapshot: loadSnapshot, checkVersion: checkVersion,
     stopPolling: stopPolling, getTasks: function () { return state.tasks; }, getTaskById: function (id) { return state.byId[U.cleanId(id)] || null; },
-    getStatuses: function () { return state.statuses; }, getChanges: function () { return state.changes; },
+    getStatuses: function () { return state.statuses; }, getChanges: function () { return state.changes; }, getTeamAliases: function () { return state.teamAliases; }, setTeamAliases: function (a) { state.teamAliases = a || Object.create(null); },
     getTaskDetail: getTaskDetail, admin: admin, getPublicCatalogue: getPublicCatalogue, getCustomerView: getCustomerView, isAuthError: isAuthError,
     isAuthenticated: function () { return Boolean(state.user); }
   };

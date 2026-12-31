@@ -25,7 +25,7 @@
 import { PSL_BY_TLD, PSL_VERSION } from "./psl.js";
 
 const SERVICE = "plnt-fliphub-api";
-const VERSION = "2.4.1";
+const VERSION = "2.4.2";
 const CLICKUP_BASE = "https://api.clickup.com/api/v2";
 const MAX_RETRIES = 2;
 const CLICKUP_TIMEOUT_MS = 15000;
@@ -38,7 +38,7 @@ const KEYS = {
   links: "state/links.json", delta: "snapshot/delta.json", changes: "snapshot/changes.json", head: "snapshot/head.json",
   domainConfig: "config/domains.json", domains: "state/domains.json", priority: "state/priority.json", 
   notifications: "state/notifications.json", people: "config/people.json", throughput: "state/throughput.json",
-  publicCatalogue: "public/catalogue.json", publicImages: "public/images.json", publicNames: "state/public-names.json"
+  publicCatalogue: "public/catalogue.json", publicImages: "public/images.json", publicCommitted: "public/committed.json", publicNames: "state/public-names.json"
 };
 const LOCK_TTL_MS = 120000;
 const JOB_MAX_AGE_MS = 25 * 60 * 1000;
@@ -1385,10 +1385,72 @@ function editDistance(a, b) {
   for (let i = 1; i <= m; i += 1) for (let j = 1; j <= n; j += 1) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
   return d[m][n];
 }
-/* Suggestion only (never applied automatically): a name token equal to a known team name, or one letter away (≥5 letters). */
+/* 2.4.2: canonical current Website Team identities & safe migration of historical spellings. */
+const WEBSITE_TEAM_CANONICAL = [
+  { key: "hasnul", name: "Hasnul", aliases: ["hasnul"] },
+  { key: "adamiskandar", name: "Adam Iskandar", aliases: ["adam iskandar", "iskandar"] },
+  { key: "nadeel", name: "Nadeel", aliases: ["nadeel"] },
+  { key: "farah", name: "Farah", aliases: ["farah"] },
+  { key: "arisha", name: "Arisha", aliases: ["arisha", "arisya", "arisha zulfah binti abdul razak", "arisha zulfah"] }
+];
+function cleanPersonText(s) {
+  return String(s || "").split("|")[0].trim().replace(/\s+/g, " ").toLowerCase();
+}
+function canonicalTeamEntry(raw) {
+  const clean = cleanPersonText(raw);
+  if (!clean) return null;
+  const first = clean.split(" ")[0];
+  for (const m of WEBSITE_TEAM_CANONICAL) {
+    if (m.aliases.indexOf(clean) >= 0 || m.aliases.indexOf(first) >= 0) return m;
+  }
+  return null;
+}
+function canonicalTeamName(raw) { const m = canonicalTeamEntry(raw); return m ? m.name : null; }
+function migratePeopleDoc(doc) {
+  const out = doc && typeof doc === "object" ? Object.assign({}, doc) : { aliases: {} };
+  const aliases = out.aliases && typeof out.aliases === "object" ? out.aliases : {};
+  let changed = false;
+  const next = {};
+  for (const id of Object.keys(aliases)) {
+    const entry = Object.assign({}, aliases[id] || {});
+    if (entry.alias) {
+      const canon = canonicalTeamName(entry.alias);
+      if (canon && canon !== entry.alias) { entry.alias = canon; changed = true; }
+    }
+    next[id] = entry;
+  }
+  out.aliases = next;
+  return { doc: out, changed };
+}
+function knownWebsiteTeamList(env) {
+  const raw = cachedList(env.KNOWN_WEBSITE_TEAM || DEFAULT_WEBSITE_TEAM);
+  const out = [], seen = new Set();
+  for (const item of raw) {
+    const m = canonicalTeamEntry(item);
+    const key = m ? m.key : cleanPersonText(item).replace(/[^a-z0-9]+/g, "");
+    const name = m ? m.name : String(item || "").trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, name });
+  }
+  for (const m of WEBSITE_TEAM_CANONICAL) {
+    if (!seen.has(m.key)) { seen.add(m.key); out.push({ key: m.key, name: m.name }); }
+  }
+  return out;
+}
+/* Suggestion only (never applied automatically) for unconfirmed names. */
 function suggestKnown(name, known) {
   const tokens = String(name || "").toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter((x) => x.length >= 3);
-  for (const k of known) for (const tok of tokens) if (tok === k || (k.length >= 5 && tok.length >= 5 && editDistance(tok, k) <= 1)) return { alias: k.charAt(0).toUpperCase() + k.slice(1), group: "website_team" };
+  const list = Array.isArray(known) ? known : WEBSITE_TEAM_CANONICAL;
+  for (const item of list) {
+    const label = typeof item === "string" ? (canonicalTeamName(item) || (item.charAt(0).toUpperCase() + item.slice(1))) : item.name;
+    const matchTokens = cleanPersonText(label).split(" ").filter((x) => x.length >= 3);
+    for (const k of matchTokens) {
+      for (const tok of tokens) {
+        if (tok === k || (k.length >= 5 && tok.length >= 5 && editDistance(tok, k) <= 1)) return { alias: label, group: "website_team" };
+      }
+    }
+  }
   return null;
 }
 /* Embedding allowed by the response headers? X-Frame-Options (any value except ALLOWALL) or a CSP frame-ancestors list
@@ -1456,7 +1518,13 @@ async function fetchPageData(landingUrl, env) {
   try { body = JSON.parse(text); } catch (err) { throw new WorkerError(502, "PAGE_DATA_INVALID", "Landing page data was not valid JSON."); }
   // Only the landing page HTML is used; nothing else from the response is stored.
   const html = body && body.data && typeof body.data.html_preset_content === "string" ? body.data.html_preset_content : "";
-  return { found: Boolean(body && body.data), html, kb: text.length / 1024 };
+  const productImages = [];
+  if (body && body.data && Array.isArray(body.data.products)) {
+    for (const prod of body.data.products.slice(0, 4)) {
+      if (prod && typeof prod.image === "string" && prod.image.trim()) productImages.push({ url: prod.image.trim(), name: safeText(prod.name || "", 80) });
+    }
+  }
+  return { found: Boolean(body && body.data), html, productImages, kb: text.length / 1024 };
 }
 function looksClientRendered(html) {
   const body = (String(html).match(/<body[^>]*>([\s\S]*)<\/body>/i) || [null, ""])[1].replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<[^>]+>/g, "").trim();
@@ -1470,7 +1538,13 @@ async function loadLandingMarkup(landingUrl, env, tick) {
   if (pageData && pageData.found && /<img\b|url\(/i.test(pageData.html)) return { html: pageData.html, baseUrl: landingUrl, source: "luxana-page-data" };
   const page = await fetchLandingHtml(landingUrl, env);
   if (/<img\b|url\(|og:image/i.test(page.html) && !looksClientRendered(page.html)) return { html: page.html, baseUrl: page.finalUrl, source: "static-html" };
-  if (pageData && pageData.found) return { html: pageData.html || "", baseUrl: landingUrl, source: "luxana-page-data", empty: true };
+  if (pageData && pageData.found) {
+    if (pageData.productImages && pageData.productImages.length) {
+      const fallbackHtml = pageData.productImages.map((pi) => `<img src="${escapeHtml(pi.url)}" alt="${escapeHtml(pi.name)}" class="luxana-product-hero">`).join("");
+      return { html: fallbackHtml, baseUrl: landingUrl, source: "luxana-product-data" };
+    }
+    return { html: pageData.html || "", baseUrl: landingUrl, source: "luxana-page-data", empty: true };
+  }
   throw new WorkerError(422, pageDataError || "CLIENT_RENDERED_NO_DATA", pageDataError ? "The landing page is rendered in the browser and its page data could not be loaded." : "The landing page is rendered in the browser and no page data was found for it.");
 }
 function decodeEntities(v) { return String(v || "").replace(/&quot;|&#34;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); }
@@ -1543,8 +1617,10 @@ function extractHeroCandidates(html, baseUrl, env) {
   const firstImg = html.search(/<img\b/i);
   const styleEnd = firstImg > 0 ? html.lastIndexOf("</style>", firstImg) : -1;
   const contentStart = styleEnd >= 0 ? styleEnd : 0;
-  const markerAt = html.slice(contentStart).search(/<form\b|<footer\b|\bid\s*=\s*["'][^"']*(order|checkout|harga|pricing|price|testimon|footer)[^"']*["']|class\s*=\s*["'][^"']*(order-form|checkout|pricing|testimon|site-footer)[^"']*["']/i);
-  const boundary = markerAt >= 0 ? contentStart + markerAt : -1;
+  // 2.4.2: order/pricing/footer boundary must be located at or after the first content image (never in header/head scripts).
+  const markerBase = firstImg > contentStart ? firstImg : contentStart;
+  const markerAt = html.slice(markerBase).search(/<form\b|<footer\b|<[a-z]+\b[^>]*(?:\bid\s*=\s*["'][^"']*(?:order|checkout|harga|pricing|price|testimon|footer)[^"']*["']|class\s*=\s*["'][^"']*(?:order-form|checkout|pricing|testimon|site-footer)[^"']*["'])/i);
+  const boundary = markerAt >= 0 ? markerBase + markerAt : -1;
   for (const m of html.matchAll(/<meta\b[^>]*(property|name)\s*=\s*["'](og:image|og:image:secure_url|twitter:image)["'][^>]*>/gi)) {
     const content = (m[0].match(/content\s*=\s*["']([^"']+)["']/i) || [])[1];
     if (content && !ogUrl) { try { ogUrl = new URL(decodeEntities(content), baseUrl).toString(); } catch (err) {} }
@@ -1554,8 +1630,10 @@ function extractHeroCandidates(html, baseUrl, env) {
     const attrs = {};
     for (const am of tag.matchAll(/([a-zA-Z0-9_:-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/g)) attrs[am[1].toLowerCase()] = (am[3] !== undefined ? am[3] : am[4] !== undefined ? am[4] : am[5] || "");
     const slot = builderSlotName(attrs);
-    const src = attrs["data-orig-file"] || attrs["data-large-file"] || attrs["data-large_image"] || attrs["data-lazy-src"] || attrs["data-src"] || attrs["data-original"] || attrs["data-bg"] || attrs["data-background"] || pickSrcset(attrs["data-srcset"] || attrs["data-lazy-srcset"]) || pickSrcset(attrs.srcset) || attrs.src;
-    if (!src || /^data:/i.test(src)) continue;
+    const lazySrc = attrs["data-orig-file"] || attrs["data-large-file"] || attrs["data-large_image"] || attrs["data-lazy-src"] || attrs["data-src"] || attrs["data-src-webp"] || attrs["data-original"] || attrs["data-image"] || attrs["data-bg"] || attrs["data-background"] || attrs["data-background-image"] || pickSrcset(attrs["data-srcset"] || attrs["data-lazy-srcset"]);
+    const rawAttrSrc = attrs.src && !/(?:^|[/._-])(blank|spacer|placeholder|loading)\.(gif|png|svg)$/i.test(attrs.src) ? attrs.src : "";
+    const src = lazySrc || pickSrcset(attrs.srcset) || rawAttrSrc;
+    if (!src || /^data:/i.test(src) || /^\.{2,}$/.test(String(src).trim())) continue;
     const w = safeNumber(attrs.width), h = safeNumber(attrs.height);
     if ((w && w <= 2) || (h && h <= 2)) { excluded.push("tracking-pixel"); continue; }
     const fileName = String(src).split("?")[0].split("/").pop();
@@ -1582,6 +1660,7 @@ function extractHeroCandidates(html, baseUrl, env) {
     else if (/(^|[\W_])hero([\W_]|$)/i.test(context + " " + fileName)) score += 12;
     if (/(banner|poster|utama|main|wp-post-image|featured)/i.test(context)) score += 6;
     if (eligibleImages === 1) score += 5; else if (eligibleImages === 2) score += 2;
+    if (/^high$/i.test(attrs.fetchpriority || "")) score += 3;
     if (w && w >= 600) score += 3;
     if (h && h >= 600) score += 2;
     if (w && w < 300) score -= 4;
@@ -1606,9 +1685,10 @@ function extractHeroCandidates(html, baseUrl, env) {
   for (const m of html.matchAll(/background(?:-image)?\s*:[^;"'{}]*url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi)) {
     if (bgCount >= 12) break;
     const around = html.slice(Math.max(0, m.index - 200), m.index);
-    if (/hero|banner|masthead/i.test(around)) { bgCount += 1; addCandidate(m[2], { label: "hero background image", score: 9, kind: "background", heroSection: true }); continue; }
+    const bgFirst = boundary > contentStart && m.index < boundary && (m.index - contentStart) / (boundary - contentStart) <= 0.4;
+    if (/hero|banner|masthead/i.test(around)) { bgCount += 1; addCandidate(m[2], { label: "hero background image", score: 9 + (bgFirst ? 3 : 0), kind: "background", heroSection: true, firstScreen: bgFirst }); continue; }
     if (EXCLUDE_ANY.test(m[2]) || EXCLUDE_CONTEXT.test(around.slice(-80))) continue;
-    bgCount += 1; addCandidate(m[2], { label: "CSS background image", score: 3, kind: "background" });
+    bgCount += 1; addCandidate(m[2], { label: "CSS background image", score: 3 + (bgFirst ? 3 : 0), kind: "background", firstScreen: bgFirst });
   }
   if (ogUrl) addCandidate(ogUrl, { label: "Open Graph image", score: 2, kind: "og" });
   // Structured product metadata (JSON-LD Product.image or Organization images), modest score (never beats a builder hero slot).
@@ -1745,16 +1825,15 @@ function heroView(task, market, hIndex, verify, env) {
   if (entry && entry.state === "available" && entry.key) {
     const v = entry.updated_at ? Date.parse(entry.updated_at) || 0 : 0;
     const base = `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}`;
-    return { state: "available", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, source_url: entry.source_url || null, width: entry.width || null, height: entry.height || null, confidence: Math.round(heroConfidence(entry) * 100) / 100, manual: heroIsManual(entry), suspect: Boolean(entry.suspect), method: entry.method || null };
+    return { state: "available", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, source_url: entry.source_url || null, width: entry.width || null, height: entry.height || null, confidence: Math.round(heroConfidence(entry) * 100) / 100, manual: heroIsManual(entry), suspect: Boolean(entry.suspect), method: entry.method || null, has_previous: Boolean(entry.previous_key) };
   }
   const diag = entry ? { reason: entry.reason || null, attempts: entry.attempts || 0, checked_at: entry.checked_at || null, next_attempt_at: entry.next_attempt_at || null } : {};
   if (entry && entry.state === "review") return Object.assign({ state: "review" }, diag, { reason: entry.reason || "AMBIGUOUS" });
   if (entry && entry.state === "unavailable" && sameWebsite(entry.website_url, url)) return Object.assign({ state: "unavailable" }, diag, { next_attempt_at: entry.checked_at ? new Date(Date.parse(entry.checked_at) + 3 * 86400000).toISOString() : null });
   if (entry && entry.state === "importing" && entry.claimed_at && Date.now() - Date.parse(entry.claimed_at) < 10 * 60000) return { state: "importing" };
-  if (verify.status === "failed") return { state: "unavailable", reason: "HTTPS_UNAVAILABLE", next_attempt_at: verify.next_attempt_at || null };
+  if (verify.status === "failed") return { state: "unavailable", reason: verify.reason || "HTTPS_UNAVAILABLE", next_attempt_at: verify.next_attempt_at || null };
   if (entry && entry.state === "pending" && entry.attempts > 0 && entry.next_attempt_at && Date.parse(entry.next_attempt_at) > Date.now()) return Object.assign({ state: "retry" }, diag);
-  if (verify.status === "pending" || verify.status === "retry") return { state: "pending", reason: "WAITING_FOR_HTTPS" };
-  return Object.assign({ state: "pending" }, diag);
+  return Object.assign({ state: "pending" }, diag, { reason: diag.reason || "QUEUED" });
 }
 function marketView(task, market, vIndex, hIndex, env) {
   const url = marketUrl(task, market);
@@ -2084,7 +2163,7 @@ const HERO_RETRY_MS = [30 * 60000, 6 * 3600000, 24 * 3600000];
 /* Confidence model (0–1). Images stored before 2.3.3 get the value implied by the rule that selected them. */
 const HERO_CONF = { "builder-hero-slot": 0.95, "dominant-hero": 0.75, "first-large-image": 0.6, "single-candidate": 0.55, "open-graph-only": 0.4, "alternate-candidate": 0.3, "same-creative": 0.7, "legacy-import": 0.5 };
 const HERO_STORE_MIN = 0.5, HERO_REPLACE_MIN = 0.8;
-const HERO_LOGIC = 2; // 2.4.1. Failed jobs stored by older logic are retried once; successful images are not reset.
+const HERO_LOGIC = 3; // 2.4.1. Failed jobs stored by older logic are retried once; successful images are not reset.
 function heroIsManual(e) { return Boolean(e && (e.manual || /^admin-/.test(String(e.method || "")))); }
 function heroConfidence(e) {
   if (!e) return 0;
@@ -2162,9 +2241,9 @@ async function heroPhase(tick) {
       const isRepair = repair.has(key);
       if (!isRepair && !heroDue(entry, url, now, env)) continue;
       const verify = verificationView(task, market, vIndex, env);
-      // 2.4: hero extraction no longer waits for the HTTPS verification queue (871 never-checked links were never imaged).
-      // The landing page is fetched over HTTPS on an approved domain; a successful extraction is itself evidence the page answers.
-      const landing = verify.https_url || (domainStateOf(url, env) === "approved" ? httpsCandidateFrom(url, env) : null);
+      // 2.4.2: hero extraction does not wait for never-checked HTTPS links (verify.status === "pending"),
+      // while links that already failed verification or hit an unapproved redirect ("failed" / "retry") wait for verification recovery.
+      const landing = verify.https_url || (verify.status === "pending" && domainStateOf(url, env) === "approved" ? httpsCandidateFrom(url, env) : null);
       if (!landing) continue;
       const hasImage = entry && entry.state === "available" && entry.key && sameWebsite(entry.website_url, url);
       // 0 viewed/repair · 1 RUNNING without image · 2 RUNNING low-confidence image · 3 READY without · 4 PAUSE without ·
@@ -2314,7 +2393,7 @@ function marketData(task, market) {
 }
 /* Stored role views hold ClickUp data only. Current HTTPS-verification and hero states are merged in when a view is
    served (cached per data and state version), so queue progress never forces the views to be rebuilt. */
-function applyStates(viewText, vIndex, hIndex, env, version) {
+function applyStates(viewText, vIndex, hIndex, env, version, aliases) {
   const view = JSON.parse(viewText);
   (view.tasks || []).forEach((item) => {
     const M = (item.markets && item.markets.MY) || {}, S = (item.markets && item.markets.SG) || {};
@@ -2322,6 +2401,7 @@ function applyStates(viewText, vIndex, hIndex, env, version) {
     item.markets = { MY: marketView(task, "MY", vIndex, hIndex, env), SG: marketView(task, "SG", vIndex, hIndex, env) };
   });
   view.version = version;
+  if (aliases && typeof aliases === "object") view.teamAliases = aliases;
   return JSON.stringify(view);
 }
 function stateVersionOf(meta) { return (meta && meta.stateVersion) || "0"; }
@@ -2575,8 +2655,14 @@ function runTick(env, opts) {
           const pubSig = structural + "|" + adminView + "|" + (tick.metaPatch.stateVersion || pubMeta.stateVersion || "0");
           const prevStructural = String(pubMeta.publicSig || "").split("|").slice(0, 2).join("|");
           const lastAt = pubMeta.publicUpdatedAt ? Date.parse(pubMeta.publicUpdatedAt) : 0;
-          const due = pubMeta.publicSig !== pubSig && (structural !== prevStructural || limits.mode === "paid" || Date.now() - lastAt >= 10 * 60000);
-          if (due && (limits.mode === "paid" || opts.queuesOnly || canSpend(tick, 0.9))) { await publicPhase(tick, opts); tick.metaPatch.publicSig = pubSig; }
+          const due = pubMeta.publicSig !== pubSig && (structural !== prevStructural || Boolean(pubMeta.publicDeferred) || limits.mode === "paid" || Date.now() - lastAt >= 10 * 60000);
+          if (due && (limits.mode === "paid" || opts.queuesOnly || canSpend(tick, 0.9))) {
+            const published = await publicPhase(tick, opts);
+            if (published) { tick.metaPatch.publicSig = pubSig; tick.metaPatch.publicDeferred = false; }
+            else { tick.metaPatch.publicDeferred = true; }
+          } else if (due) {
+            tick.metaPatch.publicDeferred = true;
+          }
         }
       } catch (err) { tick.result.publicError = err instanceof WorkerError ? err.code : String(err && err.message || err); }
       tick.metaPatch.lastTickAt = new Date().toISOString();
@@ -2705,49 +2791,62 @@ function publicationDecision(t, vIndex, env) {
   return { publish: false, reason, markets, states };
 }
 async function clearPublicFeed(tick) {
+  const nowIso = new Date().toISOString();
+  await writeJson(tick.bucket, KEYS.publicCommitted, { schema: 3, enabled: false, generation: null, updatedAt: nowIso, products: [], images: {} });
   const cur = await readJson(tick.bucket, KEYS.publicCatalogue);
-  if (!cur.data || cur.data.enabled !== false || (cur.data.products || []).length) await writeJson(tick.bucket, KEYS.publicCatalogue, { schema: 1, enabled: false, updatedAt: new Date().toISOString(), products: [] });
-  await writeJson(tick.bucket, KEYS.publicImages, { schema: 1, updatedAt: new Date().toISOString(), images: {} });
+  if (!cur.data || cur.data.enabled !== false || (cur.data.products || []).length) await writeJson(tick.bucket, KEYS.publicCatalogue, { schema: 2, enabled: false, generation: null, updatedAt: nowIso, products: [] });
+  await writeJson(tick.bucket, KEYS.publicImages, { schema: 2, generation: null, updatedAt: nowIso, images: {} });
 }
 async function publicPhase(tick, opts) {
   const env = tick.env, bucket = tick.bucket;
   const meta = Object.assign({}, tick.meta || {}, tick.metaPatch || {});
-  if (!meta.dataVersion) return;
+  if (!meta.dataVersion) return false;
   // Eligibility always comes from the CURRENT work list (state/links.json, rewritten by every data commit).
   const links = await loadLinks(tick);
-  if (!links || !Array.isArray(links.items)) return;
+  if (!links || !Array.isArray(links.items)) return false;
   const running = linkTasks(links).filter((t) => normStatus(t.status) === "RUNNING");
   const vIndex = tick.vIndex || await loadIndex(bucket, KEYS.verifyIndex, tick, env);
   tick.vIndex = vIndex;
   const hIndex = tick.hIndex || await loadHeroIndex(bucket, tick);
   tick.hIndex = hIndex;
-  // Display names come from a small names file (RUNNING tasks only). It is refreshed from the admin view only when that
-  // view changed and the run has budget for it — the full view is never parsed on every run.
+  // 2.4.2: ensure names & categories match the CURRENT dataVersion before committing.
+  // If tick.data is already loaded in memory, refresh at zero parse cost; if admin view is behind dataVersion
+  // or budget is too low to parse admin.json, defer cleanly and do NOT mark publicSig as up-to-date.
   const namesRead = await readJson(bucket, KEYS.publicNames);
   spend(tick, namesRead.kb * COST.parsePerKB);
   let names = (namesRead.data && namesRead.data.names) || null;
   const adminVersion = (meta.viewVersions && meta.viewVersions.admin) || meta.version || null;
-  // 2.4.1: refresh whenever the admin view changed, not only when a name is missing. A renamed or
-  // re-categorised RUNNING product already has a cached name, so the old condition left the public catalogue stale.
-  const staleNames = !namesRead.data || namesRead.data.viewVersion !== adminVersion;
+  const adminDataVersion = (meta.viewDataVersions && meta.viewDataVersions.admin) || null;
+  const adminUpToDate = !adminDataVersion || adminDataVersion === meta.dataVersion;
+  const staleNames = !namesRead.data || namesRead.data.dataVersion !== meta.dataVersion || namesRead.data.viewVersion !== adminVersion;
   const missing = running.some((t) => !(names && names[t.id]));
   if (!names || staleNames || missing) {
-    const sizeKb = ((meta.viewSizes && meta.viewSizes.admin) || 600 * 1024) / 1024;
-    if (tick.limits.mode === "paid" || opts && opts.queuesOnly || canSpend(tick, sizeKb * COST.parsePerKB + 0.3)) {
-      const viewObj = await bucket.get("snapshot/views/admin.json");
-      if (viewObj) {
-        const text = await viewObj.text();
-        spend(tick, (text.length / 1024) * COST.parsePerKB + 0.2);
-        const want = new Set(running.map((t) => t.id));
-        const next = Object.assign({}, names || {});
-        try { ((JSON.parse(text) || {}).tasks || []).forEach((it) => { if (want.has(it.id)) next[it.id] = [safeText(it.name, 180), safeText(it.niche || "", 80)]; }); } catch (err) {}
-        Object.keys(next).forEach((id) => { if (!want.has(id)) delete next[id]; });
-        names = next;
-        await writeJson(bucket, KEYS.publicNames, { schema: 1, viewVersion: adminVersion, updatedAt: new Date().toISOString(), names });
+    if (tick.data && Array.isArray(tick.data.tasks)) {
+      const want = new Set(running.map((t) => t.id));
+      const next = {};
+      for (const it of tick.data.tasks) if (want.has(it.id)) next[it.id] = [safeText(it.name, 180), safeText(it.niche || "", 80)];
+      names = next;
+      await writeJson(bucket, KEYS.publicNames, { schema: 2, dataVersion: meta.dataVersion, viewVersion: adminVersion, updatedAt: new Date().toISOString(), names });
+    } else {
+      if (!adminUpToDate) { tick.result.publicDeferred = "awaiting-admin-view"; return false; }
+      const sizeKb = ((meta.viewSizes && meta.viewSizes.admin) || 600 * 1024) / 1024;
+      if (!(tick.limits.mode === "paid" || (opts && opts.queuesOnly) || canSpend(tick, sizeKb * COST.parsePerKB + 0.3))) {
+        tick.result.publicDeferred = "cpu-budget";
+        return false;
       }
+      const viewObj = await bucket.get("snapshot/views/admin.json");
+      if (!viewObj) { tick.result.publicDeferred = "no-admin-view"; return false; }
+      const text = await viewObj.text();
+      spend(tick, (text.length / 1024) * COST.parsePerKB + 0.2);
+      const want = new Set(running.map((t) => t.id));
+      const next = Object.assign({}, names || {});
+      try { ((JSON.parse(text) || {}).tasks || []).forEach((it) => { if (want.has(it.id)) next[it.id] = [safeText(it.name, 180), safeText(it.niche || "", 80)]; }); } catch (err) {}
+      Object.keys(next).forEach((id) => { if (!want.has(id)) delete next[id]; });
+      names = next;
+      await writeJson(bucket, KEYS.publicNames, { schema: 2, dataVersion: meta.dataVersion, viewVersion: adminVersion, updatedAt: new Date().toISOString(), names });
     }
   }
-  if (!names) return;
+  if (!names) return false;
   const products = [], images = {};
   let awaitingName = 0;
   for (const t of running) {
@@ -2760,7 +2859,7 @@ async function publicPhase(tick, opts) {
     const okM = heM && heM.state === "available" && heM.key && sameWebsite(heM.website_url, t.my_link);
     const okS = heS && heS.state === "available" && heS.key && sameWebsite(heS.website_url, t.sg_link);
     const use = okM ? heM : okS ? heS : null;
-    if (use) images[pid] = { key: use.key, ct: use.content_type || (use.format === "png" ? "image/png" : use.format === "jpg" ? "image/jpeg" : use.format === "avif" ? "image/avif" : "image/webp") };
+    if (use) images[pid] = { key: use.key, ct: use.content_type || (use.format === "png" ? "image/png" : use.format === "jpg" ? "image/jpeg" : use.format === "avif" ? "image/avif" : "image/webp"), hash: use.hash ? String(use.hash).slice(0, 8) : undefined };
     const markets = {};
     Object.keys(d.markets).forEach((m) => {
       const embed = d.states[m] && d.states[m].embed;
@@ -2772,14 +2871,44 @@ async function publicPhase(tick, opts) {
   products.sort((a, b) => a.name.localeCompare(b.name));
   const nowIso = new Date().toISOString();
   const generation = nowIso;
-  // Catalogue first: a removed product stops being public before its image mapping is dropped.
-  // The public Worker serves an image only when both files carry this same generation.
+  // Write catalogue + images with matching generation, then commit single-object bundle so any incomplete write
+  // preserves the previous valid publication.
   await writeJson(bucket, KEYS.publicCatalogue, { schema: 2, enabled: true, policy: "RUNNING", generation, updatedAt: nowIso, products });
   await writeJson(bucket, KEYS.publicImages, { schema: 2, generation, updatedAt: nowIso, images });
+  await writeJson(bucket, KEYS.publicCommitted, { schema: 3, enabled: true, policy: "RUNNING", generation, updatedAt: nowIso, products, images });
   tick.metaPatch.publicUpdatedAt = nowIso;
   tick.metaPatch.publicCount = products.length;
   tick.result.publicPublished = products.length;
   if (awaitingName) tick.result.publicAwaitingName = awaitingName;
+  return true;
+}
+async function handleHeroRestore(request, env, ctx) {
+  const user = await authed(request, env, ["admin"]);
+  assertRecordRoleMapping(user);
+  const bucket = assetBucket(env);
+  if (!bucket) throw new WorkerError(503, "R2_NOT_CONFIGURED", "Storage is not configured.");
+  const body = await request.json().catch(() => ({}));
+  const task = await getTaskRecord(env, String(body.taskId || "").trim());
+  if (!task) throw new WorkerError(404, "NOT_FOUND", "Task not found.");
+  const market = String(body.market || "MY").toUpperCase() === "SG" ? "SG" : "MY";
+  const key = `${task.id}::${market}`;
+  const idx = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero") || { entries: {} };
+  const cur = idx.entries && idx.entries[key];
+  if (!cur || !cur.previous_key) throw new WorkerError(409, "NO_PREVIOUS_IMAGE", "No previous hero image is recorded for this product.");
+  const head = await bucket.head(cur.previous_key);
+  if (!head) throw new WorkerError(404, "ASSET_MISSING", "The previous hero object is no longer in R2.");
+  const extMatch = cur.previous_key.match(/\.(webp|png|jpe?g|avif)$/i);
+  const ext = extMatch ? extMatch[1].toLowerCase().replace("jpeg", "jpg") : (cur.format || "webp");
+  const stamp = new Date().toISOString();
+  const next = Object.assign({}, cur, {
+    state: "available", key: cur.previous_key, previous_key: cur.key || null, thumb_key: null, format: ext,
+    content_type: `image/${ext === "jpg" ? "jpeg" : ext}`, size: head.size || null,
+    manual: true, suspect: false, confidence: 1, method: "admin-restore",
+    updated_at: stamp, checked_at: stamp, assessed_at: stamp, logic: HERO_LOGIC
+  });
+  await commitIndex(bucket, KEYS.heroIndex, { [key]: next }, env);
+  await rebuildViewsLater(env, ctx);
+  return json({ success: true, restored: key, key: next.key }, 200);
 }
 async function handleHeroConfirm(request, env, ctx) {
   const user = await authed(request, env, ["admin"]);
@@ -2842,8 +2971,8 @@ async function getViewText(env, user, meta) {
   const version = viewVersionFor(meta, key);
   return memoGet(`served:${key}:${version}`, 30000, async () => {
     const dataText = await getDataViewText(env, user, meta);
-    const { vIndex, hIndex } = await getIndexesCached(env, meta);
-    return applyStates(dataText, vIndex, hIndex, env, version);
+    const { vIndex, hIndex, aliases } = await getIndexesCached(env, meta);
+    return applyStates(dataText, vIndex, hIndex, env, version, aliases);
   });
 }
 async function getDataViewText(env, user, meta) {
@@ -2874,7 +3003,11 @@ async function getTaskRecord(env, taskId) {
 async function getIndexesCached(env, meta) {
   const bucket = assetBucket(env);
   const v = stateVersionOf(meta);
-  return memoGet(`idx:${v}`, 15000, async () => ({ vIndex: await loadIndex(bucket, KEYS.verifyIndex, null, env), hIndex: decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero") }));
+  return memoGet(`idx:${v}`, 15000, async () => {
+    const peopleRaw = (await readJson(bucket, KEYS.people)).data || { aliases: {} };
+    const migrated = migratePeopleDoc(peopleRaw).doc;
+    return { vIndex: await loadIndex(bucket, KEYS.verifyIndex, null, env), hIndex: decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero"), aliases: migrated.aliases || {} };
+  });
 }
 
 /* ---------------- handlers ---------------- */
@@ -2931,7 +3064,7 @@ async function handleTaskDetail(request, env, url) {
       if (!entry) continue;
       let candidates = entry.candidates || null;
       if (!candidates && entry.state !== "available") { const rv = (await readJson(assetBucket(env), `state/hero-review/${task.id}-${m}.json`)).data; candidates = rv && rv.candidates || null; }
-      item.markets[m].hero.admin = { state: entry.state, reason: entry.reason || null, attempts: entry.attempts || 0, checked_at: entry.checked_at || null, method: entry.method || null, markup_source: entry.markup_source || null, slot: entry.slot || null, source_url: entry.source_url || null, excluded: entry.excluded || 0, candidates, key: entry.key || null, thumb_key: entry.thumb_key || null, size: entry.size || null, format: entry.format || null, width: entry.width || null, height: entry.height || null, hash: entry.hash || null, updated_at: entry.updated_at || null };
+      item.markets[m].hero.admin = { state: entry.state, reason: entry.reason || null, attempts: entry.attempts || 0, checked_at: entry.checked_at || null, next_attempt_at: entry.next_attempt_at || null, method: entry.method || null, confidence: Math.round(heroConfidence(entry) * 100) / 100, manual: heroIsManual(entry), suspect: Boolean(entry.suspect), markup_source: entry.markup_source || null, slot: entry.slot || null, source_url: entry.source_url || null, previous_key: entry.previous_key || null, excluded: entry.excluded || 0, candidates, key: entry.key || null, thumb_key: entry.thumb_key || null, size: entry.size || null, format: entry.format || null, width: entry.width || null, height: entry.height || null, hash: entry.hash || null, updated_at: entry.updated_at || null };
     }
   }
   return json({ success: true, task: item, meta: publicMeta(meta, env, viewKeyFor(user)) }, 200);
@@ -3024,13 +3157,14 @@ async function handleHeroCandidates(request, env, url) {
   const meta = await getMetaCached(env);
   const { vIndex } = await getIndexesCached(env, meta);
   const v = verificationView(task, market, vIndex, env);
-  if (!v.https_url) return json({ success: true, candidates: [], pageUrl: "", note: "A verified HTTPS landing page is required before hero extraction." }, 200);
-  // 2.3.2: use Luxana page data first (landing HTML on Luxana is an empty shell) and fall back to static HTML.
+  const rawUrl = marketUrl(task, market);
+  const targetUrl = v.https_url || (rawUrl && domainStateOf(rawUrl, env) === "approved" ? httpsCandidateFrom(rawUrl, env) : null);
+  if (!targetUrl) return json({ success: true, candidates: [], pageUrl: "", note: "An approved website link is required before candidate lookup." }, 200);
   let page;
-  try { page = await loadLandingMarkup(v.https_url, env, null); }
-  catch (err) { try { page = await fetchLandingHtml(v.https_url, env); } catch (e2) { throw err instanceof WorkerError ? err : e2; } }
-  const candidates = extractHeroCandidates(page.html || "", page.baseUrl || page.finalUrl || v.https_url, env);
-  return json({ success: true, candidates, pageUrl: page.baseUrl || page.finalUrl || v.https_url, suggestion: chooseHero(candidates).decision, markupSource: page.source || "static-html", note: candidates.length ? "Candidates found on the landing page." : "No hero image candidates were detected on this page." }, 200);
+  try { page = await loadLandingMarkup(targetUrl, env, null); }
+  catch (err) { try { page = await fetchLandingHtml(targetUrl, env); } catch (e2) { throw err instanceof WorkerError ? err : e2; } }
+  const candidates = extractHeroCandidates(page.html || "", page.baseUrl || page.finalUrl || targetUrl, env);
+  return json({ success: true, candidates, pageUrl: page.baseUrl || page.finalUrl || targetUrl, suggestion: chooseHero(candidates).decision, markupSource: page.source || "static-html", note: candidates.length ? "Candidates found on the landing page." : "No hero image candidates were detected on this page." }, 200);
 }
 async function rebuildViewsLater(env, ctx) {
   memoClear();
@@ -3094,7 +3228,6 @@ async function handleAssetLibrary(request, env) {
         else if (h.state === "review") category = "review";
         else if (h.state === "unavailable") category = "failed";
         else if (h.state === "retry" || h.state === "importing") category = "recovering";
-        else if (verify.status !== "verified") category = "awaiting_verification";
         else category = "missing";
         stats.eligibleMarketAssets += 1;
         if (!productHas.has(t.id)) productHas.set(t.id, false);
@@ -3114,7 +3247,7 @@ async function handleAssetLibrary(request, env) {
         sourceUrl: (e && e.source_url) || null, r2Key: (e && e.key) || null, thumbKey: (e && e.thumb_key) || null, width: (e && e.width) || null, height: (e && e.height) || null, size: (e && e.size) || null, format: (e && e.format) || null,
         storedHeroUrl: stored ? `${base}/hero?v=${v}` : "", thumbUrl: stored ? `${base}/${e.thumb_key ? "thumbnail" : "hero"}?v=${v}` : "",
         lastImport: (e && e.updated_at) || null, lastAssessed: (e && e.assessed_at) || null, attempts: (e && e.attempts) || h.attempts || 0,
-        reason: h.reason || (e && e.reason) || (category === "awaiting_verification" ? "WAITING_FOR_HTTPS" : null), nextAttemptAt: h.next_attempt_at || (e && e.next_attempt_at) || (category === "awaiting_verification" ? verify.next_attempt_at || null : null),
+        reason: h.reason || (e && e.reason) || (category === "missing" ? "QUEUED" : null), nextAttemptAt: h.next_attempt_at || (e && e.next_attempt_at) || null,
         altMarketAvailable: !stored && Boolean(oe && oe.state === "available" && oe.key), hasSavedImage: stored
       });
     }
@@ -3391,8 +3524,7 @@ async function handleDomains(request, env) {
 }
 
 /* ---- employee directory (independent of login accounts) ---- */
-const DEFAULT_WEBSITE_TEAM = "Hasnul,Iskandar,Nadeel,Farah,Arisya";
-function firstToken(s) { return String(s || "").trim().split(/[\s|]+/)[0].toLowerCase(); }
+const DEFAULT_WEBSITE_TEAM = "Hasnul,Adam Iskandar,Nadeel,Farah,Arisha";
 async function handlePeople(request, env) {
   const user = await authed(request, env, ["admin"]);
   const bucket = assetBucket(env);
@@ -3402,21 +3534,32 @@ async function handlePeople(request, env) {
     if (!id) throw new WorkerError(400, "INVALID_ID", "A ClickUp user ID is required.");
     const group = ["website_team", "marketer", "other", ""].indexOf(body.group) >= 0 ? body.group : "";
     await updateJson(bucket, KEYS.people, () => ({ aliases: {} }), (doc) => {
-      doc.aliases = doc.aliases || {};
-      const alias = safeText(body.alias, 60);
-      if (!alias && !group) delete doc.aliases[id]; else doc.aliases[id] = { alias: alias || undefined, group: group || undefined, at: new Date().toISOString(), by: user.name || "admin" };
+      const migrated = migratePeopleDoc(doc);
+      doc.aliases = migrated.doc.aliases || {};
+      const rawAlias = safeText(body.alias, 60);
+      const alias = rawAlias ? (canonicalTeamName(rawAlias) || rawAlias) : "";
+      if (!alias && !group) delete doc.aliases[id];
+      else doc.aliases[id] = { alias: alias || undefined, group: group || undefined, at: new Date().toISOString(), by: user.name || "admin" };
       return true;
     });
+    memoClear("idx:");
   }
-  const people = (await readJson(bucket, KEYS.people)).data || { aliases: {} };
+  const rawPeople = (await readJson(bucket, KEYS.people)).data || { aliases: {} };
+  const mig = migratePeopleDoc(rawPeople);
+  const people = mig.doc;
+  if (mig.changed && bucket) {
+    try { await updateJson(bucket, KEYS.people, () => ({ aliases: {} }), (d) => { d.aliases = migratePeopleDoc(d).doc.aliases; return true; }); } catch (err) {}
+  }
   const data = await loadFullData(env);
   const tasks = (data && data.tasks) || [];
-  const knownTeam = cachedList(env.KNOWN_WEBSITE_TEAM || DEFAULT_WEBSITE_TEAM).map((n) => n.toLowerCase());
+  const knownTeam = knownWebsiteTeamList(env);
+  const knownByKey = new Map(knownTeam.map((m) => [m.key, m]));
   const dir = new Map();
-  const person = (key, base) => { if (!dir.has(key)) dir.set(key, Object.assign({ key, tasks: 0, websites: 0, running: 0, paused: 0, killed: 0, my: 0, sg: 0, niches: {}, roles: {}, last_updated: null }, base)); return dir.get(key); };
+  const person = (key, base) => { if (!dir.has(key)) dir.set(key, Object.assign({ key, tasks: 0, websites: 0, running: 0, paused: 0, killed: 0, my: 0, sg: 0, niches: {}, roles: {}, display_names: [], last_updated: null }, base)); return dir.get(key); };
   VERIFIED_MARKETERS.forEach((m) => person("m:" + m.key, { name: m.name, group: "known_marketer", ids: m.ids.slice(), confirmed: true }));
-  knownTeam.forEach((n) => person("t:" + n, { name: n.charAt(0).toUpperCase() + n.slice(1), group: "known_website_team", ids: [], confirmed: true }));
+  knownTeam.forEach((m) => person("t:" + m.key, { name: m.name, group: "known_website_team", ids: [], confirmed: true }));
   let unassignedNative = 0, unassignedWebsite = 0;
+  const recordName = (p, rawName) => { if (rawName && p.display_names.indexOf(rawName) < 0 && p.display_names.length < 6) p.display_names.push(rawName); };
   const count = (p, t, role) => {
     p.roles[role] = (p.roles[role] || 0) + 1;
     p._ids = p._ids || new Set();
@@ -3427,41 +3570,78 @@ async function handlePeople(request, env) {
     if (st === "RUNNING") p.running += 1; else if (st === "PAUSE") p.paused += 1; else if (st === "KILL") p.killed += 1;
     if (st !== "KILL" && !isUnbuiltStatus(t.status)) p.built = (p.built || 0) + 1;
     p._urls = p._urls || new Set();
-    if (t.my_link) { p.my += 1; p.websites += 1; p._urls.add(normLink(t.my_link)); }
-    if (t.sg_link) { p.sg += 1; p.websites += 1; p._urls.add(normLink(t.sg_link)); }
+    if (t.my_link) { p.my += 1; p.websites += 1; p._urls.add(websiteKey(t.my_link)); }
+    if (t.sg_link) { p.sg += 1; p.websites += 1; p._urls.add(websiteKey(t.sg_link)); }
     if (t.niche) p.niches[t.niche] = (p.niches[t.niche] || 0) + 1;
     if (!p.last_updated || (t.date_updated && t.date_updated > p.last_updated)) p.last_updated = t.date_updated || p.last_updated;
   };
+  const resolveWebPerson = (rawName, rawId) => {
+    const alias = rawId ? people.aliases[String(rawId)] || null : null;
+    if (alias && alias.group === "other") return { key: "w:" + rawId, group: "other", name: alias.alias || rawName || "Unknown", confirmed: false, alias };
+    if (alias && alias.group === "marketer") {
+      const mMatch = VERIFIED_MARKETERS.find((m) => cleanPersonText(m.name) === cleanPersonText(alias.alias || rawName));
+      if (mMatch) return { key: "m:" + mMatch.key, group: "known_marketer", name: mMatch.name, confirmed: true, alias };
+      return { key: "u:" + rawId, group: "known_marketer", name: alias.alias || rawName || "Unknown", confirmed: true, alias };
+    }
+    const targetName = alias && alias.group === "website_team" && alias.alias ? alias.alias : rawName;
+    const canon = canonicalTeamEntry(targetName) || canonicalTeamEntry(rawName);
+    if (canon && knownByKey.has(canon.key)) return { key: "t:" + canon.key, group: "known_website_team", name: canon.name, confirmed: true, alias };
+    if (alias && alias.group === "website_team") return { key: "w:" + (rawId || cleanPersonText(targetName)), group: "known_website_team", name: alias.alias || rawName || "Unknown", confirmed: true, alias };
+    return { key: "w:" + (rawId || cleanPersonText(rawName)), group: "other", name: rawName || "Unknown", confirmed: false, alias };
+  };
   for (const t of tasks) {
     const native = (t.marketers || []).filter((m) => m.confirmed !== false).map((m) => ({ key: "m:" + m.key, id: m.id, name: m.name, known: true }))
-      .concat((t.unmapped_assignees || []).map((u) => ({ key: "u:" + u.id, id: u.id, name: u.name, known: false })));
+      .concat((t.unmapped_assignees || []).map((u) => ({ key: "u:" + (u.id || cleanPersonText(u.name)), id: u.id, name: u.name, known: false })));
     if (!native.length) unassignedNative += 1;
     for (const a of native) {
-      const alias = people.aliases[a.id] || null;
+      const alias = a.id ? people.aliases[String(a.id)] || null : null;
+      if (!a.known) {
+        if (alias && alias.group === "website_team") {
+          const r = resolveWebPerson(a.name, a.id);
+          const p = person(r.key, { name: r.name, group: r.group, ids: [], confirmed: true });
+          if (a.id && p.ids.indexOf(String(a.id)) < 0) p.ids.push(String(a.id));
+          recordName(p, a.name);
+          count(p, t, "assignee");
+          continue;
+        }
+        if (!alias || !alias.group) {
+          const canon = canonicalTeamEntry(a.name);
+          if (canon && knownByKey.has(canon.key)) {
+            const p = person("t:" + canon.key, { name: canon.name, group: "known_website_team", ids: [], confirmed: true });
+            if (a.id && p.ids.indexOf(String(a.id)) < 0) p.ids.push(String(a.id));
+            recordName(p, a.name);
+            count(p, t, "assignee");
+            continue;
+          }
+        }
+      }
       const p = person(a.key, { name: a.name, group: a.known ? "known_marketer" : (alias && alias.group === "marketer" ? "known_marketer" : "other"), ids: a.id ? [String(a.id)] : [], confirmed: a.known });
-      if (alias) { p.alias = alias.alias || null; if (alias.group) p.group = alias.group === "website_team" ? "known_website_team" : alias.group === "marketer" ? "known_marketer" : "other"; }
+      if (alias && !a.known) { p.alias = alias.alias || null; if (alias.group === "marketer") p.group = "known_marketer"; else if (alias.group === "other") p.group = "other"; }
       if (a.id && p.ids.indexOf(String(a.id)) < 0) p.ids.push(String(a.id));
+      recordName(p, a.name);
       count(p, t, "assignee");
     }
     const web = t.website_assignees || [];
     if (!web.length) unassignedWebsite += 1;
     for (const w of web) {
-      const alias = people.aliases[w.id] || null;
-      // A confirmed alias (administrator, by ClickUp user ID) merges e.g. "Adam Iskandar" into the known "Iskandar".
-      const aliasKey = alias && alias.group === "website_team" && alias.alias ? firstToken(alias.alias) : "";
-      const nameKey = aliasKey && knownTeam.indexOf(aliasKey) >= 0 ? aliasKey : firstToken(w.name || w.username);
-      const known = knownTeam.indexOf(nameKey) >= 0 || (alias && alias.group === "website_team");
-      const key = knownTeam.indexOf(nameKey) >= 0 ? "t:" + nameKey : "w:" + (w.id || nameKey);
-      const p = person(key, { name: w.name || w.username || "Unknown", group: known ? "known_website_team" : "other", ids: [], confirmed: Boolean(known) });
+      const rawName = w.name || w.username || "Unknown";
+      const r = resolveWebPerson(rawName, w.id);
+      const p = person(r.key, { name: r.name, group: r.group, ids: [], confirmed: r.confirmed });
       if (w.id && p.ids.indexOf(String(w.id)) < 0) p.ids.push(String(w.id));
-      if (w.name && !p.display_names) p.display_names = [w.name];
-      else if (w.name && p.display_names.indexOf(w.name) < 0 && p.display_names.length < 4) p.display_names.push(w.name);
-      if (alias) { p.alias = alias.alias || null; if (alias.group === "marketer") p.group = "known_marketer"; else if (alias.group === "other") p.group = "other"; }
+      recordName(p, rawName);
+      if (r.alias && r.group !== "known_website_team") p.alias = r.alias.alias || null;
       count(p, t, "website_assignee");
     }
   }
-  const list = [...dir.values()].map((p) => Object.assign(p, { niches: Object.entries(p.niches).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([n, c]) => ({ niche: n, count: c })), employment: p.group === "other" ? "unconfirmed" : "known_current", built: p.built || 0, unique_websites: p._urls ? p._urls.size : 0, suggestion: p.group === "other" ? suggestKnown((p.display_names && p.display_names[0]) || p.name, knownTeam) : null, _ids: undefined, _urls: undefined }));
-  return json({ success: true, people: list, unassigned: { native: unassignedNative, website: unassignedWebsite }, knownWebsiteTeam: knownTeam, aliases: people.aliases || {} }, 200);
+  const list = [...dir.values()].map((p) => Object.assign(p, {
+    niches: Object.entries(p.niches).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([n, c]) => ({ niche: n, count: c })),
+    employment: p.group === "other" ? "former" : "known_current",
+    built: p.built || 0,
+    unique_websites: p._urls ? p._urls.size : 0,
+    suggestion: p.group === "other" ? suggestKnown((p.display_names && p.display_names[0]) || p.name, knownTeam) : null,
+    _ids: undefined, _urls: undefined
+  }));
+  return json({ success: true, people: list, unassigned: { native: unassignedNative, website: unassignedWebsite }, knownWebsiteTeam: knownTeam.map((m) => m.name), aliases: people.aliases || {} }, 200);
 }
 
 /* ---- authenticated Customer View (administrator demonstration; public catalogue rules still apply publicly) ---- */
@@ -3691,6 +3871,7 @@ export default {
         if (path === "/api/fh/private/hero/upload" && method === "POST") return await handleHeroUpload(request, env, ctx);
         if (path === "/api/fh/private/hero/retry-one" && method === "POST") return await handleHeroRetryOne(request, env, ctx);
         if (path === "/api/fh/private/hero/confirm" && method === "POST") return await handleHeroConfirm(request, env, ctx);
+        if (path === "/api/fh/private/hero/restore" && method === "POST") return await handleHeroRestore(request, env, ctx);
         if (path === "/api/fh/private/marketer-map" && (method === "GET" || method === "PUT")) return await handleMarketerMap(request, env, ctx);
         if (/^\/api\/fh\/(private|public)\/assets\//.test(path) && method === "GET") return await handleAssetRequest(request, env, url);
         if ((path === "/tasks" || path === "/api/fh/private/tasks") && method === "GET") return await handleTasksPage(request, env, ctx, url);
@@ -3740,4 +3921,4 @@ export default {
     ctx.waitUntil(runScheduledTick(env, { source: "cron", budgetMs: numEnv(env, "TICK_BUDGET_MS", 25000, 5000, 600000) }).catch(() => {}));
   }
 };
-export { websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, HERO_LOGIC };
+export { websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, canonicalTeamName, migratePeopleDoc, HERO_LOGIC };

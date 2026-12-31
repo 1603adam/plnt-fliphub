@@ -6,11 +6,11 @@
   var CFG = window.FLIPHUB_CONFIG || {};
   var AUTH_TIMEOUT_MS = 5000;
   var ALL_ROLES = ["admin", "marketer", "website_team"];
-  var EMPLOYEE_PAGES = ["dashboard", "websites", "tasks", "task-details", "preview", "compare", "team", "resources", "settings", "integration", "assets"];
+  var EMPLOYEE_PAGES = ["dashboard", "websites", "tasks", "task-details", "preview", "compare", "team", "resources", "settings", "integration", "assets", "links", "domains", "customer-view"];
   var PAGE_ROLES = {
     dashboard: ALL_ROLES, websites: ALL_ROLES, tasks: ALL_ROLES, "task-details": ALL_ROLES,
-    preview: ALL_ROLES, compare: ALL_ROLES, team: ALL_ROLES,
-    resources: ALL_ROLES, settings: ALL_ROLES, integration: ["admin"], assets: ["admin"]
+    preview: ALL_ROLES, compare: ALL_ROLES, team: ALL_ROLES, links: ALL_ROLES, "customer-view": ALL_ROLES,
+    resources: ALL_ROLES, settings: ALL_ROLES, integration: ["admin"], assets: ["admin"], domains: ["admin"]
   };
   var loginState = { checking: false, user: null, error: null };
 

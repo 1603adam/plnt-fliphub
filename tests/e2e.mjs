@@ -197,14 +197,14 @@ await page.click('#lang-slot [data-set-lang="bm"]');
 await page.waitForTimeout(150);
 const bmNav = await page.textContent("#sidebar-nav");
 const bmTitle = await page.textContent("#topbar-title");
-check("language switches immediately (sidebar, title) without reload", /Papan pemuka/.test(bmNav) && /Laman web/.test(bmTitle) && navBefore === await page.evaluate(() => performance.getEntriesByType("navigation").length + ":" + location.href), bmTitle);
+check("language switches immediately (sidebar, title) without reload", /Ringkasan/.test(bmNav) && /Laman web/i.test(bmTitle) && navBefore === await page.evaluate(() => performance.getEntriesByType("navigation").length + ":" + location.href), bmTitle);
 check("language switch makes no data requests", !log.some((p) => /snapshot|task\?/.test(p)), log.join(" "));
 check("filters/buttons translated", /Kosongkan|Penapis/.test(await page.textContent(".filterbar")));
 await page.click('a[data-nav="dashboard"]');
 await page.waitForFunction("!document.querySelector('[data-page-root=dashboard]').hidden");
-check("hidden pages re-render in the new language when shown", /Perubahan terkini/.test(await page.textContent("[data-page-root=dashboard]")));
+check("hidden pages re-render in the new language when shown", /Laman web dikemas kini terkini|Produk Running/.test(await page.textContent("[data-page-root=dashboard]")));
 await page.reload(); await page.waitForFunction(ready);
-check("language persists after reload", /Papan pemuka/.test(await page.textContent("#sidebar-nav")));
+check("language persists after reload", /Ringkasan/.test(await page.textContent("#sidebar-nav")));
 await page.click('#lang-slot [data-set-lang="en"]');
 
 /* ---------- 8. dark mode contrast + layout at 100% zoom ---------- */
@@ -281,7 +281,7 @@ check("directory text is readable without zooming (≥ 13px)", fs >= 13, fs + "p
   const t1 = await loadedThumbs();
   check("hero images display on product cards (stored in R2, served by the authorized endpoint)", t1.length > 0 && t1.every((x) => x.ok && /^\/api\/fh\/private\/assets\/[^/]+\/(my|sg)\/(thumbnail|hero)(\?v=[A-Za-z0-9]+)?$/.test(x.src)), t1.length + " images, e.g. " + (t1[0] && t1[0].src));
   const ph = await pa.evaluate(() => [...document.querySelectorAll(".dir-table .thumb-ph")].map((e) => e.getAttribute("title")));
-  check("cards without an image show an explicit state, never a loading message", ph.every((x) => /Pending import|Importing|Retry scheduled|Review required|Image unavailable|Not applicable/.test(x || "")) && !/Loading hero/i.test(await pa.evaluate(() => document.body.innerText)), JSON.stringify([...new Set(ph)]));
+  check("cards without an image show a clean state, never 'Image being prepared' or a loading message", ph.every((x) => /No image yet|Importing|Image unavailable|Website killed|Website not built|Not applicable/.test(x || "")) && !/Loading hero|Image being prepared/i.test(await pa.evaluate(() => document.body.innerText)), JSON.stringify([...new Set(ph)]));
   await pa.click('a[href="dashboard.html"]'); await pa.waitForFunction(ready);
   await pa.goBack(); await pa.waitForFunction(ready);
   const t2 = await loadedThumbs();
@@ -330,47 +330,36 @@ check("directory text is readable without zooming (≥ 13px)", fs >= 13, fs + "p
   await pctx.close();
 }
 
-/* ---------- 12. 2.3: Website Links, Domains, Customer View, employee directory, notifications ---------- */
+/* ---------- 12. 2.4.2: Consolidated Websites Table View, Settings (Domains/Sync), Team & Legacy Compatibility ---------- */
 {
   await syncRuns();
   const c = await newContext(); const p = await c.newPage(); const l2 = track(p);
   await p.goto(url + "/__harness/login?email=admin@plnt.test&next=/__harness/stats");
-  await p.goto(url + "/links.html"); await p.waitForFunction(ready, null, { timeout: 30000 });
-  await p.waitForSelector(".links-table tbody tr", { timeout: 15000 });
+  await p.goto(url + "/links.html"); await p.waitForFunction(() => /websites\.html/.test(location.pathname) && document.querySelector(".dir-table tbody tr"), null, { timeout: 30000 });
   const linkCount = await p.evaluate(() => Number((document.querySelector("[data-page-root]:not([hidden]) .result-count").textContent.match(/\d+/) || [0])[0]));
-  check("links directory lists every MY/SG link (any domain), paginated", linkCount > 900 && (await p.locator(".links-table tbody tr").count()) <= 100, linkCount + " links");
-  await p.selectOption("#l-dstate", "pending");
-  await p.waitForTimeout(250);
-  const pend = await p.evaluate(() => [...document.querySelectorAll(".links-table tbody tr")].map((r) => r.textContent));
-  check("links: filter by domain approval shows links on unapproved domains", pend.length > 0 && pend.every((x) => /Pending review/.test(x)), pend.length + " rows");
-  const [dl] = await Promise.all([p.waitForEvent("download"), p.click("[data-export=csv]")]);
+  check("legacy links.html routes to Websites Table View with URLs & copy actions", linkCount > 100 && (await p.locator(".tbl-url").count()) > 0, linkCount + " products");
+  const [dl] = await Promise.all([p.waitForEvent("download"), p.click("[data-tbl-export=csv]")]);
   const csv = await (await import("node:fs/promises")).readFile(await dl.path(), "utf8");
-  check("links: CSV export has safe columns only (no SKU/cost/credentials)", /^\ufeff?task_id,product,clickup_status,market,url/.test(csv) && !/PLNT-1\d{3}|hunter2|HARNESS_SECRET|login-user-secret/.test(csv), csv.split("\n").length - 1 + " rows");
-  await p.goto(url + "/domains.html"); await p.waitForSelector(".dir-table tbody tr", { timeout: 15000 });
+  check("websites table CSV export has safe columns only (no SKU/cost/credentials)", /^\ufeff?task_id,product,clickup_status,market,url/.test(csv) && !/PLNT-1\d{3}|hunter2|HARNESS_SECRET|login-user-secret/.test(csv), csv.split("\n").length - 1 + " rows");
+  await p.goto(url + "/domains.html"); await p.waitForFunction(() => /settings\.html/.test(location.pathname) && document.querySelector(".dir-table tbody tr"), null, { timeout: 15000 });
   const dtext = await p.textContent(".dir-table");
-  check("domains page: built-in approved and newly found pending domains with counts", /kedaisini\.com/.test(dtext) && /shopnow\.com\.my/.test(dtext) && /Pending review/.test(dtext));
+  check("legacy domains.html routes to Settings Domains tab with discovered domains", /kedaisini\.com/.test(dtext) && /shopnow\.com\.my/.test(dtext) && /Pending review/.test(dtext));
   p.once("dialog", (d) => d.accept());
   await p.locator("tr", { hasText: "shopnow.com.my" }).locator("[data-d-set=approved]").click();
   await p.waitForFunction(() => [...document.querySelectorAll(".dir-table tr")].some((r) => /shopnow\.com\.my/.test(r.textContent) && /Approved/.test(r.textContent)), null, { timeout: 10000 });
   check("domains: administrator approves a domain without a redeploy", true);
-  await p.goto(url + "/customer-view.html"); await p.waitForSelector(".cv-card, .empty", { timeout: 15000 });
-  const cards = await p.locator(".cv-card").count();
-  const cvText = await p.textContent("#content, body");
-  check("customer view: product cards with Visit website, no internal fields", cards > 0 && /Visit website/.test(cvText) && !/PLNT-1\d{3}|Helmi|Website Assignee/.test(await p.locator(".cv-grid").textContent()), cards + " cards");
   await p.goto(url + "/team.html"); await p.waitForSelector(".person-card", { timeout: 20000 });
   const team = await p.textContent(".fh23-panel");
-  check("team: employee directory shows known marketers and website team (incl. zero-task members) and unconfirmed assignees", /Hasnul/.test(team) && /Nadeel/.test(team) && /Helmi/.test(team) && /Unconfirmed/.test(team));
-  await p.goto(url + "/dashboard.html"); await p.waitForSelector(".notify-panel", { timeout: 15000 });
-  check("dashboard: notifications panel for the administrator", (await p.locator(".notify-panel").count()) === 1);
-  await p.evaluate(() => FH.i18n.setLang("bm")); await p.goto(url + "/links.html"); await p.waitForSelector(".links-table", { timeout: 15000 });
-  check("Bahasa Melayu: new pages translated", /Pautan Laman Web/.test(await p.textContent("body")));
+  check("team: Current Marketers, Current Website Team (Adam Iskandar, Arisha) and collapsed Former Employees", /Hasnul/.test(team) && /Adam Iskandar/.test(team) && /Arisha/.test(team) && /Nadeel/.test(team) && /Helmi/.test(team) && /Former Employees/.test(team));
+  await p.evaluate(() => FH.i18n.setLang("bm")); await p.goto(url + "/team.html"); await p.waitForSelector(".person-card", { timeout: 15000 });
+  check("Bahasa Melayu: simplified Team page translated", /Marketer Semasa|Bekas Pekerja/.test(await p.textContent("body")));
   await p.evaluate(() => FH.i18n.setLang("en"));
-  check("2.3 pages: no JavaScript errors", !l2.some((x) => x.startsWith("PAGEERROR")), l2.filter((x) => x.startsWith("PAGEERROR")).join(" | "));
+  check("consolidated pages: no JavaScript errors", !l2.some((x) => x.startsWith("PAGEERROR")), l2.filter((x) => x.startsWith("PAGEERROR")).join(" | "));
   await c.close();
   const m = await newContext(); const mp = await m.newPage();
   await mp.goto(url + "/__harness/login?email=helmi@plnt.test&next=/__harness/stats");
   const res = await mp.goto(url + "/domains.html");
-  check("domains page is administrator-only", res.status() === 403);
+  check("domains page remains administrator-only", res.status() === 403);
   await m.close();
 }
 

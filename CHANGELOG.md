@@ -1,3 +1,24 @@
+## 2.4.2 — UX simplification, employee correction & hero recovery (30 Dec 2026)
+
+Same Workers, R2 bucket, Access, secrets and cron as 2.4.1. Nothing in R2 was deleted. Quick QA remains removed.
+Full summary, root causes, live audit and Windows CMD deployment steps: `SIMPLIFICATION_2.4.2.md`.
+
+### Employee Identities & Former Employees
+- **Current Website Team:** `Hasnul`, `Adam Iskandar`, `Nadeel`, `Farah`, `Arisha` (`Iskandar` → `Adam Iskandar`, `Arisya` / `ARISHA ZULFAH BINTI ABDUL RAZAK` → `Arisha`).
+- **Legacy migration:** stored `config/people.json` aliases and `KNOWN_WEBSITE_TEAM` env strings migrate safely without creating duplicate cards or double-counting merged tasks.
+- **Former Employees:** historical assignees outside current teams are grouped under a collapsed-by-default **Former Employees** section on Team while keeping all historical tasks and RUNNING websites intact (reclassifiable in Settings → Team Mapping).
+
+### Simplified Navigation & Workspaces
+- **Sidebar:** Overview, Websites, Compare, ClickUp Tasks, Team, Settings, and direct external Customer Portal link (`https://plnt-fliphub-public.1603adam.workers.dev/`). Desktop collapsible sidebar added.
+- **Consolidated pages:** Website Links merged into Websites Table View (with MY/SG URLs, copy, and export); Asset Library moved into contextual Product Image Details modal on Websites / Details + Settings → Images; Domains, Integration & Resources moved into Settings tabs. Legacy URLs preserve Access protection and route cleanly.
+- **Overview:** compact header with global search and 4 clickable summary cards (Running Products, Total Built Products, Products In Development, Website Team), recent updates/launches, and marketer/team portfolios.
+- **Websites & Compare:** `+ Compare` selection directly on cards with floating comparison bar, easy 2–3 panel Compare Studio, and neutral missing-image placeholders (no endless `"Image being prepared"`).
+
+### Hero Extraction, Public Cache & Tests
+- Fixed header `<form>` boundary bug and `<img src="...">` WordPress boilerplate placeholder bug in `extractHeroCandidates()`; added `fetchpriority="high"`, extra lazy/bg attributes, Luxana product-image fallback, and `POST /api/fh/private/hero/restore`.
+- **Public Worker:** strict generation compatibility (legacy+legacy OK, versioned+legacy rejected, incomplete writes fall back to `public/committed.json`), SHA-256 ETag over full visible state including image availability, and deferred Free-plan name refresh retry.
+- **Tests:** `tests/v242.test.mjs` added; `npm run test:all` passes **80 / 80**; live audit across 205 missing-image production products resolved **202 / 205 (98.5%) HERO-OK**; 20 / 20 markets across 11 named live products verified **HERO-OK**.
+
 ## 2.4.1 — completion and reliability (30 Dec 2026)
 
 Same Workers, bucket, Access and cron as 2.4.0. Nothing in R2 was deleted. Details, tests and Windows CMD steps: `COMPLETION_2.4.1.md`.

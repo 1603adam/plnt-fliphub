@@ -19,7 +19,7 @@
     // Optional: "PUBLIC_AUTO_PUBLISH" is a variable of the PRIVATE Worker (plnt-fliphub-api), NOT needed here.
   },
   // Bind the SAME existing private R2 bucket read-only usage. The public Worker code only reads public/catalogue.json,
-  // public/images.json and published hero image objects; it has no put/delete/list calls.
+  // public/images.json, public/committed.json and published hero image objects; it has no put/delete/list calls.
   "r2_buckets": [
     { "binding": "FLIPHUB_ASSETS", "bucket_name": "plnt-fliphub-assets" }
   ],

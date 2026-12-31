@@ -1,5 +1,4 @@
-/* PLNT FlipHub 2.2 — hero image states, website health labels, controlled live-preview queue, preview studio and MY/SG compare.
-   Live previews are real sites in sandboxed iframes (form submission disabled); screenshots are never used as replacements. */
+/* PLNT FlipHub 2.4.2 — hero image states, website health labels, controlled preview studio, and easy multi-website Compare. */
 (function (window) {
   "use strict";
   var FH = (window.FH = window.FH || {});
@@ -28,34 +27,30 @@
   /* ---------------- hero image states ---------------- */
   var HERO_STATE = {
     available: { key: "hero.available", icon: "image", cls: "is-ok" },
-    pending: { key: "hero.pending", icon: "clock", cls: "is-pending" },
+    pending: { key: "ph.noImage", icon: "image", cls: "is-neutral" },
     importing: { key: "hero.importing", icon: "download", cls: "is-pending" },
-    retry: { key: "hero.retry", icon: "refresh", cls: "is-pending" },
-    review: { key: "hero.review", icon: "eye", cls: "is-review" },
-    unavailable: { key: "hero.unavailable", icon: "image", cls: "is-off" },
+    retry: { key: "ph.noImage", icon: "image", cls: "is-neutral" },
+    review: { key: "ph.unavailable", icon: "image", cls: "is-off" },
+    unavailable: { key: "ph.unavailable", icon: "image", cls: "is-off" },
     not_applicable: { key: "hero.notApplicable", icon: "package", cls: "is-na" }
   };
   function heroState(task, m) { var mk = market(task, m); return mk && mk.hero ? mk.hero : { state: "not_applicable" }; }
   function heroStateMeta(state) { return HERO_STATE[state] || HERO_STATE.not_applicable; }
-  /* 2.3.1: status-aware card placeholders. Archived, unbuilt and failed records never look like a running import. */
+
+  /* 2.4.2: never display indefinite "Image being prepared" on cards.
+     Distinguish killed, unbuilt ("Website not built"), genuinely unavailable, active import, and neutral no-image. */
   function contextMeta(task, state) {
-    var c = FH.eligibility ? FH.eligibility.classify(task.status) : "other", k = U.statusKey(task.status);
+    var c = FH.eligibility ? FH.eligibility.classify(task.status) : "other";
     if (c === "archived") return { key: "ph.archived", icon: "package", cls: "is-na" };
-    if (c === "unbuilt") {
-      if (k === "REQUEST" || k === "REQUESTED") return { key: "ph.requested", icon: "megaphone", cls: "is-na" };
-      if (k === "PLANNING" || k === "IN PLANNING") return { key: "ph.underDev", icon: "wrench", cls: "is-na" };
-      return { key: "ph.notReady", icon: "clock", cls: "is-na" };
-    }
-    if (state === "pending" || state === "importing" || state === "retry") return { key: "ph.preparing", icon: "download", cls: "is-pending" };
-    if (state === "unavailable") return { key: "ph.unavailable", icon: "image", cls: "is-off" };
-    return heroStateMeta(state);
+    if (c === "unbuilt") return { key: "ph.unbuilt", icon: "clock", cls: "is-na" };
+    if (state === "importing") return { key: "hero.importing", icon: "download", cls: "is-pending" };
+    if (state === "unavailable" || state === "review") return { key: "ph.unavailable", icon: "image", cls: "is-off" };
+    return { key: "ph.noImage", icon: "image", cls: "is-neutral" };
   }
   function heroPlaceholder(state, compact, task) {
     var meta = task ? contextMeta(task, state) : heroStateMeta(state);
     return '<div class="hero-ph ' + meta.cls + (compact ? " is-compact" : "") + '" role="img" aria-label="' + esc(t(meta.key)) + '">' + U.icon(meta.icon, compact ? "icon-sm" : "icon") + (compact ? "" : "<span>" + esc(t(meta.key)) + "</span>") + "</div>";
   }
-  /* 2.3.1: a product card always shows its best valid hero. When the chosen market has no image, the other market's
-     image is shown, explicitly labelled as the other market's image — never another product's artwork. */
   function bestHero(task, m) {
     var chosen = m === "SG" ? "SG" : "MY";
     var best = FH.eligibility && FH.eligibility.bestHeroMarket ? FH.eligibility.bestHeroMarket(task, chosen) : { m: chosen, fallback: false };
@@ -69,16 +64,15 @@
     var src = opts.full ? pick.full : pick.src;
     if (h.state !== "available" || !src) return heroPlaceholder(h.state, false, task);
     var label = h.thumb_kind === "original-fallback" && !opts.full && opts.showFallbackLabel ? '<span class="hero-tag" title="' + esc(t("hero.fallbackTip")) + '">' + esc(t("hero.originalAsThumb")) + "</span>" : "";
-    if (pick.fallback) label = '<span class="hero-tag is-alt" title="' + esc(t("hero.altMarketTip")) + '">' + esc(t("hero.altMarket", { market: pick.market })) + "</span>" + label;
+    if (pick.fallback && opts.showAltLabel) label = '<span class="hero-tag is-alt" title="' + esc(t("hero.altMarketTip")) + '">' + esc(t("hero.altMarket", { market: pick.market })) + "</span>" + label;
     return '<img class="hero-img" src="' + esc(src) + '" alt="' + esc(task.name + " · " + U.cleanMarket(pick.market)) + '" loading="' + (opts.eager ? "eager" : "lazy") + '" decoding="async" data-hero-img data-hero-market="' + esc(pick.market) + '">' + label;
   }
   function heroThumbHtml(task, m) {
     var pick = bestHero(task, m), h = pick.hero, src = pick.src;
-    var meta = heroStateMeta(h.state);
+    var meta = task ? contextMeta(task, h.state) : heroStateMeta(h.state);
     if (h.state === "available" && src) return '<span class="thumb" title="' + esc(pick.fallback ? t("hero.altMarketTip") : "") + '"><img src="' + esc(src) + '" alt="" loading="lazy" decoding="async" data-hero-img data-hero-market="' + esc(pick.market) + '"></span>';
     return '<span class="thumb thumb-ph ' + meta.cls + '" title="' + esc(t(meta.key)) + '">' + U.icon(meta.icon, "icon-sm") + "</span>";
   }
-  // Broken stored images degrade to a labelled placeholder instead of a spinner or broken icon.
   document.addEventListener("error", function (e) {
     var img = e.target;
     if (!img || img.tagName !== "IMG" || !img.hasAttribute("data-hero-img")) return;
@@ -88,7 +82,7 @@
     else img.parentNode.replaceChild(wrap.firstChild, img);
   }, true);
 
-  /* ---------------- website technical health (separate from ClickUp workflow status) ---------------- */
+  /* ---------------- website technical health ---------------- */
   function health(mk) {
     if (mk && !mk.available && mk.verify && mk.verify.status === "invalid") return { cls: "is-fail", key: "health.invalid", icon: "alert" };
     if (!mk || !mk.available) return { cls: "is-muted", key: "health.noUrl", icon: "globe" };
@@ -123,7 +117,7 @@
   function heroSrcOf(mk) { return mk && mk.hero && mk.hero.state === "available" ? U.sameOriginPath(mk.hero.thumb_url || mk.hero.hero_url) : ""; }
   function overlayHtml(kind, mk) {
     var url = externalUrl(mk);
-    var open = url ? '<a class="btn btn-sm btn-secondary" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-sm") + "<span>" + esc(t("product.openWebsite")) + "</span></a>" : "";
+    var open = url ? '<a class="btn btn-sm btn-primary" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-sm") + "<span>" + esc(t("product.openWebsite")) + "</span></a>" : "";
     var hero = heroSrcOf(mk);
     var media = function (iconName) { return hero ? '<img class="frame-fallback-img" src="' + esc(hero) + '" alt="" loading="lazy">' : U.icon(iconName); };
     if (kind === "loading") return '<div class="frame-msg"><span class="pulse-dot" aria-hidden="true"></span><span>' + esc(t("preview.loading")) + "</span></div>";
@@ -146,12 +140,10 @@
     }
     return '<div class="frame-msg' + (hero ? " frame-fallback" : "") + '">' + media("alert") + "<strong>" + esc(t("preview.blocked")) + "</strong><span>" + esc(t("preview.blockedCopy")) + '</span><div class="row-sm"><button type="button" class="btn btn-sm btn-secondary" data-frame-retry>' + U.icon("refresh", "icon-sm") + "<span>" + esc(t("common.retry")) + "</span></button>" + open + "</div></div>";
   }
-  // A site that refuses framing (X-Frame-Options / CSP frame-ancestors) is never forced into an iframe: a compact
-  // fallback with the stored hero image and an Open Website button is shown instead. "unconfirmed" still tries.
   function canEmbed(task, mk) { return Boolean(mk && mk.embeddable && mk.secureUrl && mk.embedPolicy !== "restricted" && U.statusKey(task.status) !== "KILL"); }
   function fallbackKind(task, m) { return !m.available ? "missing" : U.statusKey(task.status) === "KILL" ? "na" : m.embeddable && m.embedPolicy === "restricted" ? "restricted" : "insecure"; }
 
-  /* ---------------- controlled iframe queue: lazy, limited concurrency, no reload unless asked ---------------- */
+  /* ---------------- controlled iframe queue ---------------- */
   function createQueue(maxConcurrent) {
     var max = Math.max(1, Number(maxConcurrent) || Number(CFG.maxConcurrentPreviews) || 2);
     var items = [], waiting = [], destroyed = false, paused = false;
@@ -222,11 +214,10 @@
   }
   function requestFullscreen(el) { var fn = el && (el.requestFullscreen || el.webkitRequestFullscreen); if (fn) { try { fn.call(el); } catch (e) {} } }
 
-  /* ---------------- preview studio (in-shell) ---------------- */
+  /* ---------------- 2.4.2 slim preview studio ---------------- */
   function mountPreview(root, task, opts) {
     opts = opts || {};
     var employee = opts.employee !== false;
-    /* 2.3.1: a market is only an "alternative" when it has a website; both markets with the same website are one choice. */
     function validMarkets() {
       var list = [];
       ["MY", "SG"].forEach(function (m) { var mk = task.markets[m]; if (mk && mk.available) list.push(m); });
@@ -252,24 +243,18 @@
     function render() {
       var cu = employee && task.clickup_url ? U.safeUrl(task.clickup_url) : "";
       root.innerHTML = '<div class="studio">' +
-        '<div class="studio-bar"><div class="studio-id">' + heroThumbHtml(task, st.market) + '<div class="min-w-0"><h1 class="studio-title truncate">' + esc(task.name) + '</h1><div class="row-xs row-wrap t-meta">' + U.statusPill(task.status, task.status_color) + (task.sku ? '<span class="t-mono">' + esc(task.sku) + "</span>" : "") + '<span id="pv-health"></span></div></div></div>' +
-        '<div class="studio-tools">' + (valid.length === 2 ? '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '">' + valid.map(function (m) { return '<button type="button" class="seg-btn" data-pv-market="' + m + '">' + m + '</button>'; }).join("") + '</div>' : "") + 
-        '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVICES).map(function (k) { return '<button type="button" class="seg-btn" data-pv-device="' + k + '" title="' + esc(t(DEVICES[k].key)) + '" aria-label="' + esc(t(DEVICES[k].key)) + '">' + U.icon(DEVICES[k].icon, "icon-sm") + "</button>"; }).join("") + "</div>" +
-        '<div class="seg"><button type="button" class="seg-btn" data-pv-fit="fit">' + esc(t("preview.fit")) + '</button><button type="button" class="seg-btn" data-pv-fit="actual">100%</button></div>' +
-        '<button type="button" class="icon-btn" data-pv-reload title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + '</button><button type="button" class="icon-btn" data-pv-fullscreen title="' + esc(t("preview.fullscreen")) + '" aria-label="' + esc(t("preview.fullscreen")) + '">' + U.icon("maximize", "icon-sm") + "</button>" +
-        '<a class="btn btn-sm btn-secondary" id="pv-open" href="#" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-sm") + "<span>" + esc(t("product.openWebsite")) + "</span></a>" +
-        (employee ? '<button type="button" class="icon-btn" id="pv-more" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button>" : "") +
+        '<div class="studio-bar"><div class="studio-id"><a class="btn btn-sm btn-ghost" href="websites.html" data-back aria-label="' + esc(t("common.back")) + '">' + U.icon("arrowLeft", "icon-sm") + '</a>' +
+          '<div class="min-w-0"><h1 class="studio-title truncate">' + esc(task.name) + '</h1><div class="row-xs row-wrap t-meta">' + (employee ? U.statusPill(task.status, task.status_color) : "") + '<span id="pv-health"></span></div></div></div>' +
+        '<div class="studio-tools">' + (valid.length === 2 ? '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '">' + valid.map(function (m) { return '<button type="button" class="seg-btn" data-pv-market="' + m + '">' + m + "</button>"; }).join("") + "</div>" : "") +
+          '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVICES).map(function (k) { return '<button type="button" class="seg-btn" data-pv-device="' + k + '" title="' + esc(t(DEVICES[k].key)) + '">' + U.icon(DEVICES[k].icon, "icon-sm") + '<span class="hide-sm">' + esc(t(DEVICES[k].key)) + "</span></button>"; }).join("") + "</div>" +
+          '<button type="button" class="btn btn-sm btn-secondary" data-pv-fit="' + (st.fit ? "actual" : "fit") + '" title="' + esc(t("preview.fit")) + '">' + esc(t("preview.fit")) + "</button>" +
+          '<button type="button" class="icon-btn" data-pv-reload title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + "</button>" +
+          '<button type="button" class="icon-btn" data-pv-fullscreen title="' + esc(t("preview.fullscreen")) + '" aria-label="' + esc(t("preview.fullscreen")) + '">' + U.icon("maximize", "icon-sm") + "</button>" +
+          '<a class="btn btn-sm btn-primary" id="pv-open" href="#" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-sm") + "<span>" + esc(t("product.openWebsite")) + "</span></a>" +
+          (cu ? '<a class="btn btn-sm btn-secondary" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("tasks.openInClickUp")) + '" aria-label="' + esc(t("tasks.openInClickUp")) + '">' + U.icon("branch", "icon-sm") + '<span class="hide-md">ClickUp</span></a>' : "") +
         "</div></div>" +
         '<div class="studio-stage" id="pv-stage"><div class="studio-canvas" id="pv-canvas"><div class="device-shell" id="pv-shell"><iframe id="pv-frame" title="' + esc(task.name) + '" referrerpolicy="strict-origin-when-cross-origin" sandbox="' + SANDBOX + '"></iframe><div class="frame-overlay" id="pv-overlay"></div></div></div></div>' +
-        '<div class="studio-foot t-meta"><span class="t-mono" id="pv-dims"></span><span id="pv-zoom"></span><span>' + esc(t("preview.sandboxNote")) + "</span></div></div>";
-      var more = root.querySelector("#pv-more");
-      if (more) more.onclick = function () {
-        U.showMenu(more, [
-          { label: t("common.details"), icon: "info", href: U.buildUrl("task-details.html", { id: task.id, market: st.market }) },
-          { label: t("nav.compare"), icon: "columns", href: U.buildUrl("compare.html", { id: task.id }) },
-          cu ? { label: t("tasks.openInClickUp"), icon: "external", href: cu, external: true } : null
-        ]);
-      };
+        '<div class="studio-foot t-meta"><span id="pv-dims" class="t-mono"></span><span id="pv-zoom" class="t-mono"></span><span>' + esc(t("preview.sandboxNote")) + "</span></div></div>";
       applyMarket(); applyScale();
     }
     function setOverlay(html) { var o = root.querySelector("#pv-overlay"); if (o) { o.classList.remove("is-note"); o.innerHTML = html; o.hidden = false; } }
@@ -277,15 +262,13 @@
       var m = mk(), frame = root.querySelector("#pv-frame");
       if (!frame) return;
       clearTimeout(st.timer);
-      var gen = st.gen = (st.gen || 0) + 1;      // stale load/timeout handlers of a previous product or market are ignored
+      var gen = st.gen = (st.gen || 0) + 1;
       if (canEmbed(task, m)) {
         setOverlay(overlayHtml("loading"));
         frame.onload = function () {
           if (gen !== st.gen || !frame.getAttribute("src")) return;
           clearTimeout(st.timer);
           var o = root.querySelector("#pv-overlay"); if (!o) return;
-          // A cross-origin load event does not prove the page rendered: unless the headers confirmed embedding, keep a
-          // small note with Open website instead of claiming success.
           if (m.embedPolicy === "allowed") { o.hidden = true; return; }
           o.classList.add("is-note"); o.hidden = false;
           o.innerHTML = '<div class="frame-note"><span>' + esc(t("preview.unconfirmedNote")) + "</span>" + (externalUrl(m) ? '<a class="btn btn-xs btn-secondary" href="' + esc(externalUrl(m)) + '" target="_blank" rel="noopener noreferrer">' + esc(t("product.openWebsite")) + "</a>" : "") + "</div>";
@@ -301,7 +284,7 @@
     function applyMarket() {
       root.querySelectorAll("[data-pv-market]").forEach(function (b) { var m = b.getAttribute("data-pv-market"); b.disabled = !task.markets[m].available; b.classList.toggle("is-active", m === st.market); b.setAttribute("aria-pressed", String(m === st.market)); });
       root.querySelectorAll("[data-pv-device]").forEach(function (b) { b.classList.toggle("is-active", b.getAttribute("data-pv-device") === st.device); });
-      root.querySelectorAll("[data-pv-fit]").forEach(function (b) { b.classList.toggle("is-active", (b.getAttribute("data-pv-fit") === "fit") === st.fit); });
+      var fitBtn = root.querySelector("[data-pv-fit]"); if (fitBtn) fitBtn.classList.toggle("is-active", st.fit);
       var h = root.querySelector("#pv-health"); if (h) h.innerHTML = healthBadge(mk());
       var open = root.querySelector("#pv-open"), url = externalUrl(mk());
       if (open) { open.href = url || "#"; open.toggleAttribute("aria-disabled", !url); open.hidden = !url; }
@@ -327,7 +310,7 @@
       var b;
       if ((b = e.target.closest("[data-pv-market]")) && !b.disabled) { st.market = b.getAttribute("data-pv-market"); applyMarket(); return; }
       if ((b = e.target.closest("[data-pv-device]"))) { st.device = b.getAttribute("data-pv-device"); applyMarket(); applyScale(); return; }
-      if ((b = e.target.closest("[data-pv-fit]"))) { st.fit = b.getAttribute("data-pv-fit") === "fit"; root.querySelectorAll("[data-pv-fit]").forEach(function (x) { x.classList.toggle("is-active", x === b); }); applyScale(); return; }
+      if ((b = e.target.closest("[data-pv-fit]"))) { st.fit = !st.fit; b.classList.toggle("is-active", st.fit); applyScale(); return; }
       if (e.target.closest("[data-pv-reload]") || e.target.closest("[data-frame-retry]")) { var f = root.querySelector("#pv-frame"); if (f) f.removeAttribute("src"); loadFrame(); return; }
       if (e.target.closest("[data-pv-fullscreen]")) { requestFullscreen(root.querySelector(".studio-stage")); return; }
       if ((b = e.target.closest("#pv-open")) && b.hasAttribute("aria-disabled")) e.preventDefault();
@@ -342,130 +325,213 @@
     };
   }
 
-  /* ---------------- MY / SG compare (in-shell) ---------------- */
-  /* ---------------- 2.3.2 Compare Studio: two balanced, equal-viewport panels; clean toolbar; no clutter ---------------- */
-  function mountCompare(root, tasksIn, initialId, opts) {
+  /* ---------------- 2.4.2 easy multi-website & MY/SG compare studio ---------------- */
+  function mountCompare(root, tasksIn, initialSpec, opts) {
     opts = opts || {};
     var employee = opts.employee !== false;
-    function eligibleList(list) {
-      return (list || []).filter(function (t) {
-        if (employee) return FH.eligibility.compareEligibility(t).ok;
-        return t.status === "RUNNING" && t.markets.MY.available && t.markets.SG.available;
-      });
+    var E = FH.eligibility;
+    function itemOk(x) {
+      if (!employee) return x.status === "RUNNING" && (x.markets.MY.available || x.markets.SG.available);
+      return E && E.compareItemEligible ? E.compareItemEligible(x).ok : canEmbed(x, x.markets.MY) || canEmbed(x, x.markets.SG);
     }
-    var tasks = eligibleList(tasksIn);
-    var st = { id: initialId || (tasks[0] && tasks[0].id) || "", device: window.innerWidth < 760 ? "phone" : "desktop", tab: "MY", q: "", timers: { MY: null, SG: null }, loadedUrls: { MY: null, SG: null }, gens: { MY: 0, SG: 0 } };
-    if (!tasks.some(function (x) { return x.id === st.id; })) st.id = tasks[0] ? tasks[0].id : "";
+    var tasks = (tasksIn || []).filter(itemOk);
+    function byId(id) { return tasks.filter(function (x) { return x.id === id; })[0] || null; }
+    function bestM(item, pref) {
+      if (!item) return "MY";
+      if (pref && canEmbed(item, item.markets[pref])) return pref;
+      if (canEmbed(item, item.markets.MY)) return "MY";
+      if (canEmbed(item, item.markets.SG)) return "SG";
+      return defaultMarket(item, pref || "MY");
+    }
+    function distinctMarkets(item) {
+      if (!item) return [];
+      var list = ["MY", "SG"].filter(function (m) { return employee ? E.marketPreviewable(item, m) : Boolean(item.markets[m] && item.markets[m].available); });
+      if (list.length === 2 && E && E.normalizeUrl && E.normalizeUrl(mUrl(item, "MY")) === E.normalizeUrl(mUrl(item, "SG"))) return [list[0]];
+      return list;
+    }
+    function initSlots() {
+      var idsParam = Array.isArray(initialSpec) ? initialSpec : (typeof initialSpec === "string" && initialSpec ? initialSpec.split(",") : []);
+      idsParam = idsParam.map(function (s) { return U.cleanId(s); }).filter(Boolean);
+      if (idsParam.length >= 2) {
+        return idsParam.slice(0, 3).map(function (id) {
+          var item = byId(id) || tasks[0];
+          return item ? { id: item.id, market: bestM(item, "MY") } : null;
+        }).filter(Boolean);
+      }
+      var one = (idsParam[0] && byId(idsParam[0])) || tasks.filter(function (x) { return E && E.compareEligibility(x).ok; })[0] || tasks[0];
+      if (!one) return [];
+      if (E && E.compareEligibility(one).ok) {
+        return [{ id: one.id, market: "MY" }, { id: one.id, market: "SG" }];
+      }
+      var second = tasks.filter(function (x) { return x.id !== one.id; })[0] || one;
+      return [{ id: one.id, market: bestM(one, "MY") }, { id: second.id, market: bestM(second, "MY") }];
+    }
+
+    var st = {
+      slots: initSlots(),
+      device: window.innerWidth < 760 ? "phone" : "desktop",
+      fit: true,
+      tab: 0,
+      q: "", cat: "", marketer: "",
+      timers: {}, loadedUrls: {}, gens: {}
+    };
     var DEVW = { phone: 390, tablet: 768, desktop: 1280 }, DEVH = { phone: 760, tablet: 820, desktop: 840 };
 
-    function cur() {
-      var found = tasks.filter(function (x) { return x.id === st.id; })[0];
-      return found || tasks[0] || null;
-    }
+    function mUrl(item, m) { return item && item.markets[m] ? (item.markets[m].secureUrl || item.markets[m].url || "") : ""; }
     function mkCanEmbed(item, m) {
+      if (!item || !item.markets[m]) return false;
       if (!employee) return Boolean(item.markets[m].url || item.markets[m].secureUrl);
       return canEmbed(item, item.markets[m]);
     }
-    function mUrl(item, m) { return item.markets[m].secureUrl || item.markets[m].url || ""; }
+    function filteredPool(currentId) {
+      var q = st.q.trim().toLowerCase();
+      return tasks.filter(function (x) {
+        if (x.id === currentId) return true;
+        if (st.cat && x.niche !== st.cat) return false;
+        if (st.marketer && !(x.marketers || []).some(function (m) { return m.key === st.marketer; })) return false;
+        if (q && (x._search || x.name.toLowerCase()).indexOf(q) < 0) return false;
+        return true;
+      });
+    }
 
-    function panel(item, m) {
-      var mk = item.markets[m], label = t(m === "MY" ? "cmp2.myLabel" : "cmp2.sgLabel");
-      return '<section class="cmp2-panel' + (st.tab !== m ? " is-tab-hidden" : "") + '" data-cmp-col="' + m + '">' +
-        '<div class="cmp2-head"><div class="cmp2-head-l"><strong class="cmp2-country">' + esc(label) + '</strong><span class="cmp2-dom t-mono truncate">' + esc(mk.domain || "") + '</span><span class="cmp2-hbadge">' + healthBadge(mk, true) + "</span></div>" +
-        '<div class="cmp2-head-r"><button type="button" class="icon-btn" data-cmp-reload="' + m + '" title="' + esc(t("common.reload")) + '" aria-label="' + esc(label + " " + t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + '</button>' +
-        (mUrl(item, m) ? '<a class="icon-btn" data-cmp-ext="' + m + '" href="' + esc(mUrl(item, m)) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(label + " " + t("product.openWebsite")) + '">' + U.icon("external", "icon-sm") + "</a>" : "") +
-        "</div></div>" +
-        '<div class="cmp2-stage" data-cmp-stage="' + m + '"><div class="cmp2-scale" data-cmp-wrap="' + m + '"><iframe id="cmp-frame-' + m + '" title="' + esc(item.name + " " + m) + '" referrerpolicy="strict-origin-when-cross-origin" sandbox="' + SANDBOX + '"></iframe><div class="frame-overlay" id="cmp-overlay-' + m + '"></div></div></div></section>';
+    function panel(slot, idx) {
+      var item = byId(slot.id) || tasks[0];
+      if (!item) return "";
+      var m = slot.market, mk = item.markets[m] || { available: false };
+      var mks = distinctMarkets(item);
+      var pool = filteredPool(item.id);
+      var selId = idx === 0 ? 'id="cmp-task" ' : "";
+      var optsHtml = pool.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === item.id ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("");
+      return '<section class="cmp2-panel' + (st.tab !== idx ? " is-tab-hidden" : "") + '" data-cmp-slot="' + idx + '">' +
+        '<div class="cmp2-head">' +
+          '<div class="cmp2-head-l">' +
+            heroThumbHtml(item, m) +
+            '<select ' + selId + 'class="select select-sm cmp-slot-sel" data-cmp-select="' + idx + '" aria-label="' + esc(t("compare.select")) + '">' + optsHtml + "</select>" +
+            (mks.length > 1 ? '<div class="seg seg-sm" role="group" aria-label="' + esc(t("common.market")) + '">' + mks.map(function (c) { return '<button type="button" class="seg-btn' + (m === c ? " is-active" : "") + '" data-cmp-mk="' + idx + '" data-m="' + c + '">' + c + "</button>"; }).join("") + "</div>" : '<span class="mkt-pill is-ok">' + esc(m) + "</span>") +
+          "</div>" +
+          '<div class="cmp2-head-r">' +
+            '<button type="button" class="icon-btn" data-cmp-reload="' + idx + '" title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + "</button>" +
+            '<a class="icon-btn" href="' + esc(U.buildUrl("preview.html", { id: item.id, market: m })) + '" title="' + esc(t("product.fullPreview")) + '" aria-label="' + esc(t("product.fullPreview")) + '">' + U.icon("maximize", "icon-sm") + "</a>" +
+            (mUrl(item, m) ? '<a class="icon-btn" href="' + esc(mUrl(item, m)) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(t("product.openWebsite")) + '">' + U.icon("external", "icon-sm") + "</a>" : "") +
+            (st.slots.length > 2 ? '<button type="button" class="icon-btn" data-cmp-remove="' + idx + '" title="' + esc(t("cmp.remove")) + '" aria-label="' + esc(t("cmp.remove")) + '">' + U.icon("x", "icon-sm") + "</button>" : "") +
+          "</div>" +
+        "</div>" +
+        '<div class="cmp2-stage" data-cmp-stage="' + idx + '"><div class="cmp2-scale" data-cmp-wrap="' + idx + '"><iframe id="cmp-frame-' + idx + '" title="' + esc(item.name + " " + m) + '" referrerpolicy="strict-origin-when-cross-origin" sandbox="' + SANDBOX + '"></iframe><div class="frame-overlay" id="cmp-overlay-' + idx + '"></div></div></div>' +
+      "</section>";
     }
 
     function render(reloadFrames) {
-      var item = cur();
-      if (!item) {
+      if (!tasks.length || !st.slots.length) {
         root.innerHTML = '<div class="empty">' + U.icon("columns") + "<h2>" + esc(t("compare.none")) + "</h2><p>" + esc(t("cmp2.emptyCopy")) + "</p></div>";
         return;
       }
-      st.id = item.id;
-      var filteredOpts = tasks.filter(function (x) { return !st.q || x.name.toLowerCase().indexOf(st.q.toLowerCase()) >= 0 || x.id === st.id; });
-      var optsHtml = filteredOpts.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === item.id ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("");
+      var cats = Object.create(null), mkts = Object.create(null);
+      tasks.forEach(function (x) {
+        if (x.niche) cats[x.niche] = 1;
+        (x.marketers || []).forEach(function (m) { mkts[m.key] = m.name; });
+      });
+      var catOpts = Object.keys(cats).sort().map(function (c) { return '<option value="' + esc(c) + '"' + (st.cat === c ? " selected" : "") + ">" + esc(c) + "</option>"; }).join("");
+      var mktOpts = Object.keys(mkts).sort().map(function (k) { return '<option value="' + esc(k) + '"' + (st.marketer === k ? " selected" : "") + ">" + esc(mkts[k]) + "</option>"; }).join("");
+
       root.innerHTML = '<div class="cmp2 studio-compare">' +
         '<div class="cmp2-bar panel">' +
-          '<div class="cmp2-picker"><label class="search cmp2-q">' + U.icon("search", "icon-sm") + '<input type="search" id="cmp-q" value="' + esc(st.q) + '" placeholder="' + esc(t("filter.searchPlaceholder")) + '" aria-label="' + esc(t("filter.search")) + '"></label>' +
-          '<select id="cmp-task" class="select" aria-label="' + esc(t("compare.select")) + '">' + optsHtml + "</select></div>" +
-          '<div class="cmp2-mid">' + '<span class="cmp2-thumb">' + heroThumbHtml(item, "MY") + '</span><strong class="cmp2-name truncate" title="' + esc(item.name) + '">' + esc(item.name) + "</strong></div>" +
+          '<div class="cmp2-picker">' +
+            '<label class="search cmp2-q">' + U.icon("search", "icon-sm") + '<input type="search" id="cmp-q" value="' + esc(st.q) + '" placeholder="' + esc(t("filter.searchPlaceholder")) + '" aria-label="' + esc(t("filter.search")) + '"></label>' +
+            (catOpts ? '<select id="cmp-cat" class="select select-sm" aria-label="' + esc(t("field.niche")) + '"><option value="">' + esc(t("filter.allNiches")) + "</option>" + catOpts + "</select>" : "") +
+            (mktOpts ? '<select id="cmp-mkt" class="select select-sm" aria-label="' + esc(t("col.marketer")) + '"><option value="">' + esc(t("filter.allMarketers")) + "</option>" + mktOpts + "</select>" : "") +
+          "</div>" +
           '<div class="cmp2-tools">' +
             '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVW).map(function (k) { return '<button type="button" class="seg-btn' + (k === st.device ? " is-active" : "") + '" data-cmp-device="' + k + '" title="' + esc(t("preview." + k)) + '">' + U.icon(k === "phone" ? "smartphone" : k === "tablet" ? "tablet" : "monitor", "icon-sm") + "<span>" + esc(t("preview." + k)) + "</span></button>"; }).join("") + "</div>" +
-            '<div class="seg cmp2-tabs" role="group" aria-label="Market">' + ["MY", "SG"].map(function (m) { return '<button type="button" class="seg-btn' + (st.tab === m ? " is-active" : "") + '" data-cmp-tab="' + m + '">' + m + "</button>"; }).join("") + "</div>" +
+            '<div class="seg cmp2-tabs" role="group" aria-label="Panel">' + st.slots.map(function (sl, i) { return '<button type="button" class="seg-btn' + (st.tab === i ? " is-active" : "") + '" data-cmp-tab="' + i + '">#' + (i + 1) + "</button>"; }).join("") + "</div>" +
+            (st.slots.length < 3 && tasks.length >= 2 ? '<button type="button" class="btn btn-sm btn-secondary hide-md" id="cmp-add">' + U.icon("plus", "icon-sm") + "<span>" + esc(t("cmp.addPanel")) + "</span></button>" : "") +
             '<button type="button" class="icon-btn" data-cmp-reload-all title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + "</button>" +
             '<button type="button" class="icon-btn" data-cmp-fs title="' + esc(t("preview.fullscreen")) + '" aria-label="' + esc(t("preview.fullscreen")) + '">' + U.icon("maximize", "icon-sm") + "</button>" +
-            (mUrl(item, "MY") ? '<a class="btn btn-sm btn-secondary" href="' + esc(mUrl(item, "MY")) + '" target="_blank" rel="noopener noreferrer">' + esc(t("product.openWebsite")) + " MY</a>" : "") +
-            (mUrl(item, "SG") ? '<a class="btn btn-sm btn-secondary" href="' + esc(mUrl(item, "SG")) + '" target="_blank" rel="noopener noreferrer">' + esc(t("product.openWebsite")) + " SG</a>" : "") +
           "</div>" +
         "</div>" +
-        '<div class="cmp2-grid">' + panel(item, "MY") + panel(item, "SG") + "</div>" +
+        '<div class="cmp2-grid' + (st.slots.length === 3 ? " is-3" : "") + '">' + st.slots.map(panel).join("") + "</div>" +
         '<details class="cmp2-details panel"><summary>' + esc(t("common.details")) + '</summary><dl class="field-grid compact">' +
-          ["MY", "SG"].map(function (m) {
-            var mk = item.markets[m], v = (mk && mk.verify) || {};
-            return '<div><dt>' + esc(t(m === "MY" ? "cmp2.myLabel" : "cmp2.sgLabel")) + '</dt><dd class="t-mono">' + esc(mUrl(item, m)) + '</dd></div><div><dt>' + esc(t("filter.health")) + '</dt><dd>' + esc(mk.domain || "") + " · " + esc(v.status || (mk.available ? "verified" : "missing")) + (mk.embedPolicy ? " · " + esc(t("cmp2.embedPrefix") + " " + mk.embedPolicy) : "") + "</dd></div>";
+          st.slots.map(function (sl, i) {
+            var item = byId(sl.id); if (!item) return "";
+            var mk = item.markets[sl.market] || {};
+            return '<div><dt>#' + (i + 1) + " " + esc(item.name) + " (" + esc(sl.market) + ')</dt><dd class="t-mono">' + esc(mUrl(item, sl.market)) + '</dd></div>';
           }).join("") +
-        '</dl><p class="t-meta">' + esc(t("cmp2.detailsNote")) + '</p></details>' +
-        "</div>";
-      fit(); loadOne("MY", reloadFrames !== false); loadOne("SG", reloadFrames !== false);
-      if (opts.onTask) opts.onTask(item.id);
+        '</dl><p class="t-meta">' + esc(t("cmp2.detailsNote")) + "</p></details>" +
+      "</div>";
+
+      fit();
+      st.slots.forEach(function (_, idx) { loadSlot(idx, reloadFrames !== false); });
+      if (opts.onChange) opts.onChange(st.slots);
     }
 
     function fit() {
       root.querySelectorAll("[data-cmp-wrap]").forEach(function (wrap) {
-        var stage = wrap.parentElement, m = wrap.getAttribute("data-cmp-wrap");
+        var stage = wrap.parentElement;
         var dw = DEVW[st.device] || DEVW.desktop, dh = DEVH[st.device] || DEVH.desktop;
-        var avail = Math.max(120, (stage.clientWidth || 600) - 16), scale = Math.min(1, avail / dw);
+        var avail = Math.max(120, (stage.clientWidth || 500) - 16);
+        var scale = st.fit ? Math.min(1, avail / dw) : 1;
         wrap.style.width = dw + "px"; wrap.style.height = dh + "px";
         wrap.style.transform = "scale(" + scale.toFixed(4) + ")";
         stage.style.height = Math.round(dh * scale + 18) + "px";
-        void m;
       });
     }
-    function loadOne(m, force) {
-      var item = cur(); if (!item) return;
-      var mk = item.markets[m], frame = root.querySelector("#cmp-frame-" + m), overlay = root.querySelector("#cmp-overlay-" + m);
+
+    function loadSlot(idx, force) {
+      var sl = st.slots[idx]; if (!sl) return;
+      var item = byId(sl.id);
+      var frame = root.querySelector("#cmp-frame-" + idx), overlay = root.querySelector("#cmp-overlay-" + idx);
       if (!frame || !overlay) return;
-      clearTimeout(st.timers[m]);
-      var target = mUrl(item, m);
-      if (!mkCanEmbed(item, m)) {
-        frame.onload = null; frame.removeAttribute("src"); st.loadedUrls[m] = null; st.gens[m] = (st.gens[m] || 0) + 1;
+      clearTimeout(st.timers[idx]);
+      if (!item) {
+        frame.onload = null; frame.removeAttribute("src"); st.loadedUrls[idx] = null;
+        overlay.hidden = false; overlay.innerHTML = overlayHtml("missing");
+        return;
+      }
+      var mk = item.markets[sl.market], target = mUrl(item, sl.market);
+      if (!mkCanEmbed(item, sl.market)) {
+        frame.onload = null; frame.removeAttribute("src"); st.loadedUrls[idx] = null; st.gens[idx] = (st.gens[idx] || 0) + 1;
         overlay.hidden = false;
         overlay.innerHTML = overlayHtml(fallbackKind(item, mk), mk);
         return;
       }
-      if (!force && st.loadedUrls[m] === target && frame.getAttribute("src") === target) return;
-      st.loadedUrls[m] = target;
+      if (!force && st.loadedUrls[idx] === target && frame.getAttribute("src") === target) return;
+      st.loadedUrls[idx] = target;
       overlay.hidden = false; overlay.innerHTML = overlayHtml("loading");
-      var gen = st.gens[m] = (st.gens[m] || 0) + 1;
+      var gen = st.gens[idx] = (st.gens[idx] || 0) + 1;
       frame.onload = function () {
-        if (gen !== st.gens[m] || !frame.getAttribute("src")) return;
-        clearTimeout(st.timers[m]);
-        // A load event is not proof the page is visible. Hide the fallback only when headers confirmed embedding.
+        if (gen !== st.gens[idx] || !frame.getAttribute("src")) return;
+        clearTimeout(st.timers[idx]);
         if (mk.embedPolicy === "allowed") { overlay.hidden = true; return; }
         overlay.hidden = false;
         overlay.innerHTML = overlayHtml("unconfirmed", mk);
       };
-      frame.onerror = function () { if (gen !== st.gens[m]) return; clearTimeout(st.timers[m]); overlay.hidden = false; overlay.innerHTML = overlayHtml("blocked", mk); };
-      st.timers[m] = setTimeout(function () { if (gen !== st.gens[m]) return; overlay.hidden = false; overlay.innerHTML = overlayHtml("blocked", mk); }, Number(CFG.previewTimeoutMs) || 13000);
+      frame.onerror = function () { if (gen !== st.gens[idx]) return; clearTimeout(st.timers[idx]); overlay.hidden = false; overlay.innerHTML = overlayHtml("blocked", mk); };
+      st.timers[idx] = setTimeout(function () { if (gen !== st.gens[idx]) return; overlay.hidden = false; overlay.innerHTML = overlayHtml("blocked", mk); }, Number(CFG.previewTimeoutMs) || 13000);
       frame.setAttribute("src", target);
     }
 
     var onResize = U.debounce(fit, 120);
     window.addEventListener("resize", onResize);
+    function refreshSelects() {
+      root.querySelectorAll("[data-cmp-select]").forEach(function (sel) {
+        var idx = Number(sel.getAttribute("data-cmp-select")), curId = st.slots[idx] && st.slots[idx].id;
+        var pool = filteredPool(curId);
+        sel.innerHTML = pool.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === curId ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("");
+      });
+    }
     root.addEventListener("input", function (e) {
-      if (e.target && e.target.id === "cmp-q") {
-        st.q = e.target.value;
-        var sel = root.querySelector("#cmp-task"); if (!sel) return;
-        var keepFocus = document.activeElement === e.target;
-        Array.prototype.slice.call(sel.options).forEach(function (o) { o.hidden = Boolean(st.q) && o.text.toLowerCase().indexOf(st.q.toLowerCase()) < 0 && o.value !== st.id; });
-        if (keepFocus) e.target.focus();
-      }
+      if (e.target && e.target.id === "cmp-q") { st.q = e.target.value; refreshSelects(); }
     });
     root.onchange = function (e) {
-      if (e.target && e.target.id === "cmp-task") { st.id = e.target.value; render(true); }
+      if (e.target && e.target.id === "cmp-cat") { st.cat = e.target.value; refreshSelects(); return; }
+      if (e.target && e.target.id === "cmp-mkt") { st.marketer = e.target.value; refreshSelects(); return; }
+      if (e.target && e.target.hasAttribute("data-cmp-select")) {
+        var idx = Number(e.target.getAttribute("data-cmp-select"));
+        var nextItem = byId(e.target.value);
+        if (nextItem) {
+          st.slots[idx] = { id: nextItem.id, market: bestM(nextItem, st.slots[idx].market) };
+          render(true);
+        }
+      }
     };
     root.onclick = function (e) {
       var b;
@@ -475,35 +541,41 @@
         fit(); return;
       }
       if ((b = e.target.closest("[data-cmp-tab]"))) {
-        st.tab = b.getAttribute("data-cmp-tab");
+        st.tab = Number(b.getAttribute("data-cmp-tab"));
         root.querySelectorAll("[data-cmp-tab]").forEach(function (x) { x.classList.toggle("is-active", x === b); });
-        root.querySelectorAll("[data-cmp-col]").forEach(function (c) { c.classList.toggle("is-tab-hidden", c.getAttribute("data-cmp-col") !== st.tab); });
+        root.querySelectorAll("[data-cmp-slot]").forEach(function (c) { c.classList.toggle("is-tab-hidden", Number(c.getAttribute("data-cmp-slot")) !== st.tab); });
         setTimeout(fit, 10); return;
       }
-      if ((b = e.target.closest("[data-cmp-reload]"))) { loadOne(b.getAttribute("data-cmp-reload"), true); return; }
-      if (e.target.closest("[data-cmp-reload-all]")) { loadOne("MY", true); loadOne("SG", true); return; }
+      if ((b = e.target.closest("[data-cmp-mk]"))) {
+        var idx = Number(b.getAttribute("data-cmp-mk"));
+        st.slots[idx].market = b.getAttribute("data-m");
+        render(true); return;
+      }
+      if (e.target.closest("#cmp-add") && st.slots.length < 3) {
+        var used = st.slots.map(function (s) { return s.id; });
+        var pick = tasks.filter(function (x) { return used.indexOf(x.id) < 0; })[0] || tasks[0];
+        if (pick) { st.slots.push({ id: pick.id, market: bestM(pick, "MY") }); render(true); }
+        return;
+      }
+      if ((b = e.target.closest("[data-cmp-remove]")) && st.slots.length > 2) {
+        var ri = Number(b.getAttribute("data-cmp-remove"));
+        st.slots.splice(ri, 1);
+        if (st.tab >= st.slots.length) st.tab = st.slots.length - 1;
+        render(true); return;
+      }
+      if ((b = e.target.closest("[data-cmp-reload]"))) { loadSlot(Number(b.getAttribute("data-cmp-reload")), true); return; }
+      if (e.target.closest("[data-cmp-reload-all]")) { st.slots.forEach(function (_, i) { loadSlot(i, true); }); return; }
       if (e.target.closest("[data-cmp-fs]")) { requestFullscreen(root.querySelector(".cmp2") || root); return; }
-      if (e.target.closest("[data-frame-retry]")) { var col = e.target.closest("[data-cmp-col]"); if (col) loadOne(col.getAttribute("data-cmp-col"), true); return; }
+      if (e.target.closest("[data-frame-retry]")) { var col = e.target.closest("[data-cmp-slot]"); if (col) loadSlot(Number(col.getAttribute("data-cmp-slot")), true); return; }
     };
     render(false);
     return {
       setTasks: function (nextRaw) {
-        var next = eligibleList(nextRaw);
-        var beforeIds = tasks.map(function (x) { return x.id; }).sort().join(",");
-        var afterIds = next.map(function (x) { return x.id; }).sort().join(",");
-        var prevItem = cur(), prevUrl = prevItem ? mUrl(prevItem, "MY") + "|" + mUrl(prevItem, "SG") : "";
-        tasks = next;
-        var stillThere = next.some(function (x) { return x.id === st.id; });
-        if (!stillThere) st.id = next[0] ? next[0].id : "";
-        var nowItem = cur(), nowUrl = nowItem ? mUrl(nowItem, "MY") + "|" + mUrl(nowItem, "SG") : "";
-        if (!nowItem) { root.innerHTML = '<div class="empty">' + U.icon("columns") + "<h2>" + esc(t("compare.none")) + "</h2><p>" + esc(t("cmp2.emptyCopy")) + "</p></div>"; return; }
-        if (beforeIds !== afterIds || st.id !== (nowItem.id) || prevUrl !== nowUrl || !root.querySelector("#cmp-task")) render(true);
-        else {
-          // Keep iframes alive; refresh labels and dropdown options only.
-          var sel = root.querySelector("#cmp-task");
-          if (sel) sel.innerHTML = next.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === st.id ? " selected" : "") + ">" + esc(x.name) + "</option>"; }).join("");
-          root.querySelectorAll("[data-cmp-col]").forEach(function (col) { var m = col.getAttribute("data-cmp-col"); var mk = nowItem.markets[m]; var d = col.querySelector(".cmp2-dom"); if (d) d.textContent = mk.domain || ""; var hb = col.querySelector(".cmp2-hbadge"); if (hb) hb.innerHTML = healthBadge(mk, true); });
-        }
+        tasks = (nextRaw || []).filter(itemOk);
+        if (!tasks.length) { root.innerHTML = '<div class="empty">' + U.icon("columns") + "<h2>" + esc(t("compare.none")) + "</h2><p>" + esc(t("cmp2.emptyCopy")) + "</p></div>"; return; }
+        var changed = false;
+        st.slots.forEach(function (sl) { if (!byId(sl.id)) { sl.id = tasks[0].id; sl.market = bestM(tasks[0], "MY"); changed = true; } });
+        if (changed || !root.querySelector(".cmp2-panel")) render(true); else refreshSelects();
       },
       relayout: fit,
       destroy: function () {

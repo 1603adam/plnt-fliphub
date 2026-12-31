@@ -69,29 +69,24 @@ if (r) {
   check("restricted website: genuine stored hero shown in the fallback", r.hero !== "available" || rs.img, JSON.stringify(r));
 }
 
-/* 3. Team: correct sections and administrator alias confirmation */
+/* 3. Team: canonical sections (Current Marketers, Current Website Team with Adam Iskandar & Arisha, collapsed Former Employees) */
 await p.goto(url + "/team.html"); await p.waitForSelector(".fh23-panel .person-card", { timeout: 20000 });
-await p.waitForTimeout(600);
+await p.waitForTimeout(400);
 const sec = await p.$$eval(".fh23-panel > section", (els) => els.map((e) => e.textContent));
-check("Team: Marketers section lists only the four marketers", sec.length === 3 && ["Helmi", "Qi Saidi", "Zul Alif", "Akhmal"].every((n) => sec[0].includes(n)) && !/Iskandar|Arisya|Adam|Aina|Hasnul|Nadeel|Farah/.test(sec[0]), (sec[0] || "").slice(0, 160));
-check("Team: Website Production lists all five known members (even with zero tasks)", ["Hasnul", "Iskandar", "Nadeel", "Farah", "Arisya"].every((n) => (sec[1] || "").includes(n)));
-check("Team: 'Adam Iskandar' is an Other discovered assignee with a suggestion, not merged", /Adam Iskandar/.test(sec[2] || "") && /Possibly Iskandar/.test(sec[2] || ""));
-await p.locator(".fh23-panel > section").nth(2).locator(".t-cell", { hasText: "Adam Iskandar" }).locator("[data-map-confirm]").click();
-await p.waitForFunction(() => { const s = document.querySelectorAll(".fh23-panel > section"); return s.length === 3 && !/Adam Iskandar/.test(s[2].textContent); }, null, { timeout: 15000 }).catch(() => {});
-const sec2 = await p.$$eval(".fh23-panel > section", (els) => els.map((e) => e.textContent));
-check("Team: confirmed alias merges into Website Production (Iskandar)", !/Adam Iskandar/.test(sec2[2] || "") && /Adam Iskandar/.test(sec2[1] || ""), (sec2[1] || "").slice(0, 160));
+check("Team: Current Marketers section lists only the four marketers", sec.length === 3 && ["Helmi", "Qi Saidi", "Zul Alif", "Akhmal"].every((n) => sec[0].includes(n)) && !/Iskandar|Arisya|Arisha|Adam|Hasnul|Nadeel|Farah/.test(sec[0]), (sec[0] || "").slice(0, 160));
+check("Team: Current Website Team lists all five canonical members (Adam Iskandar, Arisha)", ["Hasnul", "Adam Iskandar", "Nadeel", "Farah", "Arisha"].every((n) => (sec[1] || "").includes(n)));
+check("Team: Former Employees collapsed by default and excludes Adam Iskandar", !/Adam Iskandar/.test(sec[2] || "") && (await p.locator("#t-former-toggle[aria-expanded='false']").count()) === 1);
 
-/* 4. Asset Library default view */
-await p.goto(url + "/assets.html"); await p.waitForSelector(".al-bar", { timeout: 20000 });
-const al = await p.evaluate(() => ({ active: (document.querySelector("[data-al-tab].btn-primary") || { getAttribute() { return ""; } }).getAttribute("data-al-tab"), pct: [...document.querySelectorAll(".al-cov-pct")].map((e) => e.textContent), rows: document.querySelectorAll(".al-table tbody tr").length, noUrlRows: [...document.querySelectorAll(".al-table tbody tr")].filter((x) => /No website link/.test(x.textContent)).length, glued: /No website linkNext retry/.test(document.body.innerText) }));
-check("Asset Library: eligible assets by default, product and market coverage shown separately, no glued text", al.active === "eligible" && al.pct.length === 2 && al.rows > 0 && al.noUrlRows === 0 && !al.glued, JSON.stringify(al));
+/* 4. Legacy assets.html routes to Websites missing-hero view */
+await p.goto(url + "/assets.html"); await p.waitForFunction(() => /websites\.html/.test(location.pathname), null, { timeout: 20000 });
+check("legacy assets.html redirects to Websites image view", /websites\.html/.test(p.url()));
 
-/* 5. Integration diagnostics without raw keys */
+/* 5. Settings Sync/Health/Images tabs without raw translation keys */
 await p.goto(url + "/integration.html");
-await p.waitForFunction(() => /Verification queue/.test(document.body.innerText) && /Public customer catalogue/.test(document.body.innerText), null, { timeout: 20000 });
+await p.waitForFunction(() => /settings\.html/.test(location.pathname) && /ClickUp synchronization/.test(document.body.innerText), null, { timeout: 20000 });
 const intText = await p.evaluate(() => document.querySelector("#content").innerText);
-const raw = intText.match(/\b(admin|int|vcat|pubr|fcat|team3|al|qa2|cmp2|dash2|team2|syncState|reason)\.[A-Za-z][A-Za-z_-]*\b/g) || [];
-check("Integration: queue + publication diagnostics, category check, no raw translation keys", !raw.length && /Category check/i.test(intText) && /Why the last batch stopped/i.test(intText) && /RUNNING not published/i.test(intText), raw.slice(0, 5).join(", "));
+const raw = intText.match(/\b(admin|int|vcat|pubr|fcat|team3|al|qa2|cmp2|dash2|team2|syncState|reason|set|ov|img)\.[A-Za-z][A-Za-z_-]*\b/g) || [];
+check("Settings Sync tab loads without raw translation keys", !raw.length && /ClickUp synchronization/i.test(intText), raw.slice(0, 5).join(", "));
 check("no JavaScript errors (employee pages)", errors.length === 0, errors.join(" | "));
 await c.close();
 

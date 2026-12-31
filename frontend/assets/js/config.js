@@ -1,11 +1,12 @@
-/* PLNT FlipHub 2.2 — non-sensitive public configuration. No credentials belong here. */
+/* PLNT FlipHub 2.4.2 — non-sensitive public configuration. No credentials belong here. */
 (function (window) {
   "use strict";
   var existing = window.FLIPHUB_CONFIG || {};
   window.FLIPHUB_CONFIG = Object.assign({
     appName: "PLNT FlipHub",
-    version: "2.4.1",
+    version: "2.4.2",
     apiBase: "/api/fh",
+    publicPortalUrl: "https://plnt-fliphub-public.1603adam.workers.dev/",
     authTimeoutMs: 6000,
     requestTimeoutMs: 15000,
     versionPollMs: 45000,

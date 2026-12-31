@@ -1,5 +1,5 @@
-/* PLNT FlipHub 2.2 — employee pages: website gallery (home), dashboard, websites/tasks directory, task details, preview and compare.
-   All pages read the shared in-memory snapshot (FH.data); task details and previews fetch only the one record they need. */
+/* PLNT FlipHub 2.4.2 — Overview, Websites (Grid + Table + Image Details + Compare Bar), ClickUp Tasks, Details, Preview, Compare.
+   All pages share the in-memory snapshot (FH.data) and canonical employee identity rules (FH.eligibility). */
 (function (window) {
   "use strict";
   var FH = (window.FH = window.FH || {});
@@ -7,6 +7,7 @@
   var CFG = window.FLIPHUB_CONFIG || {};
   function t(key, vars) { return FH.i18n.t(key, vars); }
   function esc(v) { return U.escapeHtml(v); }
+  function aliases() { return FH.data && FH.data.getTeamAliases ? FH.data.getTeamAliases() : {}; }
 
   /* ---------------- shared model helpers ---------------- */
   var M = FH.model = {};
@@ -21,25 +22,40 @@
     (task.unmapped_assignees || []).forEach(function (a) { out.push('<span class="person" title="' + esc(t("marketer.otherTip")) + '">' + esc(a.name) + "</span>"); });
     return out.length ? out.join("") : '<span class="t-muted">' + esc(t("common.unassigned")) + "</span>";
   };
+  M.websitePeople = function (task) {
+    var E = FH.eligibility, al = aliases(), out = [], seen = Object.create(null);
+    (task.website_assignees || []).forEach(function (u) {
+      var res = E && E.resolveWebsitePerson ? E.resolveWebsitePerson(u, al) : { key: u.id || u.username || u.name, name: u.name || u.username || u.id };
+      var k = res.key || res.name;
+      if (seen[k]) return;
+      seen[k] = 1;
+      out.push(res);
+    });
+    return out;
+  };
   M.websiteNames = function (task) {
-    var list = task.website_assignees || [];
-    return list.length ? list.map(function (u) { return u.name || u.username || u.id; }).join(", ") : t("common.unassigned");
+    var list = M.websitePeople(task);
+    return list.length ? list.map(function (p) { return p.name; }).join(", ") : t("common.unassigned");
   };
   M.websiteHtml = function (task) {
-    var list = task.website_assignees || [];
-    return list.length ? list.map(function (u) { return '<span class="person">' + esc(u.name || u.username || u.id) + "</span>"; }).join("") : '<span class="t-muted">' + esc(t("common.unassigned")) + "</span>";
+    var list = M.websitePeople(task);
+    return list.length ? list.map(function (p) { return '<span class="person"' + (p.fullName ? ' title="' + esc(p.fullName) + '"' : "") + ">" + esc(p.name) + "</span>"; }).join("") : '<span class="t-muted">' + esc(t("common.unassigned")) + "</span>";
   };
   M.status = function (task) { return U.statusPill(task.status, task.status_color); };
   M.marketPills = function (task) {
     return '<span class="mkt">' + ["MY", "SG"].map(function (m) {
-      var mk = task.markets[m], h = P.health(mk);
-      return '<span class="mkt-pill ' + (mk.available ? h.cls : "is-none") + '" title="' + esc(m + " · " + t(h.key)) + '">' + m + "</span>";
+      var mk = task.markets[m], h = P.health(mk), det = P.healthDetail(mk);
+      return '<span class="mkt-pill ' + (mk.available ? h.cls : "is-none") + '" title="' + esc(m + " · " + t(h.key) + (det ? " · " + det : "")) + '">' + m + "</span>";
     }).join("") + "</span>";
   };
   M.isMine = function (task, user) {
-    if (!user) return false;
-    if (user.role === "admin") return false;
+    if (!user || user.role === "admin") return false;
     if (user.role === "marketer") return (task.marketers || []).some(function (m) { return m.key === user.marketerKey; });
+    if (FH.eligibility && FH.eligibility.matchAssignee) {
+      var canon = FH.eligibility.canonicalTeamEntry ? FH.eligibility.canonicalTeamEntry(user.teamMemberKey) : null;
+      if (canon && FH.eligibility.matchAssignee(task, "t:" + canon.key, aliases())) return true;
+      return FH.eligibility.matchAssignee(task, user.teamMemberKey, aliases());
+    }
     var key = String(user.teamMemberKey || "").toLowerCase();
     return (task.website_assignees || []).some(function (u) { return [u.id, u.username, u.name].filter(Boolean).some(function (v) { return String(v).toLowerCase() === key; }); });
   };
@@ -60,8 +76,6 @@
     return t("compare.reason.other");
   }
   M.taskHref = function (id, market) { return U.buildUrl("task-details.html", { id: id, market: market || "" }); };
-  /* 2.3.1: Preview opens on the best eligible market (preferred first, then any verified/embeddable one). The studio
-     still shows the chosen market if it cannot be verified — it just shows an honest overlay inside the studio. */
   M.previewHref = function (id, market) {
     var task = FH.data.getTaskById(id);
     if (task) {
@@ -72,15 +86,175 @@
     return U.buildUrl("preview.html", { id: id, market: market || "" });
   };
   M.updated = function (task) { return task.date_updated ? U.formatDate(task.date_updated) : "—"; };
-  M.actionsMenu = function (task, market) {
+
+  /* ---------------- compare selection bar ---------------- */
+  var cmpSel = (function () {
+    var KEY = "compare.ids";
+    function read() {
+      var arr = FH.storage.uiRead(KEY, []);
+      return Array.isArray(arr) ? arr.filter(Boolean).slice(0, 3) : [];
+    }
+    function write(arr) { FH.storage.uiWrite(KEY, arr.slice(0, 3)); }
+    function toggle(id) {
+      var list = read(), i = list.indexOf(id);
+      if (i >= 0) list.splice(i, 1);
+      else {
+        if (list.length >= 3) { U.toast(t("cmp.maxToast"), "info"); return list; }
+        list.push(id);
+      }
+      write(list);
+      return list;
+    }
+    function remove(id) { var list = read().filter(function (x) { return x !== id; }); write(list); return list; }
+    function clear() { write([]); return []; }
+    return { read: read, toggle: toggle, remove: remove, clear: clear, has: function (id) { return read().indexOf(id) >= 0; } };
+  })();
+
+  /* ---------------- contextual product image details modal (admin) ---------------- */
+  function reasonText(code) {
+    if (!code) return "";
+    var k = "reason." + code, v = t(k);
+    if (v !== k) return v;
+    var m = String(code).match(/^([A-Z_]+_HTTP)_(\d{3})$/);
+    if (m) { var pk = "reason." + m[1], pv = t(pk, { status: m[2] }); if (pv !== pk) return pv; }
+    return code;
+  }
+
+  function openImageModal(taskIn, initialMarket, opts) {
+    opts = opts || {};
+    var st = {
+      task: taskIn,
+      detail: null,
+      market: (initialMarket && taskIn.markets[initialMarket] && taskIn.markets[initialMarket].available) ? initialMarket : P.defaultMarket(taskIn, "MY"),
+      cands: null,
+      candErr: null,
+      busy: false
+    };
+    var backdrop = U.openModal({ title: taskIn.name + " — " + t("img.details"), wide: true, bodyHtml: U.skeletonRows(4) });
+    var body = backdrop.querySelector("#fh-modal-body");
+
+    function renderModal() {
+      if (!backdrop.isConnected) return;
+      var task = st.detail || st.task;
+      var m = st.market;
+      var mk = task.markets[m] || { hero: { state: "not_applicable" } };
+      var h = mk.hero || { state: "not_applicable" };
+      var admin = h.admin || {};
+      var hasImg = h.state === "available" && (h.hero_url || h.thumb_url);
+      var altM = m === "MY" ? "SG" : "MY";
+      var altH = task.markets[altM] && task.markets[altM].hero;
+      var canPrev = Boolean(admin.previous_key || h.has_previous);
+      var cands = st.cands !== null ? st.cands : (admin.candidates || null);
+
+      var mTabs = ["MY", "SG"].filter(function (k) { return task.markets[k] && task.markets[k].available; }).map(function (k) {
+        return '<button type="button" class="seg-btn' + (k === m ? " is-active" : "") + '" data-im-m="' + k + '">' + k + "</button>";
+      }).join("");
+
+      body.innerHTML = '<div class="stack-12">' +
+        '<div class="row-between row-wrap"><div class="seg seg-sm">' + mTabs + '</div>' +
+          '<div class="row-xs row-wrap">' +
+            (hasImg && !h.manual ? '<button type="button" class="btn btn-xs btn-secondary" id="im-confirm"' + (st.busy ? " disabled" : "") + '>' + U.icon("check", "icon-xs") + "<span>" + esc(t("al.confirm")) + "</span></button>" : "") +
+            (canPrev ? '<button type="button" class="btn btn-xs btn-secondary" id="im-restore"' + (st.busy ? " disabled" : "") + '>' + U.icon("refresh", "icon-xs") + "<span>" + esc(t("img.restore")) + "</span></button>" : "") +
+            '<button type="button" class="btn btn-xs btn-secondary" id="im-retry"' + (st.busy ? " disabled" : "") + '>' + U.icon("refresh", "icon-xs") + "<span>" + esc(t("img.retry")) + "</span></button>" +
+            '<button type="button" class="btn btn-xs btn-primary" id="im-find"' + (st.busy ? " disabled" : "") + '>' + U.icon("search", "icon-xs") + "<span>" + esc(t("hero.findCandidates")) + "</span></button>" +
+            '<label class="btn btn-xs btn-secondary"><span>' + esc(t("img.upload")) + '</span><input type="file" accept="image/png,image/jpeg,image/webp,image/avif" id="im-file" style="display:none"' + (st.busy ? " disabled" : "") + "></label>" +
+          "</div></div>" +
+        '<div class="im-grid">' +
+          '<div class="im-preview">' + P.heroHtml(task, m, { full: true, eager: true }) + "</div>" +
+          '<div class="stack-8">' +
+            '<div class="row-xs row-wrap"><strong>' + esc(t(P.heroStateMeta(h.state).key)) + "</strong>" + (h.manual ? '<span class="chip">' + esc(t("al.confirmed")) + "</span>" : "") + "</div>" +
+            (h.updated_at ? '<p class="t-meta">' + esc(t("al.lastImport") + ": " + U.formatDateTime(h.updated_at)) + "</p>" : "") +
+            ((admin.reason || h.reason) ? '<p class="t-meta">' + esc(reasonText(admin.reason || h.reason)) + "</p>" : "") +
+            (h.source_url ? '<div class="row-xs row-wrap"><a class="btn btn-xs btn-ghost" href="' + esc(U.safeUrl(h.source_url)) + '" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-xs") + "<span>" + esc(t("img.openSource")) + "</span></a>" + (hasImg ? '<a class="btn btn-xs btn-ghost" href="' + esc(U.sameOriginPath(h.hero_url) + "&download=1") + '">' + U.icon("download", "icon-xs") + "<span>" + esc(t("al.download")) + "</span></a>" : "") + "</div>" : "") +
+            (altH && altH.state === "available" ? '<p class="t-meta">' + esc(t("hero.altMarket", { market: altM })) + ": " + esc(t("hero.available")) + "</p>" : "") +
+            '<details class="im-tech"><summary>' + esc(t("img.techDetails")) + '</summary><dl class="kv-compact">' +
+              '<div><dt>' + esc(t("al.failureReason")) + '</dt><dd>' + esc(reasonText(admin.reason || h.reason) || "—") + "</dd></div>" +
+              '<div><dt>' + esc(t("assets.method")) + '</dt><dd>' + esc(admin.method || h.method || "—") + "</dd></div>" +
+              '<div><dt>' + esc(t("al.confidence")) + '</dt><dd>' + esc(typeof h.confidence === "number" ? Math.round(h.confidence * 100) + "%" : "—") + "</dd></div>" +
+              '<div><dt>' + esc(t("al.nextRetry")) + '</dt><dd>' + esc(admin.next_attempt_at ? U.formatDateTime(admin.next_attempt_at) : "—") + "</dd></div>" +
+              '<div><dt>R2 key</dt><dd class="t-mono">' + esc(admin.key || "—") + "</dd></div>" +
+              '<div><dt>' + esc(t("assets.size")) + '</dt><dd class="t-mono">' + esc((admin.width && admin.height ? admin.width + "×" + admin.height + " · " : "") + (admin.size ? Math.round(admin.size / 1024) + " KB" : "—")) + "</dd></div>" +
+            "</dl></details>" +
+          "</div>" +
+        "</div>" +
+        (st.candErr ? '<div class="note note-warn">' + esc(st.candErr) + "</div>" : "") +
+        (cands && cands.length ? '<div class="cand-grid">' + cands.map(function (c, i) {
+          return '<figure class="cand"><img src="' + esc(U.safeUrl(c.url)) + '" alt="" loading="lazy" referrerpolicy="no-referrer"><figcaption><span class="t-meta truncate">' + esc((c.label || ("Candidate " + (i + 1))) + (c.width ? " · " + c.width + "×" + (c.height || "?") : "")) + '</span><button type="button" class="btn btn-xs btn-primary" data-im-use="' + i + '"' + (st.busy ? " disabled" : "") + ">" + esc(t("hero.useImage")) + "</button></figcaption></figure>";
+        }).join("") + "</div>" : (cands ? '<p class="t-meta">' + esc(t("hero.noCandidates")) + "</p>" : "")) +
+      "</div>";
+    }
+
+    function fetchDetail() {
+      FH.data.getTaskDetail(taskIn.id, true).then(function (d) { st.detail = d; renderModal(); }).catch(function () {});
+    }
+    function loadCandidates() {
+      st.busy = true; st.candErr = null; renderModal();
+      FH.data.admin.heroCandidates(taskIn.id, st.market).then(function (res) {
+        st.cands = (res && res.candidates) || [];
+        if (!st.cands.length && res && res.note) st.candErr = res.note;
+      }).catch(function (err) { st.candErr = U.errText(err); }).finally(function () { st.busy = false; renderModal(); });
+    }
+
+    backdrop.addEventListener("click", function (e) {
+      var b;
+      if ((b = e.target.closest("[data-im-m]"))) { st.market = b.getAttribute("data-im-m"); st.cands = null; st.candErr = null; renderModal(); return; }
+      if (e.target.closest("#im-find")) { loadCandidates(); return; }
+      if (e.target.closest("#im-confirm")) {
+        st.busy = true; renderModal();
+        FH.data.admin.confirmHero(taskIn.id, st.market).then(function () { U.toast(t("al.confirmedToast"), "ok"); fetchDetail(); setTimeout(function () { FH.data.checkVersion(); }, 1500); }).catch(function (err) { U.toast(U.errText(err), "error"); }).finally(function () { st.busy = false; renderModal(); });
+        return;
+      }
+      if (e.target.closest("#im-restore")) {
+        st.busy = true; renderModal();
+        FH.data.admin.restoreHero(taskIn.id, st.market).then(function () { U.toast(t("img.restored"), "ok"); fetchDetail(); setTimeout(function () { FH.data.checkVersion(); }, 1500); }).catch(function (err) { U.toast(U.errText(err), "error"); }).finally(function () { st.busy = false; renderModal(); });
+        return;
+      }
+      if (e.target.closest("#im-retry")) {
+        st.busy = true; renderModal();
+        FH.data.admin.retryHeroOne(taskIn.id, st.market).then(function () { U.toast(t("admin.started"), "ok"); setTimeout(fetchDetail, 2500); setTimeout(function () { FH.data.checkVersion(); }, 3500); }).catch(function (err) { U.toast(U.errText(err), "error"); }).finally(function () { st.busy = false; renderModal(); });
+        return;
+      }
+      if ((b = e.target.closest("[data-im-use]"))) {
+        var list = st.cands !== null ? st.cands : (st.detail && st.detail.markets[st.market].hero.admin && st.detail.markets[st.market].hero.admin.candidates) || [];
+        var c = list[Number(b.getAttribute("data-im-use"))];
+        if (!c) return;
+        st.busy = true; renderModal();
+        FH.data.admin.cacheHero(taskIn.id, st.market, c.url).then(function () { U.toast(t("hero.saved"), "ok"); st.cands = null; fetchDetail(); setTimeout(function () { FH.data.checkVersion(); }, 1500); }).catch(function (err) { U.toast(U.errText(err), "error"); }).finally(function () { st.busy = false; renderModal(); });
+      }
+    });
+    backdrop.addEventListener("change", function (e) {
+      if (e.target && e.target.id === "im-file") {
+        var file = e.target.files && e.target.files[0];
+        if (!file || !file.size) return;
+        st.busy = true; renderModal();
+        FH.data.admin.uploadHero(taskIn.id, st.market, file).then(function () { U.toast(t("al.uploaded"), "ok"); fetchDetail(); setTimeout(function () { FH.data.checkVersion(); }, 1500); }).catch(function (err) { U.toast(U.errText(err), "error"); }).finally(function () { st.busy = false; renderModal(); });
+      }
+    });
+
+    renderModal();
+    fetchDetail();
+    if (opts.focusCandidates) loadCandidates();
+  }
+  FH.imageModal = { open: openImageModal };
+
+  M.actionsMenu = function (task, market, user) {
     var mk = task.markets[market], ext = P.externalUrl(mk), cu = U.safeUrl(task.clickup_url || "");
-    return [
+    var isAdmin = (user && user.role === "admin") || (FH.data.getState().user && FH.data.getState().user.role === "admin");
+    var canImg = isAdmin && FH.eligibility.isBuilt(task) && FH.eligibility.heroEligibleStatus(task.status) && M.links(task) > 0;
+    var cmpOk = FH.eligibility.compareItemEligible ? FH.eligibility.compareItemEligible(task).ok : FH.eligibility.compareEligibility(task).ok;
+    var items = [
       { label: t("common.details"), icon: "info", href: M.taskHref(task.id, market) },
-      (() => { const c = FH.eligibility.compareEligibility(task); return { label: t("nav.compare"), icon: "columns", href: U.buildUrl("compare.html", { id: task.id }), disabled: !c.ok, title: c.ok ? "" : t("compare.notEligible", { reason: compareReason(c.reasons[0]) }) }; })(),
-      { divider: true },
+      { label: cmpSel.has(task.id) ? t("cmp.selected") : t("cmp.selectBtn"), icon: "columns", disabled: !cmpOk, onSelect: function () { cmpSel.toggle(task.id); if (FH._onCmpChange) FH._onCmpChange(); } },
       ext ? { label: t("product.openWebsite") + " (" + market + ")", icon: "globe", href: ext, external: true } : null,
       cu ? { label: t("tasks.openInClickUp"), icon: "external", href: cu, external: true } : null
     ];
+    if (canImg) {
+      items.push({ divider: true });
+      items.push({ label: t("img.details"), icon: "image", onSelect: function () { openImageModal(task, market); } });
+      items.push({ label: t("img.replace"), icon: "edit", onSelect: function () { openImageModal(task, market, { focusCandidates: true }); } });
+      items.push({ label: t("img.retry"), icon: "refresh", onSelect: function () { FH.data.admin.retryHeroOne(task.id, market).then(function () { U.toast(t("admin.started"), "ok"); setTimeout(function () { FH.data.checkVersion(); }, 2500); }).catch(function (err) { U.toast(U.errText(err), "error"); }); } });
+    }
+    return items;
   };
   M.empty = function (iconName, title, copy, action) {
     return '<div class="empty">' + U.icon(iconName || "search") + "<h2>" + esc(title) + "</h2>" + (copy ? "<p>" + esc(copy) + "</p>" : "") + (action || "") + "</div>";
@@ -106,12 +280,13 @@
   }
 
   /* ---------------- filters (shared by gallery and directory) ---------------- */
-  var FILTER_VERSION = 3; /* 2.3.1: saved filter preferences from 2.3.0 are discarded (they could hold stale marketer or market values) */
-  var FILTER_KEYS = ["q", "marketer", "status", "market", "assignee", "niche", "domain", "availability", "health", "view", "sort", "page"];
+  var FILTER_VERSION = 4;
+  var FILTER_KEYS = ["q", "marketer", "status", "market", "assignee", "niche", "domain", "availability", "health", "view", "sort", "page", "images"];
   /* 2.3.1: scope "websites" applies the shared visibility policy (FH.eligibility): KILL and unbuilt records are hidden
      by default and shown only through the explicit Archived / Under Development views. Scope "tasks" lists everything. */
   function matches(task, f, user, scope) {
     var E = FH.eligibility, cls = E.classify(task.status);
+    var al = FH.data && FH.data.getTeamAliases ? FH.data.getTeamAliases() : {};
     if (f.q) { var q = f.q.trim().toLowerCase(); var hay = task._search || String(task.name || "").toLowerCase(); if (hay.indexOf(q) < 0) return false; }
     if (f.status === "__archived") { if (cls !== "archived") return false; }
     else if (f.status === "__dev") { if (cls !== "unbuilt") return false; }
@@ -121,8 +296,7 @@
     else if (scope === "websites" && (cls === "archived" || cls === "unbuilt")) return false;
     if (f.marketer && !E.matchMarketer(task, f.marketer, M.isMine, user)) return false;
     if (f.market && !(task.markets[f.market] && task.markets[f.market].available)) return false;
-    if (f.assignee === "__none") { if ((task.website_assignees || []).length) return false; }
-    else if (f.assignee && !(task.website_assignees || []).some(function (u) { return (u.id || u.username) === f.assignee; })) return false;
+    if (f.assignee && !E.matchAssignee(task, f.assignee, al)) return false;
     if (f.niche && task.niche !== f.niche) return false;
     if (f.domain && !["MY", "SG"].some(function (m) { var mk = task.markets[m]; return mk && mk.available && mk.domain && (mk.domain === f.domain || (mk.domain.slice(-(f.domain.length + 1)) === "." + f.domain)); })) return false;
     if (f.availability === "url" && !M.links(task)) return false;
@@ -150,12 +324,13 @@
     var hasUrl = FILTER_KEYS.some(function (k) { return params && params.has(k); });
     if (hasUrl) FILTER_KEYS.forEach(function (k) { if (params.has(k)) f[k] = params.get(k) || ""; });
     else { var saved = FH.storage.uiRead("filters." + key, {}) || {}; if (saved._v === FILTER_VERSION) Object.assign(f, saved); }
+    if (params && params.get("images") === "1" && !f.health) f.health = "hero_missing";
     f.page = Math.max(1, Number(f.page) || 1);
     return f;
   }
   function filterQuery(f, defaults) {
     var q = {};
-    FILTER_KEYS.forEach(function (k) { if (f[k] !== undefined && String(f[k]) !== String(defaults[k] === undefined ? "" : defaults[k])) q[k] = f[k]; });
+    FILTER_KEYS.forEach(function (k) { if (k !== "images" && f[k] !== undefined && String(f[k]) !== String(defaults[k] === undefined ? "" : defaults[k])) q[k] = f[k]; });
     if (String(f.page) === "1") delete q.page;
     return q;
   }
@@ -164,17 +339,31 @@
     ["helmi:Helmi", "qisaidi:Qi Saidi", "zulalif:Zul Alif", "akhmal:Akhmal"].forEach(function (s) { var p = s.split(":"); map[p[0]] = p[1]; });
     tasks.forEach(function (task) { (task.marketers || []).forEach(function (m) { map[m.key] = m.name; }); });
     var opts = Object.keys(map).sort(function (a, b) { return map[a].localeCompare(map[b]); }).map(function (k) { return { value: k, label: map[k] }; });
-    var seenOther = Object.create(null);
+    var seenOther = Object.create(null), E = FH.eligibility;
     tasks.forEach(function (task) {
       (task.unmapped_assignees || []).forEach(function (a) {
+        if (E && E.canonicalTeamEntry && E.canonicalTeamEntry(a.name)) return; // never list current website team under marketers
         var key = a.id ? ("u:" + a.id) : normOther(a.name);
         if (!key || seenOther[key]) return;
         seenOther[key] = 1;
-        opts.push({ value: key, label: (a.name || t("marketer.other")) });
+        opts.push({ value: key, label: a.name || t("marketer.other") });
       });
     });
     if (includeSpecial) { opts.push({ value: "__unmapped", label: t("marketer.unmappedFilter") }); opts.push({ value: "__none", label: t("common.unassigned") }); }
     if (user && user.role === "website_team") opts.unshift({ value: "__mine", label: t("filter.mine") });
+    return opts;
+  }
+  function assigneeOptions(tasks) {
+    var E = FH.eligibility, al = aliases(), map = Object.create(null);
+    (E && E.WEBSITE_TEAM_CANONICAL ? E.WEBSITE_TEAM_CANONICAL : []).forEach(function (m) { map["t:" + m.key] = m.name; });
+    tasks.forEach(function (task) {
+      (task.website_assignees || []).forEach(function (u) {
+        var r = E && E.resolveWebsitePerson ? E.resolveWebsitePerson(u, al) : { key: u.id || u.username, name: u.name || u.username };
+        if (r.key && r.name) map[r.key] = r.name;
+      });
+    });
+    var opts = Object.keys(map).map(function (k) { return { value: k, label: map[k] }; }).sort(function (a, b) { return a.label.localeCompare(b.label); });
+    opts.push({ value: "__none", label: t("common.unassigned") });
     return opts;
   }
   function normOther(s) { return String(s || "").trim().toLowerCase().replace(/\s+/g, " "); }
@@ -194,83 +383,110 @@
     return html + '<button type="button" class="pg-btn" data-page="' + (page + 1) + '"' + (page >= pages ? " disabled" : "") + ' aria-label="' + esc(t("common.next")) + '">' + U.icon("chevronRight", "icon-sm") + "</button>";
   }
 
-  /* ---------------- directory: compact (default) and visual views ---------------- */
-  function compactRow(task, market) {
-    var mk = task.markets[market], canPreview = P.canEmbed(task, mk) || (mk.available && task.statusKey !== "KILL");
-    return '<tr data-id="' + esc(task.id) + '"><td class="c-product"><a class="product-cell" href="' + esc(M.taskHref(task.id, market)) + '">' + P.heroThumbHtml(task, market) + '<span class="min-w-0"><span class="product-name">' + esc(task.name) + '</span><span class="product-sub">' + (task.sku ? '<span class="sub-sku t-mono">' + esc(task.sku) + " · </span>" : "") + esc([task.niche, task.id].filter(Boolean).join(" · ")) + "</span></span></a></td>" +
-      '<td class="c-sku t-mono">' + esc(task.sku || "—") + '</td><td class="c-status">' + M.status(task) + '</td><td class="c-people" data-label="' + esc(t("col.marketer")) + '">' + M.marketerHtml(task) + '</td><td class="c-people c-web" data-label="' + esc(t("col.websiteAssignee")) + '">' + M.websiteHtml(task) + '</td><td class="c-mkt">' + M.marketPills(task) + '</td><td class="c-date">' + esc(M.updated(task)) + "</td>" +
-      '<td class="c-actions"><div class="row-xs">' + (canPreview ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, market)) + '">' + esc(t("nav.preview")) + "</a>" : '<span class="btn btn-xs btn-ghost is-static">' + esc(task.statusKey === "KILL" ? t("card.archived") : t("health.noUrl")) + "</span>") + '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></div></td></tr>";
-  }
-  var COMPACT_COLS = '<colgroup><col style="width:21%"><col style="width:8%"><col style="width:10%"><col style="width:11%"><col style="width:12%"><col style="width:8%"><col style="width:10%"><col style="width:10%"><col style="width:10%"></colgroup>';
-  function compactHeadHtml() {
-    return COMPACT_COLS + '<thead><tr><th class="c-product">' + esc(t("col.product")) + '</th><th class="c-sku">SKU</th><th class="c-status">' + esc(t("col.status")) + '</th><th class="c-people">' + esc(t("col.marketer")) + '</th><th class="c-people">' + esc(t("col.websiteAssignee")) + '</th><th class="c-mkt">' + esc(t("col.websites")) + '</th><th>' + esc(t("healthShort")) + '</th><th class="c-date">' + esc(t("col.updated")) + '</th><th>' + esc(t("common.actions")) + '</th></tr></thead>';
-  }
-  function rowHtml(task, market) {
-    var m = task.markets[market] && task.markets[market].available ? market : P.defaultMarket(task, "MY"), mk = task.markets[m], cls = FH.eligibility.classify(task.status);
-    return '<tr data-id="' + esc(task.id) + '"><td class="c-product" data-label="' + esc(t("col.product")) + '"><a class="product-cell" href="' + esc(M.taskHref(task.id, m)) + '">' + P.heroThumbHtml(task, m) + '<span class="min-w-0"><span class="product-name">' + esc(task.name) + '</span><span class="product-sub">' + esc(task.niche || "") + '</span></span></a></td>' +
-      '<td class="c-sku t-mono" data-label="SKU">' + esc(task.sku || "—") + '</td><td class="c-status" data-label="' + esc(t("col.status")) + '">' + M.status(task) + '</td><td class="c-people" data-label="' + esc(t("col.marketer")) + '">' + M.marketerHtml(task) + '</td><td class="c-people" data-label="' + esc(t("col.websiteAssignee")) + '">' + M.websiteHtml(task) + '</td><td class="c-mkt" data-label="' + esc(t("col.websites")) + '">' + M.marketPills(task) + '</td><td class="c-health" data-label="' + esc(t("healthShort")) + '">' + (mk && mk.available ? P.healthBadge(mk) : '<span class="t-meta">' + esc(t("health.noUrl")) + "</span>") + '</td><td class="c-date" data-label="' + esc(t("col.updated")) + '">' + esc(M.updated(task)) + '</td>' +
-      '<td class="c-actions" data-label="' + esc(t("common.actions")) + '"><div class="row-xs">' + (mk && mk.available && cls !== "archived" ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, m)) + '">' + esc(t("nav.preview")) + "</a>" : "") + '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></div></td></tr>";
-  }
-  function compactTable(tasks, market) {
-    return '<div class="table-wrap"><table class="dir-table dir-fit">' + compactHeadHtml() + "<tbody>" + tasks.map(function (task) { return rowHtml(task, market); }).join("") + "</tbody></table></div>";
+  /* ---------------- Websites Table View (combines Website Links) & ClickUp Tasks Table ---------------- */
+  function urlCell(task, m) {
+    var mk = task.markets[m];
+    if (!mk || !mk.available) {
+      if (mk && mk.verify && mk.verify.status === "invalid") return '<span class="t-meta">' + esc(m + ": " + t("health.invalid")) + "</span>";
+      return "";
+    }
+    var open = P.externalUrl(mk) || mk.url;
+    var h = P.health(mk);
+    var disp = mk.url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+    return '<div class="tbl-url"><span class="mkt-pill ' + h.cls + '" title="' + esc(t(h.key) + (P.healthDetail(mk) ? " · " + P.healthDetail(mk) : "")) + '">' + m + "</span>" +
+      '<a class="link t-mono truncate" href="' + esc(open) + '" target="_blank" rel="noopener noreferrer" title="' + esc(mk.url) + '">' + esc(disp) + "</a>" +
+      '<button type="button" class="icon-btn icon-btn-xs" data-copy-url="' + esc(open) + '" title="' + esc(t("common.copy")) + '" aria-label="' + esc(t("common.copy") + " " + m) + '">' + U.icon("copy", "icon-xs") + "</button></div>";
   }
 
+  function compactHeadHtml(isWeb) {
+    if (!isWeb) {
+      return '<thead><tr><th class="c-product">' + esc(t("col.product")) + '</th><th class="c-status">' + esc(t("col.status")) + '</th><th class="c-people">' + esc(t("col.marketer")) + '</th><th class="c-people">' + esc(t("col.websiteAssignee")) + '</th><th class="c-mkt">' + esc(t("tasks.availCol")) + '</th><th class="c-date">' + esc(t("col.updated")) + '</th><th class="c-actions">' + esc(t("common.actions")) + "</th></tr></thead>";
+    }
+    return '<thead><tr><th class="c-product">' + esc(t("col.product")) + '</th><th class="c-status">' + esc(t("col.status")) + '</th><th class="c-people">' + esc(t("col.marketer")) + '</th><th class="c-people">' + esc(t("col.websiteAssignee")) + '</th><th class="c-urls">' + esc(t("links.url")) + '</th><th class="c-date">' + esc(t("col.updated")) + '</th><th class="c-actions">' + esc(t("common.actions")) + "</th></tr></thead>";
+  }
+
+  function rowHtml(task, market, isWeb) {
+    var m = task.markets[market] && task.markets[market].available ? market : P.defaultMarket(task, "MY");
+    var mk = task.markets[m], cls = FH.eligibility.classify(task.status);
+    var cu = U.safeUrl(task.clickup_url || "");
+    if (!isWeb) {
+      var availCell = cls === "unbuilt" ? '<span class="t-meta">' + esc(t("ph.unbuilt")) + "</span>" : (M.links(task) ? M.marketPills(task) : '<span class="t-meta">' + esc(t("health.noUrl")) + "</span>");
+      return '<tr data-id="' + esc(task.id) + '"><td class="c-product" data-label="' + esc(t("col.product")) + '"><a class="product-cell" href="' + esc(M.taskHref(task.id, m)) + '">' + P.heroThumbHtml(task, m) + '<span class="min-w-0"><span class="product-name">' + esc(task.name) + '</span><span class="product-sub">' + esc([task.niche, task.sku].filter(Boolean).join(" · ")) + "</span></span></a></td>" +
+        '<td class="c-status" data-label="' + esc(t("col.status")) + '">' + M.status(task) + "</td>" +
+        '<td class="c-people" data-label="' + esc(t("col.marketer")) + '">' + M.marketerHtml(task) + "</td>" +
+        '<td class="c-people" data-label="' + esc(t("col.websiteAssignee")) + '">' + M.websiteHtml(task) + "</td>" +
+        '<td class="c-mkt" data-label="' + esc(t("tasks.availCol")) + '">' + availCell + "</td>" +
+        '<td class="c-date" data-label="' + esc(t("col.updated")) + '">' + esc(M.updated(task)) + "</td>" +
+        '<td class="c-actions" data-label="' + esc(t("common.actions")) + '"><div class="row-xs">' + (cu ? '<a class="btn btn-xs btn-secondary" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer">ClickUp ↗</a>' : "") + '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></div></td></tr>";
+    }
+    var linksHtml = [urlCell(task, "MY"), urlCell(task, "SG")].filter(Boolean).join("") || '<span class="t-meta">' + esc(t("health.noUrl")) + "</span>";
+    var cmpOk = FH.eligibility.compareItemEligible(task).ok, picked = cmpSel.has(task.id);
+    return '<tr data-id="' + esc(task.id) + '"><td class="c-product" data-label="' + esc(t("col.product")) + '"><a class="product-cell" href="' + esc(M.taskHref(task.id, m)) + '">' + P.heroThumbHtml(task, m) + '<span class="min-w-0"><span class="product-name">' + esc(task.name) + '</span><span class="product-sub">' + esc([task.niche, task.sku].filter(Boolean).join(" · ")) + "</span></span></a></td>" +
+      '<td class="c-status" data-label="' + esc(t("col.status")) + '">' + M.status(task) + "</td>" +
+      '<td class="c-people" data-label="' + esc(t("col.marketer")) + '">' + M.marketerHtml(task) + "</td>" +
+      '<td class="c-people" data-label="' + esc(t("col.websiteAssignee")) + '">' + M.websiteHtml(task) + "</td>" +
+      '<td class="c-urls" data-label="' + esc(t("links.url")) + '">' + linksHtml + "</td>" +
+      '<td class="c-date" data-label="' + esc(t("col.updated")) + '">' + esc(M.updated(task)) + "</td>" +
+      '<td class="c-actions" data-label="' + esc(t("common.actions")) + '"><div class="row-xs">' + (mk && mk.available && cls !== "archived" ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, m)) + '">' + esc(t("nav.preview")) + "</a>" : "") +
+        (cmpOk ? '<button type="button" class="btn btn-xs ' + (picked ? "btn-primary" : "btn-secondary") + '" data-cmp-pick="' + esc(task.id) + '" title="' + esc(t("cmp.selectBtn")) + '">' + (picked ? "✓" : "+") + "</button>" : "") +
+        '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></div></td></tr>";
+  }
+
+  /* ---------------- Websites Grid Card (2.4.2 clean visual focus) ---------------- */
   function gridCard(task, market) {
     var pref = market || "MY";
     var m = (task.markets[pref] && task.markets[pref].available) ? pref : P.defaultMarket(task, "MY");
     var mk = task.markets[m] || { available: false }, cls = FH.eligibility.classify(task.status);
     var bestImg = FH.eligibility.bestHeroMarket(task, m).m;
     var pv = FH.eligibility.previewMarket(task, m) || m, ext = P.externalUrl(mk), cu = U.safeUrl(task.clickup_url || "");
-    var mkDomain = mk.domain || (task.markets.MY.domain || task.markets.SG.domain || "");
     var canGoPv = mk.available && cls !== "archived";
-    return '<article class="g-card d-card" data-id="' + esc(task.id) + '">' +
+    var cmpOk = FH.eligibility.compareItemEligible ? FH.eligibility.compareItemEligible(task).ok : FH.eligibility.compareEligibility(task).ok;
+    var picked = cmpSel.has(task.id);
+    return '<article class="g-card d-card' + (picked ? " is-picked" : "") + '" data-id="' + esc(task.id) + '">' +
       '<a class="g-media d-media" href="' + esc(canGoPv || M.links(task) ? M.previewHref(task.id, pv) : M.taskHref(task.id, m)) + '" aria-label="' + esc(task.name) + '">' +
-        P.heroHtml(task, bestImg, {}) +
+        P.heroHtml(task, bestImg, { showAltLabel: false }) +
         '<span class="d-card-status">' + M.status(task) + "</span>" +
       "</a>" +
       '<div class="g-body d-body">' +
         '<a class="g-title d-title" href="' + esc(M.taskHref(task.id, m)) + '" title="' + esc(task.name) + '">' + esc(task.name) + "</a>" +
-        '<div class="d-meta t-meta"><span class="truncate" title="' + esc(t("col.marketer")) + '">' + esc(M.marketerNames(task)) + '</span><span class="t-mono">' + esc(task.sku || "") + "</span></div>" +
-        '<div class="d-meta t-meta"><span class="truncate" title="' + esc(t("col.websiteAssignee")) + '">' + esc(M.websiteNames(task)) + "</span></div>" +
-        '<div class="d-badges">' + M.marketPills(task) + (cls !== "unbuilt" && cls !== "archived" && mk.available ? P.healthBadge(mk) : "") + (mkDomain ? '<span class="d-domain t-mono truncate" title="' + esc(mkDomain) + '">' + esc(mkDomain) + "</span>" : "") + "</div>" +
+        '<div class="d-meta t-meta"><span class="truncate" title="' + esc(t("col.marketer") + " · " + t("col.websiteAssignee")) + '">' + esc(M.marketerNames(task)) + (task.website_assignees && task.website_assignees.length ? " · " + esc(M.websiteNames(task)) : "") + "</span>" + M.marketPills(task) + "</div>" +
         '<div class="g-foot d-foot">' +
-          (canGoPv ? '<a class="btn btn-sm btn-primary d-preview-btn" href="' + esc(M.previewHref(task.id, pv)) + '">' + esc(t("nav.preview")) + "</a>" : '<span class="d-state-text t-meta">' + esc(cls === "archived" ? t("ph.archived") : cls === "unbuilt" ? t("ph.underDev") : t("health.noUrl")) + "</span>") +
+          (canGoPv ? '<a class="btn btn-sm btn-primary d-preview-btn" href="' + esc(M.previewHref(task.id, pv)) + '">' + esc(t("nav.preview")) + "</a>" : '<span class="d-state-text t-meta">' + esc(cls === "archived" ? t("ph.archived") : cls === "unbuilt" ? t("ph.unbuilt") : t("health.noUrl")) + "</span>") +
           '<span class="row-xs">' +
+          (cmpOk ? '<button type="button" class="btn btn-xs ' + (picked ? "btn-primary" : "btn-secondary") + '" data-cmp-pick="' + esc(task.id) + '" title="' + esc(picked ? t("cmp.selected") : t("cmp.selectBtn")) + '">' + esc(picked ? "✓ " + t("nav.compare") : "+ " + t("nav.compare")) + "</button>" : "") +
           (ext && cls !== "archived" ? '<a class="icon-btn" href="' + esc(ext) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(t("product.openWebsite")) + '">' + U.icon("external", "icon-sm") + "</a>" : "") +
           (cu ? '<a class="icon-btn" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("tasks.openInClickUp")) + '" aria-label="' + esc(t("tasks.openInClickUp")) + '">' + U.icon("branch", "icon-sm") + "</a>" : "") +
           '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></span>" +
         "</div></div></article>";
   }
 
+  /* visual row preserved for ?view=visual compatibility */
   function visualInfo(task, market) {
     var mk = task.markets[market], ce = FH.eligibility.compareEligibility(task);
     var mkExt = P.externalUrl(mk), cu = U.safeUrl(task.clickup_url || "");
-    var comp = ce.ok ? '<a class="btn btn-sm btn-secondary" href="' + esc(U.buildUrl("compare.html", { id: task.id })) + '">' + esc(t("nav.compare")) + "</a>" :
-      '<button type="button" class="btn btn-sm btn-secondary" disabled title="' + esc(t("compare.notEligible", { reason: compareReason(ce.reasons[0]) })) + '">' + esc(t("nav.compare")) + "</button>";
+    var comp = ce.ok ? '<a class="btn btn-sm btn-secondary" href="' + esc(U.buildUrl("compare.html", { id: task.id })) + '">' + esc(t("nav.compare")) + "</a>" : "";
     return '<div class="vis-top">' + M.status(task) + P.healthBadge(mk) + '</div><h3 class="vis-title"><a href="' + esc(M.taskHref(task.id, market)) + '">' + esc(task.name) + "</a></h3>" +
       '<dl class="kv-compact"><div><dt>SKU</dt><dd class="t-mono">' + esc(task.sku || "—") + '</dd></div><div><dt>' + esc(t("col.marketer")) + '</dt><dd>' + M.marketerHtml(task) + '</dd></div><div><dt>' + esc(t("col.websiteAssignee")) + '</dt><dd>' + M.websiteHtml(task) + '</dd></div><div><dt>' + esc(t("col.updated")) + '</dt><dd>' + esc(M.updated(task)) + '</dd></div></dl>' +
       '<div class="vis-actions stack-8"><div class="seg seg-sm" role="group" aria-label="' + esc(t("common.market")) + '">' +
       ["MY", "SG"].map(function (m) { return '<button type="button" class="seg-btn' + (market === m ? " is-active" : "") + '" data-vmarket="' + m + '"' + (task.markets[m].available ? "" : " disabled") + ">" + m + "</button>"; }).join("") + "</div>" +
       '<div class="row-xs row-wrap">' +
-      (mk.available ? '<a class="btn btn-sm btn-primary" href="' + esc(M.previewHref(task.id, market)) + '">' + esc(t("nav.preview")) + "</a>" : "") +
-      comp +
+      (mk.available ? '<a class="btn btn-sm btn-primary" href="' + esc(M.previewHref(task.id, market)) + '">' + esc(t("nav.preview")) + "</a>" : "") + comp +
       (mkExt ? '<a class="btn btn-sm btn-secondary" href="' + esc(mkExt) + '" target="_blank" rel="noopener noreferrer">' + esc(t("product.openWebsite")) + "</a>" : "") +
       (cu ? '<a class="icon-btn" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer" title="ClickUp" aria-label="ClickUp">' + U.icon("external", "icon-sm") + "</a>" : "") +
-      '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button>" +
-      "</div></div>";
+      '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></div></div>";
   }
   function visualRow(task, market) {
     var mk = task.markets[market] || task.markets.MY, embed = P.canEmbed(task, mk);
     var placeholder = !mk.available ? P.overlayHtml("missing") : task.statusKey === "KILL" ? P.overlayHtml("na", mk) : P.overlayHtml("insecure", mk);
-    return '<article class="vis-row" data-id="' + esc(task.id) + '" data-row-market="' + market + '"><div class="vis-hero">' + P.heroHtml(task, market, { full: true, showFallbackLabel: true }) + "</div>" +
+    return '<article class="vis-row" data-id="' + esc(task.id) + '" data-row-market="' + market + '"><div class="vis-hero">' + P.heroHtml(task, market, { full: true, showAltLabel: true }) + "</div>" +
       '<div class="vis-preview"><div class="vis-frame"><div class="vis-frame-inner">' + (embed ? '<iframe data-vframe title="' + esc(task.name + " " + market) + '" referrerpolicy="strict-origin-when-cross-origin" sandbox="' + P.SANDBOX + '" loading="lazy"></iframe>' : "") + '</div><div class="frame-overlay" data-voverlay>' + (embed ? P.overlayHtml("loading") : placeholder) + "</div></div></div>" +
       '<div class="vis-info">' + visualInfo(task, market) + "</div></article>";
   }
 
   function taskSig(task, mode, fmarket) {
-    var s = [task.name, task.status, task.status_color, task.sku, task.niche, task.date_updated, task.statusKey].join("|");
+    var s = [task.name, task.status, task.status_color, task.sku, task.niche, task.date_updated, task.statusKey, cmpSel.has(task.id) ? 1 : 0].join("|");
     (task.marketers || []).forEach(function (m) { s += "," + m.key + m.name; });
-    (task.website_assignees || []).forEach(function (u) { s += ",w" + (u.id || u.username) + (u.name || ""); });
+    M.websitePeople(task).forEach(function (u) { s += ",w" + u.key + u.name; });
     ["MY", "SG"].forEach(function (k) {
       var mk = task.markets[k]; if (!mk) { s += "|none" + k; return; }
       var h = mk.hero || {};
@@ -279,6 +495,7 @@
     return s + "|m:" + (mode === "grid" ? (fmarket || "") : "");
   }
 
+  /* ---------------- Websites & ClickUp Tasks directory ---------------- */
   function directoryPage(kind) {
     return function mount(root, ctx) {
       var isWeb = kind === "websites";
@@ -291,49 +508,74 @@
       var advancedOpen = false, refs = {}, curMode = null;
 
       function persist() { var copy = Object.assign({}, f, { _v: FILTER_VERSION }); FH.storage.uiWrite("filters." + kind, copy); ctx.replaceQuery(filterQuery(f, defaults)); }
-      function advancedCount() { return ["assignee", "niche", "domain", "health", "availability"].filter(function (k) { return f[k] && f[k] !== defaults[k]; }).length; }
+      function advancedCount() { return ["niche", "domain", "health", "availability"].filter(function (k) { return f[k] && f[k] !== defaults[k]; }).length + (f.status === "__archived" ? 1 : 0); }
       function anyFilter() { return ["q", "marketer", "status", "market", "assignee", "niche", "domain", "health"].some(function (k) { return f[k]; }) || Boolean(f.availability && f.availability !== defaults.availability); }
       function filtered() { return sortTasks(FH.data.getTasks().filter(function (task) { return matches(task, f, ctx.user, scope); }), f.sort); }
+
+      function drawCompareBar() {
+        if (!refs.cmpBar) return;
+        var ids = cmpSel.read();
+        if (!isWeb || !ids.length) { refs.cmpBar.hidden = true; refs.cmpBar.innerHTML = ""; return; }
+        var items = ids.map(function (id) { return FH.data.getTaskById(id); }).filter(Boolean);
+        if (!items.length) { refs.cmpBar.hidden = true; refs.cmpBar.innerHTML = ""; return; }
+        var target = items.length >= 2 ? U.buildUrl("compare.html", { ids: items.map(function (x) { return x.id; }).join(",") }) : U.buildUrl("compare.html", { id: items[0].id });
+        refs.cmpBar.hidden = false;
+        refs.cmpBar.innerHTML = '<div class="cmp-bar-in">' +
+          '<div class="cmp-bar-items">' + items.map(function (x) {
+            return '<div class="cmp-bar-item">' + P.heroThumbHtml(x, P.defaultMarket(x, "MY")) + '<span class="truncate">' + esc(x.name) + '</span><button type="button" class="icon-btn icon-btn-xs" data-cmp-drop="' + esc(x.id) + '" aria-label="' + esc(t("cmp.remove")) + '">' + U.icon("x", "icon-xs") + "</button></div>";
+          }).join("") + "</div>" +
+          '<div class="cmp-bar-actions"><button type="button" class="btn btn-ghost btn-sm" id="cmp-bar-clear">' + esc(t("filter.clear")) + '</button><a class="btn btn-primary btn-sm" href="' + esc(target) + '">' + U.icon("columns", "icon-sm") + "<span>" + esc(t("cmp.barCompare", { n: items.length })) + "</span></a></div>" +
+        "</div>";
+      }
 
       function renderFrame() {
         if (queue) queue.pause();
         var tasks = FH.data.getTasks(), user = ctx.user;
-        var assignees = (function () { var map = Object.create(null); tasks.forEach(function (task) { (task.website_assignees || []).forEach(function (u) { map[u.id || u.username] = u.name || u.username; }); }); return Object.keys(map).map(function (k) { return { value: k, label: map[k] }; }).sort(function (a, b) { return a.label.localeCompare(b.label); }); })();
-        assignees.push({ value: "__none", label: t("common.unassigned") });
+        var assignees = assigneeOptions(tasks);
         var niches = distinct(tasks.map(function (x) { return x.niche; }));
         var domains = distinct(tasks.reduce(function (l, x) { ["MY", "SG"].forEach(function (m) { if (x.markets[m] && x.markets[m].available && x.markets[m].domain) l.push(x.markets[m].domain.split(".").slice(-2).join(".")); }); return l; }, []));
         var viewBtns = isWeb ? '<div class="seg" role="group" aria-label="' + esc(t("directory.view")) + '">' +
           '<button type="button" class="seg-btn" data-view="grid">' + U.icon("grid", "icon-sm") + "<span>" + esc(t("dir.grid")) + '</span></button>' +
-          '<button type="button" class="seg-btn" data-view="visual">' + U.icon("columns", "icon-sm") + "<span>" + esc(t("directory.visual")) + '</span></button>' +
           '<button type="button" class="seg-btn" data-view="compact">' + U.icon("list", "icon-sm") + "<span>" + esc(t("dir.table")) + "</span></button></div>" : "";
-        root.innerHTML = '<div class="page-head"><div class="page-title-block"><h2 class="page-title">' + esc(titleForKind()) + '</h2><p class="page-sub">' + esc(t(isWeb ? "dir.websitesSub" : "dir.tasksSub")) + '</p></div><div class="page-actions">' +
-          '<span class="result-count" id="d-count" aria-live="polite"></span>' + viewBtns + "</div></div>" +
-          '<div class="filterbar" role="search"><label class="search"><span class="sr-only">' + esc(t("filter.search")) + '</span>' + U.icon("search", "icon-sm") + '<input type="search" id="f-q" value="' + esc(f.q) + '" placeholder="' + esc(t("filter.searchPlaceholder")) + '" autocomplete="off"></label>' +
-          '<select id="f-marketer" class="select" aria-label="' + esc(t("col.marketer")) + '">' + optionList(marketerOptions(tasks, true, user), f.marketer, t("filter.allMarketers")) + "</select>" +
-          '<select id="f-status" class="select" aria-label="' + esc(t("col.status")) + '">' + statusOptions(tasks, f.status, isWeb ? [{ value: "__live", label: t("filter.runningReady") }, { value: "__dev", label: t("filter.underDev") }, { value: "__archived", label: t("filter.archivedWebsites") }] : [{ value: "__active", label: t("filter.activeOnly") }, { value: "__dev", label: t("filter.underDev") }, { value: "__archived", label: t("filter.archivedWebsites") }], isWeb ? t("filter.builtOnly") : t("filter.allStatuses")) + "</select>" +
-          '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '"><button type="button" class="seg-btn" data-market-filter="">' + esc(t("filter.allMarkets")) + '</button><button type="button" class="seg-btn" data-market-filter="MY">MY</button><button type="button" class="seg-btn" data-market-filter="SG">SG</button></div>' +
-          (isWeb ? '<label class="switch-pill" title="' + esc(t("filter.showKilledTip")) + '"><input type="checkbox" id="f-killed"' + (f.status === "__archived" ? " checked" : "") + '><span>' + esc(t("filter.showKilled")) + "</span></label>" : "") +
-          '<button type="button" class="btn btn-secondary btn-sm" id="f-adv" aria-expanded="' + (advancedOpen ? "true" : "false") + '" aria-controls="f-advanced">' + U.icon("sliders", "icon-sm") + "<span>" + esc(t("filter.advanced")) + '</span><span class="count-pill" id="f-adv-count"' + (advancedCount() ? "" : " hidden") + ">" + advancedCount() + '</span></button>' +
-          '<div class="filterbar-end"><select id="f-sort" class="select" aria-label="' + esc(t("filter.sort")) + '"><option value="updated">' + esc(t("sort.updated")) + '</option><option value="created">' + esc(t("sort.created")) + '</option><option value="name">' + esc(t("sort.name")) + '</option><option value="status">' + esc(t("sort.status")) + '</option></select>' +
-          '<button type="button" class="btn btn-ghost btn-sm" id="f-clear"' + (anyFilter() ? "" : " hidden") + '>' + esc(t("filter.clear")) + "</button></div></div>" +
-          '<div class="advanced" id="f-advanced"' + (advancedOpen ? "" : " hidden") + '><label class="field"><span>' + esc(t("col.websiteAssignee")) + '</span><select id="f-assignee" class="select">' + optionList(assignees, f.assignee, t("filter.allAssignees")) + "</select></label>" +
-          '<label class="field"><span>' + esc(t("field.niche")) + '</span><select id="f-niche" class="select">' + optionList(niches, f.niche, t("filter.allNiches")) + "</select></label>" +
-          '<label class="field"><span>' + esc(t("filter.domain")) + '</span><select id="f-domain" class="select">' + optionList(domains, f.domain, t("filter.allDomains")) + "</select></label>" +
-          '<label class="field"><span>' + esc(t("filter.availability")) + '</span><select id="f-availability" class="select"><option value="">' + esc(t("filter.allRecords")) + '</option><option value="url">' + esc(t("filter.hasUrl")) + '</option><option value="both">' + esc(t("filter.bothMarkets")) + '</option><option value="missing">' + esc(t("health.noUrl")) + "</option></select></label>" +
-          '<label class="field"><span>' + esc(t("filter.health")) + '</span><select id="f-health" class="select"><option value="">' + esc(t("filter.anyHealth")) + '</option><option value="secure">' + esc(t("filter.healthSecure")) + '</option><option value="pending">' + esc(t("health.pending")) + '</option><option value="failed">' + esc(t("filter.healthFailedOrRetry")) + '</option><option value="hero_missing">' + esc(t("filter.heroMissing")) + "</option></select></label></div>" +
-          '<div id="d-results" class="results"></div><nav class="pager" id="d-pager" aria-label="' + esc(t("common.pagination")) + '"></nav>';
-        refs = { count: root.querySelector("#d-count"), results: root.querySelector("#d-results"), pager: root.querySelector("#d-pager") };
+        var exportBtns = isWeb ? '<div class="row-xs" id="d-exports"' + (f.view === "compact" ? "" : " hidden") + '><button type="button" class="btn btn-secondary btn-sm" data-tbl-export="csv">' + U.icon("download", "icon-sm") + '<span>CSV</span></button><button type="button" class="btn btn-secondary btn-sm" data-tbl-export="json">' + U.icon("download", "icon-sm") + "<span>JSON</span></button></div>" : "";
+
+        root.innerHTML = '<div class="page-head"><div class="page-title-block"><h2 class="page-title">' + esc(titleForKind()) + '</h2><span class="result-count" id="d-count" aria-live="polite"></span></div><div class="page-actions">' +
+          exportBtns + viewBtns + "</div></div>" +
+          '<div class="filterbar" role="search">' +
+            '<label class="search"><span class="sr-only">' + esc(t("filter.search")) + "</span>" + U.icon("search", "icon-sm") + '<input type="search" id="f-q" value="' + esc(f.q) + '" placeholder="' + esc(t("filter.searchPlaceholder")) + '" autocomplete="off"></label>' +
+            '<select id="f-marketer" class="select" aria-label="' + esc(t("col.marketer")) + '">' + optionList(marketerOptions(tasks, true, user), f.marketer, t("filter.allMarketers")) + "</select>" +
+            '<select id="f-assignee" class="select" aria-label="' + esc(t("col.websiteAssignee")) + '">' + optionList(assignees, f.assignee, t("filter.allAssignees")) + "</select>" +
+            '<select id="f-status" class="select" aria-label="' + esc(t("col.status")) + '">' + statusOptions(tasks, f.status, isWeb ? [{ value: "__live", label: t("filter.runningReady") }, { value: "__dev", label: t("filter.underDev") }, { value: "__archived", label: t("filter.archivedWebsites") }] : [{ value: "__active", label: t("filter.activeOnly") }, { value: "__dev", label: t("filter.underDev") }, { value: "__archived", label: t("filter.archivedWebsites") }], isWeb ? t("filter.builtOnly") : t("filter.allStatuses")) + "</select>" +
+            (isWeb ? '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '"><button type="button" class="seg-btn" data-market-filter="">' + esc(t("filter.allMarkets")) + '</button><button type="button" class="seg-btn" data-market-filter="MY">MY</button><button type="button" class="seg-btn" data-market-filter="SG">SG</button></div>' : "") +
+            '<button type="button" class="btn btn-secondary btn-sm" id="f-adv" aria-expanded="' + (advancedOpen ? "true" : "false") + '" aria-controls="f-advanced">' + U.icon("sliders", "icon-sm") + "<span>" + esc(t("filter.advanced")) + '</span><span class="count-pill" id="f-adv-count"' + (advancedCount() ? "" : " hidden") + ">" + advancedCount() + "</span></button>" +
+            '<button type="button" class="btn btn-ghost btn-sm" id="f-clear"' + (anyFilter() ? "" : " hidden") + ">" + esc(t("filter.clear")) + "</button>" +
+          "</div>" +
+          '<div class="advanced" id="f-advanced"' + (advancedOpen ? "" : " hidden") + '>' +
+            '<label class="field"><span>' + esc(t("field.niche")) + '</span><select id="f-niche" class="select">' + optionList(niches, f.niche, t("filter.allNiches")) + "</select></label>" +
+            '<label class="field"><span>' + esc(t("filter.domain")) + '</span><select id="f-domain" class="select">' + optionList(domains, f.domain, t("filter.allDomains")) + "</select></label>" +
+            '<label class="field"><span>' + esc(t("filter.availability")) + '</span><select id="f-availability" class="select"><option value="">' + esc(t("filter.allRecords")) + '</option><option value="url">' + esc(t("filter.hasUrl")) + '</option><option value="both">' + esc(t("filter.bothMarkets")) + '</option><option value="missing">' + esc(t("health.noUrl")) + "</option></select></label>" +
+            '<label class="field"><span>' + esc(t("filter.health")) + '</span><select id="f-health" class="select"><option value="">' + esc(t("filter.anyHealth")) + '</option><option value="secure">' + esc(t("filter.healthSecure")) + '</option><option value="pending">' + esc(t("health.pending")) + '</option><option value="failed">' + esc(t("filter.healthFailedOrRetry")) + '</option><option value="hero_missing">' + esc(t("filter.heroMissing")) + "</option></select></label>" +
+            '<label class="field"><span>' + esc(t("filter.sort")) + '</span><select id="f-sort" class="select"><option value="updated">' + esc(t("sort.updated")) + '</option><option value="created">' + esc(t("sort.created")) + '</option><option value="name">' + esc(t("sort.name")) + '</option><option value="status">' + esc(t("sort.status")) + "</option></select></label>" +
+            (isWeb ? '<div class="adv-foot"><label class="switch-pill"><input type="checkbox" id="f-killed"' + (f.status === "__archived" ? " checked" : "") + "><span>" + esc(t("filter.showKilled")) + "</span></label></div>" : "") +
+          "</div>" +
+          '<div id="d-results" class="results"></div><nav class="pager" id="d-pager" aria-label="' + esc(t("common.pagination")) + '"></nav>' +
+          '<div class="cmp-float-bar" id="cmp-float-bar" hidden></div>';
+
+        refs = { count: root.querySelector("#d-count"), results: root.querySelector("#d-results"), pager: root.querySelector("#d-pager"), cmpBar: root.querySelector("#cmp-float-bar"), exports: root.querySelector("#d-exports") };
         curMode = null;
         root.querySelector("#f-sort").value = f.sort;
         root.querySelector("#f-availability").value = f.availability || "";
         root.querySelector("#f-health").value = f.health;
-        bind(); drawResults(true);
+        bind();
+        drawResults(true);
+        drawCompareBar();
         if (queue) queue.resume();
       }
       function titleForKind() { return isWeb ? t("page.websites") : t("page.tasks"); }
       function drawControls() {
         root.querySelectorAll("[data-market-filter]").forEach(function (b) { var on = b.getAttribute("data-market-filter") === f.market; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
         root.querySelectorAll("[data-view]").forEach(function (b) { var on = b.getAttribute("data-view") === f.view; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
+        if (refs.exports) refs.exports.hidden = f.view !== "compact";
         var advBtn = root.querySelector("#f-adv");
         if (advBtn) { var n = advancedCount(); var pill = root.querySelector("#f-adv-count"); if (pill) { pill.textContent = n ? String(n) : ""; pill.hidden = !n; } }
         var clear = root.querySelector("#f-clear"); if (clear) clear.hidden = !anyFilter();
@@ -357,30 +599,25 @@
         }
         if (curMode !== f.view || rebuildShell || !refs.results.firstElementChild) {
           if (curMode === "visual") destroyRowsNotReused([]);
-          refs.results.innerHTML = f.view === "compact" ? '<div class="table-wrap"><table class="dir-table dir-fit">' + compactHeadHtml() + "<tbody></tbody></table></div>" : (visual ? '<div class="vis-list"></div>' : '<div class="d-grid"></div>');
-          // Build clean structure explicitly (avoid string replace hazards)
-          if (f.view === "compact") refs.results.innerHTML = '<div class="table-wrap"><table class="dir-table dir-fit">' + compactHeadHtml() + "<tbody></tbody></table></div>";
+          refs.results.innerHTML = f.view === "compact" ? '<div class="table-wrap"><table class="dir-table dir-fit">' + compactHeadHtml(isWeb) + "<tbody></tbody></table></div>" : (visual ? '<div class="vis-list"></div>' : '<div class="d-grid"></div>');
           curMode = f.view;
           container = f.view === "compact" ? refs.results.querySelector("tbody") : refs.results.firstElementChild;
         } else {
           container = f.view === "compact" ? refs.results.querySelector("tbody") : refs.results.firstElementChild;
         }
-        // Minimal-move reconciliation: reuse unchanged DOM nodes (and live iframes in Visual view).
         var existing = Object.create(null);
         Array.prototype.slice.call(container.children).forEach(function (el) { var id = el.getAttribute("data-id"); if (id) existing[id] = el; });
         var desired = slice.map(function (task) {
           var m = P.defaultMarket(task, f.market || "MY"), sig = taskSig(task, f.view, f.market);
           var ex = existing[task.id];
           if (ex && ex._sig === sig) return ex;
-          var html = visual ? visualRow(task, m) : (isWeb && f.view === "grid" ? gridCard(task, f.market) : rowHtml(task, f.market));
+          var html = visual ? visualRow(task, m) : (isWeb && f.view === "grid" ? gridCard(task, f.market) : rowHtml(task, f.market, isWeb));
           var tmp = document.createElement("tbody"); tmp.innerHTML = html;
           var node = tmp.firstElementChild; node._sig = sig; return node;
         });
-        var desiredSet = desired;
-        // Remove old elements that will not be reused BEFORE inserting (never removes reused nodes).
         Object.keys(existing).forEach(function (id) {
           var el = existing[id];
-          if (desiredSet.indexOf(el) < 0) { if (el._fhItem && queue) queue.remove(el._fhItem); el.parentNode && el.parentNode.removeChild(el); }
+          if (desired.indexOf(el) < 0) { if (el._fhItem && queue) queue.remove(el._fhItem); el.parentNode && el.parentNode.removeChild(el); }
         });
         var cursor = container.firstElementChild;
         desired.forEach(function (n) {
@@ -389,7 +626,7 @@
         });
         if (visual && queue) {
           desired.forEach(function (row) {
-            if (row._fhItem) return; // already tracked by queue (loaded/loading)
+            if (row._fhItem) return;
             var task = FH.data.getTaskById(row.getAttribute("data-id")), iframe = row.querySelector("[data-vframe]"), rm = row.getAttribute("data-row-market");
             if (!task || !iframe) return;
             var mk = task.markets[rm] || task.markets.MY;
@@ -400,8 +637,28 @@
         drawControls(); persist();
       }
       function destroyRowsNotReused() { if (queue) { queue.destroy(); queue = P.createQueue(CFG.maxConcurrentPreviews || 2); } }
-
       function clearAll() { var keepView = isWeb ? f.view : "compact"; f = Object.assign({}, defaults, { view: keepView }); renderFrame(); }
+
+      function exportTable(kindOut) {
+        var rows = [];
+        filtered().forEach(function (task) {
+          ["MY", "SG"].forEach(function (m) {
+            var mk = task.markets[m]; if (!mk || !mk.available) return;
+            rows.push({ task_id: task.id, product: task.name, clickup_status: task.status, market: m, url: mk.url || "", https_url: mk.secureUrl || "", domain: mk.domain || "", domain_state: mk.domain_state || "approved", website_status: mk.verify ? mk.verify.status : "", clickup_url: task.clickup_url || "" });
+          });
+        });
+        var stamp = new Date().toISOString().slice(0, 10);
+        if (kindOut === "json") U.downloadJSON("fliphub-websites-" + stamp + ".json", { exported_at: new Date().toISOString(), count: rows.length, links: rows });
+        else {
+          var cols = Object.keys(rows[0] || { task_id: 1 });
+          var escCsv = function (v) { var s = v === null || v === undefined ? "" : String(v); if (/^[=+\-@]/.test(s)) s = "'" + s; return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+          var csv = "\ufeff" + [cols.join(",")].concat(rows.map(function (r) { return cols.map(function (c) { return escCsv(r[c]); }).join(","); })).join("\n");
+          var blob = new Blob([csv], { type: "text/csv;charset=utf-8" }), a = document.createElement("a");
+          a.href = URL.createObjectURL(blob); a.download = "fliphub-websites-" + stamp + ".csv";
+          document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+        }
+      }
+
       var onSearch = U.debounce(function (val) { f.q = val; f.page = 1; drawResults(); drawControls(); }, 180);
       function bind() {
         var q = root.querySelector("#f-q");
@@ -421,20 +678,29 @@
           f.page = 1; drawControls(); drawResults();
         };
       }
+      FH._onCmpChange = function () { drawResults(); drawCompareBar(); };
       root.onclick = function (e) {
         var b;
         if ((b = e.target.closest("[data-market-filter]"))) { f.market = b.getAttribute("data-market-filter"); f.page = 1; drawControls(); drawResults(); return; }
         if ((b = e.target.closest("[data-view]"))) { if (!isWeb) return; f.view = b.getAttribute("data-view"); f.page = 1; drawResults(); return; }
         if (e.target.closest("#f-adv")) { advancedOpen = !advancedOpen; var adv = root.querySelector("#f-advanced"); adv.hidden = !advancedOpen; root.querySelector("#f-adv").setAttribute("aria-expanded", String(advancedOpen)); return; }
         if (e.target.closest("#f-clear") || e.target.closest("[data-clear]")) { clearAll(); return; }
+        if ((b = e.target.closest("[data-tbl-export]"))) { exportTable(b.getAttribute("data-tbl-export")); return; }
+        if ((b = e.target.closest("[data-copy-url]"))) {
+          e.preventDefault();
+          U.copyText(b.getAttribute("data-copy-url")).then(function (ok) { U.toast(ok ? t("common.copied") : t("common.copyFailed"), ok ? "ok" : "warn"); });
+          return;
+        }
+        if ((b = e.target.closest("[data-cmp-pick]"))) { e.preventDefault(); cmpSel.toggle(b.getAttribute("data-cmp-pick")); drawResults(); drawCompareBar(); return; }
+        if ((b = e.target.closest("[data-cmp-drop]"))) { cmpSel.remove(b.getAttribute("data-cmp-drop")); drawResults(); drawCompareBar(); return; }
+        if (e.target.closest("#cmp-bar-clear")) { cmpSel.clear(); drawResults(); drawCompareBar(); return; }
         if ((b = e.target.closest("[data-more]"))) {
           e.preventDefault();
           var task = FH.data.getTaskById(b.getAttribute("data-more"));
           var rowEl = b.closest("[data-row-market]");
-          if (task) U.showMenu(b, M.actionsMenu(task, rowEl ? rowEl.getAttribute("data-row-market") : P.defaultMarket(task, f.market)));
+          if (task) U.showMenu(b, M.actionsMenu(task, rowEl ? rowEl.getAttribute("data-row-market") : P.defaultMarket(task, f.market), ctx.user));
           return;
         }
-        // Only real pager buttons: <body data-page="…"> must never be treated as a page number.
         if ((b = e.target.closest(".pg-btn[data-page]")) && !b.disabled) { var pg = Number(b.getAttribute("data-page")); if (isFinite(pg) && pg >= 1) { f.page = pg; drawResults(); window.scrollTo(0, 0); } return; }
         if ((b = e.target.closest("[data-vmarket]")) && !b.disabled) {
           var row = b.closest(".vis-row"), market = b.getAttribute("data-vmarket"), task = FH.data.getTaskById(row.getAttribute("data-id"));
@@ -449,16 +715,18 @@
       };
       waitForData(root, ctx, titleForKind(), renderFrame);
       return {
-        onData: function (evt) { if (evt.type === "data" && refs.results && !root.querySelector("#f-q:focus")) drawResults(); },
+        onData: function (evt) { if (evt.type === "data" && refs.results && !root.querySelector("#f-q:focus")) { drawResults(); drawCompareBar(); } },
         onShow: function (params, info) {
           if (params && params.toString && params.toString()) {
             var next = Object.assign({}, defaults);
             FILTER_KEYS.forEach(function (k) { if (params.has(k)) next[k] = params.get(k) || ""; });
+            if (params.get("images") === "1" && !next.health) next.health = "hero_missing";
             next.page = Math.max(1, Number(next.page) || 1);
             next.view = isWeb ? (["grid", "visual", "compact"].indexOf(next.view) >= 0 ? next.view : defaults.view) : "compact";
             f = next; renderFrame(); return;
           }
           if (info && info.dataDirty && refs.results) drawResults();
+          drawCompareBar();
         },
         onLang: function () { if (refs.results) { curMode = null; renderFrame(); } },
         onHide: function () { if (queue) queue.pause(); onSearch.cancel(); },
@@ -467,7 +735,7 @@
     };
   }
 
-  /* ---------------- website gallery: internal homepage for authenticated employees ---------------- */
+  /* ---------------- internal homepage gallery ---------------- */
   function mountGallery(root, ctx) {
     var defaults = { q: "", market: "", marketer: "", status: "RUNNING", sort: "updated" };
     var savedG = FH.storage.uiRead("filters.gallery", {}) || {};
@@ -483,26 +751,24 @@
     function card(task) {
       var m = f.market && task.markets[f.market].available ? f.market : P.defaultMarket(task, "MY"), mk = task.markets[m];
       var canPreview = mk.available && task.statusKey !== "KILL";
-      return '<article class="g-card" data-id="' + esc(task.id) + '"><a class="g-media" href="' + esc(canPreview ? M.previewHref(task.id, m) : M.taskHref(task.id, m)) + '" aria-label="' + esc(task.name) + '">' + P.heroHtml(task, m, { showFallbackLabel: false }) + "</a>" +
+      return '<article class="g-card" data-id="' + esc(task.id) + '"><a class="g-media" href="' + esc(canPreview ? M.previewHref(task.id, m) : M.taskHref(task.id, m)) + '" aria-label="' + esc(task.name) + '">' + P.heroHtml(task, m, { showAltLabel: false }) + "</a>" +
         '<div class="g-body"><div class="g-title-row"><a class="g-title" href="' + esc(M.taskHref(task.id, m)) + '">' + esc(task.name) + "</a></div>" +
-        '<div class="g-meta t-meta"><span class="truncate">' + esc(M.marketerNames(task)) + '</span><span class="t-mono">' + esc(task.sku || "") + "</span></div>" +
-        '<div class="g-foot">' + M.marketPills(task) + '<div class="row-xs">' + (canPreview ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, m)) + '">' + esc(t("nav.preview")) + "</a>" : "") + (P.externalUrl(mk) ? '<a class="icon-btn" href="' + esc(P.externalUrl(mk)) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(t("product.openWebsite")) + '">' + U.icon("external", "icon-sm") + "</a>" : "") + "</div></div></div></article>";
+        '<div class="g-meta t-meta"><span class="truncate">' + esc(M.marketerNames(task)) + '</span>' + M.marketPills(task) + "</div>" +
+        '<div class="g-foot">' + (canPreview ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, m)) + '">' + esc(t("nav.preview")) + "</a>" : "") + (P.externalUrl(mk) ? '<a class="icon-btn" href="' + esc(P.externalUrl(mk)) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(t("product.openWebsite")) + '">' + U.icon("external", "icon-sm") + "</a>" : "") + "</div></div></article>";
     }
     function render() {
-      var tasks = FH.data.getTasks();
-      var mOpts = marketerOptions(tasks, false, ctx.user);
-      root.innerHTML = '<div class="page-head"><div class="page-title-block"><h2 class="page-title">' + esc(t("gallery.title")) + '</h2><span class="result-count" id="g-count"></span></div><div class="page-actions"><a class="btn btn-secondary" href="dashboard.html">' + U.icon("home", "icon-sm") + "<span>" + esc(t("page.dashboard")) + '</span></a><a class="btn btn-secondary" href="websites.html">' + U.icon("list", "icon-sm") + "<span>" + esc(t("gallery.directory")) + "</span></a></div></div>" +
+      var tasks = FH.data.getTasks(), mOpts = marketerOptions(tasks, false, ctx.user);
+      root.innerHTML = '<div class="page-head"><div class="page-title-block"><h2 class="page-title">' + esc(t("gallery.title")) + '</h2><span class="result-count" id="g-count"></span></div><div class="page-actions"><a class="btn btn-secondary" href="dashboard.html">' + U.icon("home", "icon-sm") + "<span>" + esc(t("page.dashboard")) + '</span></a><a class="btn btn-primary" href="websites.html">' + U.icon("globe", "icon-sm") + "<span>" + esc(t("page.websites")) + "</span></a></div></div>" +
         '<div class="filterbar" role="search"><label class="search"><span class="sr-only">' + esc(t("filter.search")) + "</span>" + U.icon("search", "icon-sm") + '<input type="search" id="g-q" value="' + esc(f.q) + '" placeholder="' + esc(t("filter.searchPlaceholder")) + '" autocomplete="off"></label>' +
-        '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '"><button type="button" class="seg-btn" data-gmarket="MY">' + esc(t("market.MY")) + '</button><button type="button" class="seg-btn" data-gmarket="SG">' + esc(t("market.SG")) + "</button></div>" +
+        '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '"><button type="button" class="seg-btn" data-gmarket="MY">MY</button><button type="button" class="seg-btn" data-gmarket="SG">SG</button></div>' +
         (mOpts.length > 1 ? '<select id="g-marketer" class="select" aria-label="' + esc(t("col.marketer")) + '">' + optionList(mOpts, f.marketer, t("filter.allMarketers")) + "</select>" : "") +
         '<select id="g-status" class="select" aria-label="' + esc(t("col.status")) + '">' + statusOptions(tasks, f.status, [{ value: "__live", label: t("filter.runningReady") }, { value: "__active", label: t("filter.activeOnly") }]) + "</select></div>" +
         '<div id="g-results"></div><div class="more-row" id="g-more"></div>';
       refs = { count: root.querySelector("#g-count"), results: root.querySelector("#g-results"), more: root.querySelector("#g-more") };
       var q = root.querySelector("#g-q");
-      var onQ = U.debounce(function () { f.q = q.value; shown = Number(CFG.galleryBatch) || 24; draw(); }, 160);
-      q.oninput = onQ;
+      q.oninput = U.debounce(function () { f.q = q.value; shown = Number(CFG.galleryBatch) || 24; draw(); }, 160);
       var mSel = root.querySelector("#g-marketer"); if (mSel) mSel.onchange = function () { f.marketer = mSel.value; shown = Number(CFG.galleryBatch) || 24; draw(); };
-      var sSel = root.querySelector("#g-status"); sSel.onchange = function () { f.status = sSel.value; shown = Number(CFG.galleryBatch) || 24; draw(); };
+      root.querySelector("#g-status").onchange = function (e) { f.status = e.target.value; shown = Number(CFG.galleryBatch) || 24; draw(); };
       draw();
     }
     function draw() {
@@ -515,130 +781,105 @@
     }
     root.addEventListener("click", function (e) {
       var b;
-      if ((b = e.target.closest("[data-gmarket]"))) { f.market = b.getAttribute("data-gmarket"); FH.storage.write(FH.storage.KEYS.MARKET, f.market); draw(); return; }
+      if ((b = e.target.closest("[data-gmarket]"))) { var val = b.getAttribute("data-gmarket"); f.market = f.market === val ? "" : val; FH.storage.write(FH.storage.KEYS.MARKET, f.market || "MY"); draw(); return; }
       if (e.target.closest("#g-more-btn")) { shown += Number(CFG.galleryBatch) || 24; draw(); }
     });
     waitForData(root, ctx, t("gallery.title"), render);
     return {
-      onData: function (evt) {
-        if (!refs.results) { if (FH.data.getState().loaded) render(); return; }
-        if (evt.type !== "data") return;
-        if (evt.first) { render(); return; }
-        evt.changed.forEach(function (id) {
-          var el = refs.results.querySelector('.g-card[data-id="' + id + '"]'), task = FH.data.getTaskById(id);
-          if (el && task && matches(task, { q: f.q, status: f.status, marketer: f.marketer, market: f.market }, ctx.user, "websites")) { var tmp = document.createElement("div"); tmp.innerHTML = card(task); el.parentNode.replaceChild(tmp.firstChild, el); }
-        });
-        if (evt.added.length || evt.removed.length || evt.changed.some(function (id) { var x = FH.data.getTaskById(id); return !x || !refs.results.querySelector('.g-card[data-id="' + id + '"]') !== !matches(x, { q: f.q, status: f.status, marketer: f.marketer, market: f.market }, ctx.user, "websites"); })) draw();
-      },
+      onData: function (evt) { if (evt.type === "data" && refs.results) draw(); },
       onShow: function (params, info) { if (refs.results) { persist(); if (info && info.dataDirty) draw(); } },
       onLang: function () { if (refs.results) render(); },
       destroy: function () {}
     };
   }
 
-  /* ---------------- dashboard ---------------- */
+  /* ---------------- 2.4.2 simplified Overview homepage ---------------- */
   function mountDashboard(root, ctx) {
     function metric(label, value, foot, href, cls, iconName) {
       return '<a class="metric dash-metric ' + (cls || "") + '" href="' + esc(href) + '"><span class="dash-m-ico">' + U.icon(iconName || "globe", "icon-sm") + '</span><span class="metric-label">' + esc(label) + '</span><span class="metric-value">' + esc(value) + '</span>' + (foot ? '<span class="metric-foot t-meta">' + esc(foot) + "</span>" : "") + "</a>";
     }
     function render() {
-      var all = FH.data.getTasks(), user = ctx.user, E = FH.eligibility;
+      var all = FH.data.getTasks(), meta = FH.data.getState().meta || {}, E = FH.eligibility, al = aliases();
       var running = all.filter(function (t) { return E.classify(t.status) === "running"; });
-      var built = all.filter(function (t) { return E.isBuilt(t); });
+      var built = all.filter(function (t) { return E.isBuilt(t) && M.links(t); });
       var dev = all.filter(function (t) { return E.classify(t.status) === "unbuilt"; });
-      var archived = all.filter(function (t) { return E.classify(t.status) === "archived"; });
-      var heroEligibleTasks = all.filter(function (t) { return E.heroEligibleStatus(t.status); });
-      var heroAvail = 0, heroTot = 0, httpsFail = 0, embedRestricted = 0, previewOk = 0, verifyPending = 0, missingLinkRun = 0, noMarketer = 0;
-      heroEligibleTasks.forEach(function (t) {
-        var hasA = ["MY", "SG"].some(function (m) { var mk = t.markets[m]; return mk && mk.hero && mk.hero.state === "available"; });
-        heroTot += 1; if (hasA) heroAvail += 1;
-      });
-      built.forEach(function (t) {
-        var anyPrev = false;
-        ["MY", "SG"].forEach(function (m) {
-          var mk = t.markets[m]; if (!mk || !mk.available) return;
-          if (mk.verify.status === "verified") previewOk += 1;
-          if (mk.verify.status === "failed" || mk.verify.status === "retry") httpsFail += 1;
-          if (mk.verify.status === "pending" || mk.verify.status === "retry") verifyPending += 1;
-          if (mk.embedPolicy === "restricted") embedRestricted += 1;
-        });
-        anyPrev = E.marketPreviewable(t, "MY") || E.marketPreviewable(t, "SG");
-        void anyPrev;
-      });
-      missingLinkRun = running.filter(function (t) { return !M.links(t); }).length;
-      noMarketer = all.filter(function (t) { return !(t.marketers || []).length && !(t.unmapped_assignees || []).length; }).length;
-      var heroPct = heroTot ? Math.round(heroAvail / heroTot * 100) : 0;
-      var healthTotal = Math.max(1, previewOk + verifyPending + httpsFail);
 
-      // Area 3: marketer portfolios (4 known marketers + any other confirmed marketers found in ClickUp)
+      // Canonical 4 marketers
       var mMap = { helmi: { key: "helmi", name: "Helmi", list: [] }, qisaidi: { key: "qisaidi", name: "Qi Saidi", list: [] }, zulalif: { key: "zulalif", name: "Zul Alif", list: [] }, akhmal: { key: "akhmal", name: "Akhmal", list: [] } };
-      all.forEach(function (t) { (t.marketers || []).forEach(function (m) { var r = mMap[m.key] || (mMap[m.key] = { key: m.key, name: m.name, list: [] }); r.list.push(t); }); });
+      all.forEach(function (t) { (t.marketers || []).forEach(function (m) { if (mMap[m.key]) mMap[m.key].list.push(t); }); });
 
-      // Area 4: website team workload (from Website Assignee field)
+      // Canonical 5 Website Team members (deduplicated)
       var webMap = Object.create(null);
-      all.forEach(function (t) { (t.website_assignees || []).forEach(function (u) { var k = u.id || u.username || u.name; var g = webMap[k] || (webMap[k] = { key: k, name: u.name || u.username || k, tasks: [] }); if (g.tasks.indexOf(t) < 0) g.tasks.push(t); }); });
-      var webList = Object.keys(webMap).map(function (k) { return webMap[k]; }).sort(function (a, b) { return b.tasks.length - a.tasks.length || a.name.localeCompare(b.name); });
+      (E.WEBSITE_TEAM_CANONICAL || []).forEach(function (w) { webMap["t:" + w.key] = { key: "t:" + w.key, name: w.name, tasks: [], seen: Object.create(null) }; });
+      all.forEach(function (t) {
+        M.websitePeople(t).forEach(function (p) {
+          if (p.group !== "website_team" || !webMap[p.key]) return;
+          if (!webMap[p.key].seen[t.id]) { webMap[p.key].seen[t.id] = 1; webMap[p.key].tasks.push(t); }
+        });
+      });
+      var webList = Object.keys(webMap).map(function (k) { return webMap[k]; });
 
-      var recentRun = sortTasks(running.filter(function (t) { return M.links(t); }), "updated").slice(0, 6);
-      var changes = FH.data.getChanges ? FH.data.getChanges().slice(0, 6) : [];
-      var statusList = M.statusList(all).map(function (s) { var n = M.count(all, s.name); return { s: s, n: n }; }).filter(function (x) { return x.n > 0; });
-      var maxStatus = Math.max.apply(null, statusList.map(function (x) { return x.n; }).concat([1]));
-      var greetKey = new Date().getHours() < 12 ? "dash.morning" : new Date().getHours() < 18 ? "dash.afternoon" : "dash.evening";
+      var recentUpdated = sortTasks(built, "updated").slice(0, 6);
+      var recentLaunched = running.filter(function (t) { return M.links(t); }).slice().sort(function (a, b) { return (Date.parse(b.date_created || 0) || 0) - (Date.parse(a.date_created || 0) || 0); }).slice(0, 6);
 
-      root.innerHTML = '<div class="page-head dash-head"><div class="page-title-block"><h2 class="page-title">' + esc(t(greetKey, { name: String(user.name || "").split(" ")[0] })) + '</h2><p class="page-sub">' + esc(t("dash2.subtitle")) + '</p></div><a class="btn btn-primary btn-sm" href="websites.html">' + U.icon("globe", "icon-sm") + "<span>" + esc(t("page.websites")) + "</span></a></div>" +
+      function stripHtml(list) {
+        if (!list.length) return '<p class="panel-empty">' + esc(t("common.noData")) + "</p>";
+        return '<div class="recent-strip">' + list.map(function (t2) {
+          var bm = E.bestHeroMarket(t2, "MY").m;
+          return '<a class="recent-item" href="' + esc(M.previewHref(t2.id, bm)) + '">' + P.heroThumbHtml(t2, bm) + '<span class="min-w-0"><strong class="truncate">' + esc(t2.name) + '</strong><span class="t-meta truncate">' + esc(M.marketerNames(t2)) + " · " + esc(M.updated(t2)) + '</span></span>' + M.status(t2) + "</a>";
+        }).join("") + "</div>";
+      }
 
-        '<section class="dash-sec"><h3 class="dash-h">' + esc(t("dash2.overview")) + '</h3><div class="metric-grid dash-metrics">' +
-          metric(t("dash2.activeWebsites"), built.filter(function (t) { return M.links(t); }).length, t("dash2.activeFoot"), "websites.html?availability=url", "", "globe") +
-          metric(t("dash.live"), running.length, "RUNNING", "websites.html?status=RUNNING", "is-ok", "checkCircle") +
-          metric(t("dash2.inDev"), dev.length, "REQUEST · PLANNING · PENDING FORM", "websites.html?status=__dev", "", "wrench") +
-          metric(t("dash2.heroCoverage"), heroPct + "%", t("dash2.coverageFoot", { a: heroAvail, n: heroTot }), "websites.html?health=hero_missing", heroPct >= 80 ? "is-ok" : "is-warn", "image") +
+      root.innerHTML =
+        '<div class="page-head dash-head">' +
+          '<div class="page-title-block"><h2 class="page-title">' + esc(t("page.dashboard")) + '</h2>' + (meta.syncedAt ? '<span class="result-count">' + esc(t("sync.updatedAgo", { time: U.relativeTime(meta.syncedAt) })) + "</span>" : "") + "</div>" +
+          '<form class="ov-search-form" id="ov-search-form" role="search"><label class="search"><span class="sr-only">' + esc(t("filter.search")) + "</span>" + U.icon("search", "icon-sm") + '<input type="search" id="ov-search" placeholder="' + esc(t("ov.searchPh")) + '" autocomplete="off"></label><a class="btn btn-primary btn-sm" href="websites.html">' + U.icon("globe", "icon-sm") + "<span>" + esc(t("page.websites")) + "</span></a></form>" +
+        "</div>" +
+
+        '<section class="dash-sec"><div class="metric-grid dash-metrics">' +
+          metric(t("ov.running"), running.length, "RUNNING", "websites.html?status=RUNNING", "is-ok", "checkCircle") +
+          metric(t("ov.built"), built.length, t("ov.builtFoot"), "websites.html?availability=url", "", "globe") +
+          metric(t("ov.dev"), dev.length, t("ov.devFoot"), "websites.html?status=__dev", "", "wrench") +
+          metric(t("ov.team"), webList.length, t("ov.teamFoot"), "team.html", "", "users") +
         "</div></section>" +
 
-        '<section class="dash-sec"><div class="dash-sec-head"><h3 class="dash-h">' + esc(t("dash2.statuses")) + '</h3><a class="link" href="tasks.html">' + esc(t("page.tasks")) + '</a></div><div class="panel dash-panel"><div class="wf-bars">' +
-          statusList.map(function (x) {
-            var col = U.toHexColor ? U.toHexColor(x.s.color) || "#64748b" : (x.s.color || "#64748b");
-            var url = E.classify(x.s.name) === "archived" ? "websites.html?status=__archived" : (E.classify(x.s.name) === "unbuilt" ? "websites.html?status=" + encodeURIComponent(x.s.name) : U.buildUrl("tasks.html", { status: x.s.name }));
-            if (E.classify(x.s.name) !== "archived" && E.classify(x.s.name) !== "unbuilt" && E.isBuilt({ status: x.s.name })) url = "websites.html?status=" + encodeURIComponent(x.s.name);
-            return '<a class="wf-bar-row" href="' + esc(url) + '"><span class="wf-name">' + esc(x.s.name) + '</span><span class="wf-track"><span class="wf-fill" style="width:' + Math.round(x.n / maxStatus * 100) + "%;background:" + esc(col) + '"></span></span><strong class="wf-n">' + x.n + "</strong></a>";
-          }).join("") +
-        '</div></div></section>' +
+        '<div class="split dash-sec">' +
+          '<section class="panel dash-panel"><div class="panel-head"><h3>' + esc(t("ov.recentUpdated")) + '</h3><a class="link" href="websites.html">' + esc(t("common.viewAll")) + '</a></div><div class="panel-body">' + stripHtml(recentUpdated) + "</div></section>" +
+          '<section class="panel dash-panel"><div class="panel-head"><h3>' + esc(t("ov.recentLaunched")) + '</h3><a class="link" href="websites.html?status=RUNNING">' + esc(t("common.viewAll")) + '</a></div><div class="panel-body">' + stripHtml(recentLaunched) + "</div></section>" +
+        "</div>" +
 
-        '<section class="dash-sec"><h3 class="dash-h">' + esc(t("dash2.marketerPort")) + '</h3><div class="mkt-grid">' +
-          ["helmi", "qisaidi", "zulalif", "akhmal"].map(function (key) { return mMap[key]; }).concat(Object.keys(mMap).filter(function (k) { return ["helmi", "qisaidi", "zulalif", "akhmal"].indexOf(k) < 0; }).map(function (k) { return mMap[k]; })).map(function (m) {
+        '<section class="dash-sec"><div class="dash-sec-head"><h3 class="dash-h">' + esc(t("dash2.marketerPort")) + '</h3><a class="link" href="team.html">' + esc(t("common.viewAll")) + '</a></div><div class="mkt-grid">' +
+          ["helmi", "qisaidi", "zulalif", "akhmal"].map(function (key) {
+            var m = mMap[key];
             var mRun = m.list.filter(function (t) { return t.statusKey === "RUNNING"; }).length, mBuilt = m.list.filter(function (t) { return E.isBuilt(t); }).length;
             var thumbs = m.list.filter(function (t) { return E.isBuilt(t); }).map(function (t) { var bm = E.bestHeroMarket(t, "MY"); return t.markets[bm.m].hero.state === "available" ? { t: t, m: bm.m } : null; }).filter(Boolean).slice(0, 4);
             return '<a class="panel mkt-card" href="' + esc("websites.html?marketer=" + encodeURIComponent(m.key)) + '"><div class="mkt-top"><span class="avatar">' + esc(U.initials(m.name)) + '</span><div class="min-w-0"><strong>' + esc(m.name) + '</strong><span class="t-meta block">' + esc(t("dash2.mktLine", { active: mBuilt, run: mRun })) + '</span></div></div><div class="mkt-thumbs">' +
               (thumbs.length ? thumbs.map(function (x) { return P.heroThumbHtml(x.t, x.m); }).join("") : '<span class="t-meta">' + esc(t("common.noData")) + "</span>") + "</div></a>";
           }).join("") + "</div></section>" +
 
-        '<section class="dash-sec"><h3 class="dash-h">' + esc(t("dash2.teamLoad")) + '</h3><div class="panel dash-panel">' +
-          (webList.length ? '<div class="team-bars">' + webList.map(function (w) {
+        '<section class="dash-sec"><div class="dash-sec-head"><h3 class="dash-h">' + esc(t("dash2.teamLoad")) + '</h3><a class="link" href="team.html">' + esc(t("common.viewAll")) + '</a></div><div class="panel dash-panel"><div class="team-bars">' +
+          webList.map(function (w) {
             var r = w.tasks.filter(function (t) { return t.statusKey === "RUNNING"; }).length, act = w.tasks.filter(function (t) { return E.isBuilt(t); }).length;
-            return '<a class="team-bar-card" href="' + esc("websites.html?assignee=" + encodeURIComponent(w.key)) + '"><strong>' + esc(w.name) + '</strong><span class="t-meta">' + esc(t("dash2.teamLine", { total: w.tasks.length, active: act, run: r })) + '</span><div class="wf-track"><span class="wf-fill" style="width:' + (w.tasks.length ? Math.round(act / w.tasks.length * 100) : 0) + '%"></span></div></a>';
-          }).join("") + "</div>" : '<p class="panel-empty">' + esc(t("common.noData")) + "</p>") +
-        "</div></section>" +
+            return '<a class="team-bar-card" href="' + esc("websites.html?assignee=" + encodeURIComponent(w.key)) + '"><strong>' + esc(w.name) + '</strong><span class="t-meta">' + esc(t("dash2.mktLine", { active: act, run: r })) + "</span></a>";
+          }).join("") +
+        "</div></div></section>";
 
-        '<section class="dash-sec"><h3 class="dash-h">' + esc(t("dash2.attention")) + '</h3><div class="attn-grid">' +
-          '<a class="panel attn-card" href="websites.html?health=failed"><span class="attn-num is-fail">' + httpsFail + '</span><strong>' + esc(t("dash2.httpsFail")) + '</strong><span class="t-meta">' + esc(t("dash2.openList")) + '</span></a>' +
-          '<a class="panel attn-card" href="websites.html?health=hero_missing"><span class="attn-num is-warn">' + (heroTot - heroAvail) + '</span><strong>' + esc(t("dash2.heroMissingP")) + '</strong><span class="t-meta">' + esc(t("page.assets")) + '</span></a>' +
-          '<a class="panel attn-card" href="websites.html?availability=missing&status=__active"><span class="attn-num is-warn">' + missingLinkRun + '</span><strong>' + esc(t("dash2.missingLinks")) + '</strong><span class="t-meta">' + esc(t("dash2.openList")) + '</span></a>' +
-          '<a class="panel attn-card" href="tasks.html?marketer=__none"><span class="attn-num">' + noMarketer + '</span><strong>' + esc(t("dash2.noMarketer")) + '</strong><span class="t-meta">' + esc(t("page.tasks")) + '</span></a>' +
-        "</div></section>" +
-
-        '<div class="split"><section class="panel dash-panel"><div class="panel-head"><h3>' + esc(t("dash2.recentRun")) + '</h3><a class="link" href="websites.html?status=RUNNING">' + esc(t("common.viewAll")) + '</a></div><div class="panel-body"><div class="recent-strip">' +
-          (recentRun.length ? recentRun.map(function (t2) { return '<a class="recent-item" href="' + esc(M.previewHref(t2.id, "MY")) + '">' + P.heroThumbHtml(t2, E.bestHeroMarket(t2, "MY").m) + '<span class="min-w-0"><strong class="truncate">' + esc(t2.name) + '</strong><span class="t-meta truncate">' + esc(M.marketerNames(t2)) + " · " + esc(M.updated(t2)) + "</span></span></a>"; }).join("") : '<p class="t-meta">' + esc(t("common.noData")) + "</p>") +
-        "</div></div></section>" +
-        '<section class="panel dash-panel"><div class="panel-head"><h3>' + esc(t("dash.recentChanges")) + '</h3><span class="t-meta">' + archived.length + " " + esc(t("filter.archivedShort")) + '</span></div><ul class="activity-list">' +
-          (changes.length ? changes.map(function (c) { return '<li><strong>' + esc(c.name || c.id || "") + '</strong><span class="t-meta"> ' + esc(c.kind || "") + (c.to ? " → " + esc(c.to) : "") + '</span></li>'; }).join("") : '<li class="t-meta">' + esc(t("dash.noChanges")) + "</li>") +
-        "</ul></section></div>";
+      var form = root.querySelector("#ov-search-form");
+      if (form) form.onsubmit = function (e) {
+        e.preventDefault();
+        var q = (root.querySelector("#ov-search").value || "").trim();
+        ctx.navigate(U.buildUrl("websites.html", q ? { q: q } : {}));
+      };
+      void al;
     }
     waitForData(root, ctx, t("page.dashboard"), render);
-    return { onData: function (evt) { if (evt.type === "data") render(); }, onLang: render, destroy: function () {} };
+    return { onData: function (evt) { if (evt.type === "data" || evt.type === "meta") render(); }, onLang: render, destroy: function () {} };
   }
 
+  /* ---------------- task details ---------------- */
   function mountTaskDetails(root, ctx) {
     var id = U.cleanId(ctx.params.get("id") || "");
-    var st = { task: FH.data.getTaskById(id), detail: null, market: "", error: null, candidates: null, candidateError: null, busy: false };
+    var st = { task: FH.data.getTaskById(id), detail: null, market: "", error: null };
     function value(v) { return v === null || v === undefined || v === "" ? '<span class="t-muted">' + esc(t("common.notSet")) + "</span>" : esc(v); }
     function checkbox(v) { return v === true ? '<span class="check is-on">' + U.icon("check", "icon-xs") + esc(t("common.yes")) + "</span>" : v === false ? '<span class="check">' + esc(t("common.no")) + "</span>" : value(v); }
     function render() {
@@ -650,19 +891,22 @@
       }
       if (!st.market) st.market = P.defaultMarket(task, ctx.params.get("market"));
       var mk = task.markets[st.market], cu = U.safeUrl(task.clickup_url || ""), d = st.detail;
-      var heroAdmin = ctx.user.role === "admin" && d && d.markets[st.market].hero.admin;
       var hstate = task.markets[st.market].hero.state;
-      root.innerHTML = '<a class="back-link" href="tasks.html" data-back>' + U.icon("arrowLeft", "icon-sm") + "<span>" + esc(t("task.back")) + "</span></a>" +
+      var isAdmin = ctx.user.role === "admin";
+      var canImg = isAdmin && FH.eligibility.isBuilt(task) && FH.eligibility.heroEligibleStatus(task.status) && M.links(task) > 0;
+
+      root.innerHTML = '<a class="back-link" href="websites.html" data-back>' + U.icon("arrowLeft", "icon-sm") + "<span>" + esc(t("task.back")) + "</span></a>" +
         '<div class="page-head detail-head"><div class="page-title-block"><h2 class="page-title">' + esc(task.name) + '</h2><div class="row-xs row-wrap">' + M.status(task) + (task.sku ? '<span class="chip t-mono">' + esc(task.sku) + "</span>" : "") + '<span class="t-meta t-mono">' + esc(task.id) + "</span></div></div>" +
         '<div class="page-actions">' + (mk.available && task.statusKey !== "KILL" ? '<a class="btn btn-primary" href="' + esc(M.previewHref(task.id, st.market)) + '">' + U.icon("maximize", "icon-sm") + "<span>" + esc(t("nav.preview")) + "</span></a>" : "") +
         '<a class="btn btn-secondary" href="' + esc(U.buildUrl("compare.html", { id: task.id })) + '">' + esc(t("nav.compare")) + "</a>" +
+        (canImg ? '<button type="button" class="btn btn-secondary" id="td-img-manage">' + U.icon("image", "icon-sm") + "<span>" + esc(t("img.details")) + "</span></button>" : "") +
         (cu ? '<a class="btn btn-secondary" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-sm") + "<span>" + esc(t("tasks.openInClickUp")) + "</span></a>" : "") + "</div></div>" +
         '<div class="detail-grid"><div class="detail-side"><section class="panel"><div class="panel-head"><h3>' + esc(t("task.hero")) + '</h3><div class="seg seg-sm"><button type="button" class="seg-btn' + (st.market === "MY" ? " is-active" : "") + '" data-dmarket="MY"' + (task.markets.MY.available ? "" : " disabled") + '>MY</button><button type="button" class="seg-btn' + (st.market === "SG" ? " is-active" : "") + '" data-dmarket="SG"' + (task.markets.SG.available ? "" : " disabled") + ">SG</button></div></div>" +
-        '<div class="detail-hero">' + P.heroHtml(task, st.market, { full: true, eager: true, showFallbackLabel: true }) + '</div><div class="panel-foot t-meta">' + esc(t(P.heroStateMeta(hstate).key)) + (task.markets[st.market].hero.updated_at ? " · " + esc(U.formatDateTime(task.markets[st.market].hero.updated_at)) : "") + (task.markets[st.market].hero.thumb_kind === "original-fallback" ? " · " + esc(t("hero.originalAsThumb")) : "") + "</div></section>" +
-        '<section class="panel"><div class="panel-head"><h3>' + esc(t("task.websites")) + "</h3></div><div class=\"panel-body stack-8\">" + ["MY", "SG"].map(function (m) {
+        '<div class="detail-hero">' + P.heroHtml(task, st.market, { full: true, eager: true, showFallbackLabel: true }) + '</div><div class="panel-foot t-meta">' + esc(t(P.heroStateMeta(hstate).key)) + (task.markets[st.market].hero.updated_at ? " · " + esc(U.formatDateTime(task.markets[st.market].hero.updated_at)) : "") + "</div></section>" +
+        '<section class="panel"><div class="panel-head"><h3>' + esc(t("task.websites")) + '</h3></div><div class="panel-body stack-8">' + ["MY", "SG"].map(function (m) {
           var x = task.markets[m], ext = P.externalUrl(x);
           return '<div class="site-line"><div class="row-between"><strong>' + esc(t("market." + m)) + "</strong>" + P.healthBadge(x) + "</div>" + (x.available ? '<a class="t-mono site-url" href="' + esc(ext || x.url) + '" target="_blank" rel="noopener noreferrer">' + esc(x.url) + "</a>" + (P.healthDetail(x) ? '<span class="t-meta">' + esc(P.healthDetail(x)) + "</span>" : "") : '<span class="t-muted">' + esc(t("health.noUrl")) + "</span>") +
-            (ctx.user.role === "admin" && x.available && x.verify.status !== "https_original" ? '<button type="button" class="btn btn-xs btn-ghost" data-verify="' + m + '">' + esc(t("admin.verifyNow")) + "</button>" : "") + "</div>";
+            (isAdmin && x.available && x.verify.status !== "https_original" ? '<button type="button" class="btn btn-xs btn-ghost" data-verify="' + m + '">' + esc(t("admin.verifyNow")) + "</button>" : "") + "</div>";
         }).join("") + "</div></section></div>" +
         '<div class="detail-main"><section class="panel"><div class="panel-head"><h3>' + esc(t("task.fields")) + '</h3><span class="t-meta">' + esc(t("task.fromClickUp")) + "</span></div>" +
         '<dl class="field-grid">' +
@@ -683,19 +927,7 @@
         "<div><dt>TikTok</dt><dd>" + (d ? (d.tiktok_link ? '<a class="link break" href="' + esc(d.tiktok_link) + '" target="_blank" rel="noopener noreferrer">' + esc(d.tiktok_link) + "</a>" : value(null)) : '<span class="skeleton skeleton-text"></span>') + "</dd></div>" +
         '<div class="span-2"><dt>' + esc(t("field.productCost")) + "</dt><dd>" + (d ? (d.product_cost ? '<p class="pre">' + esc(d.product_cost) + "</p>" : value(null)) : '<span class="skeleton skeleton-text"></span>') + "</dd></div>" +
         '<div class="span-2"><dt>' + esc(t("field.remarks")) + "</dt><dd>" + (d ? (d.remarks ? '<p class="pre">' + esc(d.remarks) + "</p>" : value(null)) : '<span class="skeleton skeleton-text"></span>') + "</dd></div>" +
-        "</dl>" + (st.error && st.task ? '<div class="note note-warn">' + esc(U.errText(st.error)) + "</div>" : "") + '<p class="panel-foot t-meta">' + U.icon("shield", "icon-xs") + " " + esc(t("task.readOnlyNote")) + "</p></section>" +
-        (heroAdmin || (ctx.user.role === "admin" && ["review", "unavailable", "pending"].indexOf(hstate) >= 0) ? heroAdminPanel(task, heroAdmin) : "") + "</div></div>";
-    }
-    function heroAdminPanel(task, info) {
-      var saved = info && info.candidates ? info.candidates : null;
-      var list = st.candidates ? st.candidates.candidates : saved;
-      var html = '<section class="panel"><div class="panel-head"><h3>' + esc(t("hero.adminTitle")) + '</h3><span class="chip">' + esc(t("role.admin")) + "</span></div><div class=\"panel-body stack-8\">";
-      if (info) html += '<p class="t-meta">' + esc(t(P.heroStateMeta(info.state).key)) + (info.reason ? " · " + esc(t("reason." + info.reason) !== "reason." + info.reason ? t("reason." + info.reason) : info.reason) : "") + (info.attempts ? " · " + esc(t("hero.attempts", { n: info.attempts })) : "") + (info.method ? " · " + esc(info.method) : "") + "</p>";
-      if (st.candidateError) html += '<div class="note note-warn">' + esc(st.candidateError) + "</div>";
-      if (list && list.length) html += '<div class="cand-grid">' + list.map(function (c, i) { return '<figure class="cand"><img src="' + esc(U.safeUrl(c.url)) + '" alt="" loading="lazy" referrerpolicy="no-referrer"><figcaption><span class="t-meta truncate">' + esc((c.label || "") + (c.width ? " · " + c.width + "×" + (c.height || "?") : "")) + '</span><button type="button" class="btn btn-xs btn-primary" data-use="' + i + '"' + (st.busy ? " disabled" : "") + ">" + esc(t("hero.useImage")) + "</button></figcaption></figure>"; }).join("") + "</div>";
-      else if (list) html += '<p class="t-meta">' + esc(t("hero.noCandidates")) + "</p>";
-      html += '<div class="row-sm"><button type="button" class="btn btn-sm btn-secondary" id="find-cand"' + (st.busy ? " disabled" : "") + ">" + U.icon("search", "icon-sm") + "<span>" + esc(t("hero.findCandidates")) + "</span></button></div></div></section>";
-      return html;
+        "</dl>" + (st.error && st.task ? '<div class="note note-warn">' + esc(U.errText(st.error)) + "</div>" : "") + '<p class="panel-foot t-meta">' + U.icon("shield", "icon-xs") + " " + esc(t("task.readOnlyNote")) + "</p></section></div></div>";
     }
     function loadDetail(force) {
       st.error = null;
@@ -703,17 +935,9 @@
     }
     root.addEventListener("click", function (e) {
       var b;
-      if ((b = e.target.closest("[data-dmarket]")) && !b.disabled) { st.market = b.getAttribute("data-dmarket"); st.candidates = null; st.candidateError = null; ctx.replaceQuery({ id: id, market: st.market }); render(); return; }
+      if ((b = e.target.closest("[data-dmarket]")) && !b.disabled) { st.market = b.getAttribute("data-dmarket"); ctx.replaceQuery({ id: id, market: st.market }); render(); return; }
       if ((b = e.target.closest("[data-verify]"))) { b.disabled = true; FH.data.admin.verifyNow(id, b.getAttribute("data-verify")).then(function () { U.toast(t("admin.verifyDone"), "ok"); loadDetail(true); }).catch(function (err) { U.toast(U.errText(err), "error"); b.disabled = false; }); return; }
-      if (e.target.closest("#find-cand")) { st.busy = true; render(); FH.data.admin.heroCandidates(id, st.market).then(function (res) { st.candidates = res; st.candidateError = res.candidates && res.candidates.length ? null : res.note; }).catch(function (err) { st.candidateError = U.errText(err); }).finally(function () { st.busy = false; render(); }); return; }
-      if ((b = e.target.closest("[data-use]"))) {
-        var info = st.detail && st.detail.markets[st.market].hero.admin;
-        var list = st.candidates ? st.candidates.candidates : info && info.candidates;
-        var c = list && list[Number(b.getAttribute("data-use"))];
-        if (!c) return;
-        st.busy = true; render();
-        FH.data.admin.cacheHero(id, st.market, c.url).then(function () { U.toast(t("hero.saved"), "ok"); st.candidates = null; loadDetail(true); setTimeout(function () { FH.data.checkVersion(); }, 2500); }).catch(function (err) { U.toast(U.errText(err), "error"); }).finally(function () { st.busy = false; render(); });
-      }
+      if (e.target.closest("#td-img-manage")) { openImageModal(st.detail || st.task, st.market); return; }
     });
     if (!id) { st.error = new FH.data.ApiError("NOT_FOUND", 404, "Missing task"); render(); return {}; }
     render();
@@ -744,15 +968,24 @@
     };
   }
   function mountComparePage(root, ctx) {
-    var inst = null, id = U.cleanId(ctx.params.get("id") || "");
+    var inst = null;
+    var idsParam = ctx.params.get("ids") || "", idParam = ctx.params.get("id") || "";
+    var initial = idsParam || idParam || cmpSel.read().join(",");
     function start() {
-      var tasks = sortTasks(FH.data.getTasks().filter(function (x) { return FH.eligibility.compareEligibility(x).ok; }), "name");
+      var tasks = sortTasks(FH.data.getTasks().filter(function (x) { return FH.eligibility.compareItemEligible(x).ok; }), "name");
       if (inst) inst.destroy();
-      inst = P.mountCompare(root, tasks, tasks.some(function (x) { return x.id === id; }) ? id : (tasks[0] && tasks[0].id), { employee: true, onTask: function (tid) { id = tid; ctx.replaceQuery({ id: tid }); } });
+      inst = P.mountCompare(root, tasks, initial, {
+        employee: true,
+        onChange: function (slots) {
+          var uniq = []; slots.forEach(function (s) { if (uniq.indexOf(s.id) < 0) uniq.push(s.id); });
+          if (slots.length === 2 && slots[0].id === slots[1].id) ctx.replaceQuery({ id: slots[0].id });
+          else if (uniq.length) ctx.replaceQuery({ ids: slots.map(function (s) { return s.id; }).join(",") });
+        }
+      });
     }
     waitForData(root, ctx, t("compare.title"), start);
     return {
-      onData: function (evt) { if (evt.type === "data" && evt.first) start(); else if (inst && evt.type === "data") inst.setTasks(sortTasks(FH.data.getTasks().filter(function (x) { return FH.eligibility.compareEligibility(x).ok; }), "name")); },
+      onData: function (evt) { if (evt.type === "data" && evt.first) start(); else if (inst && evt.type === "data") inst.setTasks(sortTasks(FH.data.getTasks().filter(function (x) { return FH.eligibility.compareItemEligible(x).ok; }), "name")); },
       onLang: function () { if (FH.data.getState().loaded) start(); },
       destroy: function () { if (inst) inst.destroy(); }
     };

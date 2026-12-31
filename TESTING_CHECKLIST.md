@@ -1,4 +1,15 @@
-# Testing Checklist — PLNT FlipHub 2.4.1
+# Testing Checklist — PLNT FlipHub 2.4.2
+
+## 2.4.2 — tested in this sandbox (80/80 Node + 202/205 live URL audit)
+- `cd tests && npm run test:all` → **80 / 80 pass** (`v231`, `v232`, `v233`, `v241`, `v242`, `worker.test`, `v23`, `free-plan.test`)
+- [x] Canonical Website Team mapping (`Iskandar` → `Adam Iskandar`, `Arisya` / `ARISHA ZULFAH...` → `Arisha`), legacy `config/people.json` & env migration, merged task counts, Former Employees preserved & reclassifiable
+- [x] Simplified sidebar nav, legacy route compatibility, Quick QA permanently removed, neutral missing-image placeholders
+- [x] Strict public generation compatibility, incomplete-write fallback (`public/committed.json`), SHA-256 ETag invalidation on image changes, Free-plan deferred name refresh
+- [x] Hero extraction fixes (`HERO_LOGIC = 3` retry once without resetting valid heroes, header `<form>` boundary fix, `<img src="...">` boilerplate skip, `POST /api/fh/private/hero/restore`)
+- [x] Live read-only extractor check across 205 missing-image products in the 286-product public catalogue: **202 / 205 HERO-OK**; 20 / 20 markets across 11 named live products **HERO-OK**
+- [ ] Chromium browser suites (`e2e.mjs`, `e2e-232.mjs`, `e2e-233.mjs`) updated for 2.4.2 and **not run** (Playwright not installed in sandbox)
+
+## 2.4.1 — historical
 
 ## 2.4.1 — tested in this sandbox (mocks; NOT production R2)
 - `cd tests && node --test --test-concurrency=1 v241.test.mjs` → **4/4**

@@ -175,13 +175,13 @@ test("employee directory: known people listed even with zero tasks; historical a
   assert.equal(r.status, 200, r.text);
   const names = (g) => r.body.people.filter((p) => p.group === g).map((p) => p.name.toLowerCase());
   ["helmi", "qi saidi", "zul alif", "akhmal"].forEach((n) => assert.ok(names("known_marketer").some((x) => x.startsWith(n.split(" ")[0])), n));
-  ["hasnul", "iskandar", "nadeel", "farah", "arisya"].forEach((n) => assert.ok(names("known_website_team").includes(n), n));
+  ["hasnul", "adam iskandar", "nadeel", "farah", "arisha"].forEach((n) => assert.ok(names("known_website_team").includes(n), n));
   const hasnul = r.body.people.find((p) => p.name.toLowerCase() === "hasnul");
   assert.ok(hasnul.tasks > 0 && hasnul.ids.includes("77000003"), "matched by ClickUp user ID");
   const zero = r.body.people.find((p) => p.name.toLowerCase() === "nadeel");
   assert.equal(zero.tasks, 0, "shown with zero tasks");
   const hist = r.body.people.find((p) => /shahrul/i.test(p.name));
-  assert.ok(hist && hist.group === "other" && hist.employment === "unconfirmed", "never marked former without confirmation");
+  assert.ok(hist && hist.group === "other" && hist.employment === "former", "historical assignees organised under Former Employees");
   assert.ok(r.body.unassigned.native > 0 && r.body.unassigned.website > 0);
   assert.equal((await api(h, "/api/fh/private/people", "helmi@plnt.test")).status, 403);
   const alias = await api(h, "/api/fh/private/people", "admin@plnt.test", { method: "PUT", body: JSON.stringify({ id: "99999002", alias: "Shahrul (2025)", group: "marketer" }) });

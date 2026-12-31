@@ -1,28 +1,16 @@
 # PLNT FlipHub — project state
 
-_Last updated: 30 Dec 2026 — version **2.4.1** (completion and reliability). Prepared in a sandbox; deployment and production R2 verification are still pending. See `COMPLETION_2.4.1.md`._
-_No tokens, passwords, cookies or employee e-mails are stored in this repository._
+_Last updated: 30 Dec 2026 — version **2.4.2** (UX simplification, employee correction & hero recovery). Prepared in a sandbox; production deployment pending._
 
 ## Architecture (unchanged)
 - `integration/worker.js` — private Worker `plnt-fliphub-api` (Cloudflare Access, ClickUp GET-only, R2 `FLIPHUB_ASSETS`, cron every 5 minutes).
 - `integration/public-worker.js` + `wrangler.public.jsonc` + `public-portal/` — public Worker `plnt-fliphub-public` (no login, sanitised RUNNING catalogue only).
-- `frontend/` — employee app (HTML5, CSS3, vanilla JS). Quick QA was removed in 2.4.0.
-- `tests/` — mock harness (2.3.x suites), `real-landing-pages.mjs` (live landing-page check, 2.4.0).
-- `src/`, `package.json`, `next.config.ts` — Next.js release-package page only (not served by Cloudflare).
+- `frontend/` — simplified employee app (Overview, Websites with Grid + Table + Image Details + Compare Bar, Compare, ClickUp Tasks, Team, Settings, external Customer Portal link). Quick QA permanently removed.
+- `tests/` — 8 Node suites (`v231`, `v232`, `v233`, `v241`, `v242`, `worker.test`, `v23`, `free-plan.test` = 80/80 pass), `real-landing-pages.mjs`, Chromium suites (`e2e*.mjs`, updated for 2.4.2, require Playwright).
 
-## Verified where (2.4.0)
-| Area | Implemented | Tested locally | Tested against real landing pages | Needs production deployment |
-|---|---|---|---|---|
-| Hero extraction (`http://` upgrade, extraction decoupled from HTTPS verification) | yes | syntax, logic | 12 / 12 markets HERO-OK (7 products) | yes (private Worker) |
-| Quick QA removal and `/qa.html` redirect | yes | runtime load, routing | — | yes |
-| Customer Portal MY/SG switch, categories, grid | yes | syntax, logic | — | yes (public Worker) |
-| Stored-hero and publication URL comparison | yes | logic | — | yes |
-
-Full detail: `STABILISATION_2.4.0.md`.
-
-## Numbers
-- Not measured in this sandbox. Read them in **Integration** after deployment (ClickUp, HTTPS verification, hero processing, public publishing, scheduled processing).
-- Public catalogue observed on 30 Dec 2026 07:00 UTC (before 2.4.0): 124 published products, 43 with images, 81 without.
+## Live Public Observation (30 Dec 2026 13:55 UTC, before 2.4.2 deploy)
+- `https://plnt-fliphub-public.1603adam.workers.dev/api/public/catalogue`: **286** published RUNNING products (**81** with image, **205** without).
+- Live read-only extractor check across all **205** missing-image products using 2.4.2 `integration/worker.js`: **202 / 205 (98.5%) HERO-OK**; 2 empty JS-only shells without Luxana presets (`applegummy.ordersini.co`, `rempahayammaduop.ordersini.co`); 1 genuinely ambiguous 8-candidate page (`solatsempurna.grabsini.com`).
 
 ## Open items
-See `TODO.md`.
+See `TODO.md` and `SIMPLIFICATION_2.4.2.md`.

@@ -338,11 +338,11 @@
     };
   }
 
+  FH.mountDomainsPanel = mountDomains;
+  FH.mountNotificationsPanel = notificationsPanel;
   Object.assign(FH.pages = FH.pages || {}, {
     links: { title: "links.title", keepAlive: true, mount: mountLinks },
     "customer-view": { title: "cv.title", mount: mountCustomerView },
     domains: { title: "domains.title", roles: ["admin"], mount: mountDomains }
   });
-  /* 2.3.3: the Team page renders the directory itself (Marketers / Website Production / Other discovered). */
-  wrapWithPanel("dashboard", "top", notificationsPanel);
 })(window);

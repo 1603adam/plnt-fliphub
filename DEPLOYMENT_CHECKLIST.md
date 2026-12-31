@@ -1,4 +1,17 @@
-# Deployment Checklist — PLNT FlipHub 2.4.1
+# Deployment Checklist — PLNT FlipHub 2.4.2
+
+## 2.4.2 — what to deploy
+**Both Workers need a redeploy.** No new bindings, secrets or variables. Do not delete R2 objects or reset synchronisation. `PUBLIC_AUTO_PUBLISH` stays as it is.
+
+```bat
+cd /d C:\Users\1603a\plnt-fliphub
+git add -A
+git commit -m "PLNT FlipHub 2.4.2"
+git push origin main
+npx wrangler deploy --config wrangler.public.jsonc
+```
+
+## 2.4.1 — historical
 
 ## 2.4.1 — what to deploy
 **Both Workers need a redeploy.** No new bindings, secrets or variables. Do not delete R2 objects or reset synchronisation. `PUBLIC_AUTO_PUBLISH` stays as it is.

@@ -144,30 +144,29 @@ const ready = "window.FH && FH.data && FH.data.getState().loaded && document.que
   const marketStill = await p.evaluate(() => document.querySelector('[data-market-filter=""]').classList.contains("is-active"));
   check("clicking a row's More button opens the menu and leaves the global market filter untouched", menuOpen === 1 && marketStill);
   await p.keyboard.press("Escape");
-  // Compare: only eligible products in the dropdown
+  // Compare: only eligible built products in the dropdown
   await p.goto(url + "/compare.html"); await p.waitForSelector("#cmp-task", { timeout: 15000 });
-  const cmpOk = await p.evaluate(() => [...document.querySelectorAll("#cmp-task option")].every((o) => { const t = FH.data.getTaskById(o.value); return t && FH.eligibility.compareEligibility(t).ok && !/KILL|REQUEST|PLANNING|PENDING FORM/.test(t.status); }));
-  check("Compare dropdown lists only eligible RUNNING/READY products with two verified distinct websites", cmpOk);
-  check("Compare shows two equal panels (Malaysia / Singapore)", (await p.locator(".cmp2-panel").count()) === 2);
+  const cmpOk = await p.evaluate(() => [...document.querySelectorAll("#cmp-task option")].every((o) => { const t = FH.data.getTaskById(o.value); return t && FH.eligibility.compareItemEligible(t).ok && !/KILL|REQUEST|PLANNING|PENDING FORM/.test(t.status); }));
+  check("Compare dropdown lists only eligible built products", cmpOk);
+  check("Compare shows two equal panels by default", (await p.locator(".cmp2-panel").count()) === 2);
   // Quick QA was removed. A signed-in bookmark must land on the Website Directory, with no QA controls left.
   await p.goto(url + "/qa.html?id=legacy");
   await p.waitForFunction(() => /websites\.html/.test(location.pathname), null, { timeout: 15000 });
   check("signed-in Quick QA bookmark redirects to the Website Directory", /websites\.html/.test(p.url()));
   check("no Quick QA controls remain in the employee shell", (await p.locator("[data-qa-check], #qa-save, a[href*='qa.html']").count()) === 0);
-  // Asset Library: real statistics, coverage bar, filters, retry/choose actions
-  await p.goto(url + "/assets.html"); await p.waitForSelector(".al-bar", { timeout: 20000 });
-  const al = await p.evaluate(() => ({ pct: document.querySelector(".al-cov-pct").textContent, rows: document.querySelectorAll(".al-table tbody tr").length, retry: document.querySelectorAll("[data-al-retry]").length, tabs: document.querySelectorAll("[data-al-tab]").length }));
-  check("Asset Library shows coverage, categories and per-asset recovery actions", /\d+%/.test(al.pct) && al.rows > 0 && al.retry > 0 && al.tabs >= 6, JSON.stringify(al));
-  await p.click('[data-al-tab="missing"]'); await p.waitForTimeout(300);
-  check("Asset Library category filter (Missing) applies", (await p.locator(".al-table tbody tr, .empty").count()) >= 1);
+  // Legacy assets.html redirects to Websites image view; Settings Images tab exposes recovery summary
+  await p.goto(url + "/assets.html"); await p.waitForFunction(() => /websites\.html/.test(location.pathname), null, { timeout: 15000 });
+  check("legacy assets.html redirects to Websites image view", /websites\.html/.test(p.url()));
+  await p.goto(url + "/settings.html?tab=images"); await p.waitForSelector("[data-set-img], .metric", { timeout: 20000 });
+  check("Settings Images tab shows eligible product coverage and recovery controls", (await p.locator(".metric").count()) >= 4);
   // language + theme in the employee app
   await p.goto(url + "/dashboard.html"); await p.waitForFunction(ready);
   await p.click('#lang-slot [data-set-lang="bm"]'); await p.waitForTimeout(300);
-  check("employee app: Bahasa Melayu switch updates the dashboard", /Gambaran laman web|Perlu perhatian/.test(await p.textContent("[data-page-root=dashboard]")));
+  check("employee app: Bahasa Melayu switch updates Overview", /Produk Running|Laman web dikemas kini terkini/.test(await p.textContent("[data-page-root=dashboard]")));
   await p.click('#lang-slot [data-set-lang="en"]');
   await p.click("#theme-btn"); await p.click('[data-set-mode="dark"]'); await p.keyboard.press("Escape");
   check("employee app: dark mode applies", (await p.getAttribute("html", "data-color-mode")) === "dark");
-  check("dashboard: five sections with clickable statistics", (await p.locator(".dash-sec").count()) >= 5 && (await p.locator("a.dash-metric").count()) >= 4);
+  check("Overview: compact layout with 4 clickable summary cards", (await p.locator("a.dash-metric").count()) === 4);
   check("no JavaScript errors (employee run)", !log.some((x) => x.startsWith("PAGEERROR")), log.filter((x) => x.startsWith("PAGEERROR")).join(" | "));
   await c.close();
 }

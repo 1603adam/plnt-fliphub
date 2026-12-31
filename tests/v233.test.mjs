@@ -141,31 +141,36 @@ test("MY and SG with the same website share one stored hero (single download)", 
   assert.ok(both >= 2, "products checked: " + both);
 });
 
-test("identity: suggestions never merge automatically; a confirmed alias merges the Website Team portfolio", async () => {
+test("identity: canonical Website Team names (Adam Iskandar, Arisha) merge confirmed identities and keep unconfirmed names separate", async () => {
   const ctx = { window: {}, URL }; vm.createContext(ctx); vm.runInContext(fs.readFileSync(new URL("eligibility.js", JSDIR), "utf8"), ctx);
-  const E = ctx.window.FH.eligibility, K = ["Hasnul", "Iskandar", "Nadeel", "Farah", "Arisya"];
-  assert.equal(E.suggestIdentity("Adam Iskandar", K), "Iskandar");
-  assert.equal(E.suggestIdentity("ARISHA ZULFAH BINTI ABDUL RAZAK", K), "Arisya");
+  const E = ctx.window.FH.eligibility, K = ["Hasnul", "Adam Iskandar", "Nadeel", "Farah", "Arisha"];
+  assert.equal(E.canonicalTeamName("Iskandar"), "Adam Iskandar");
+  assert.equal(E.canonicalTeamName("Adam Iskandar"), "Adam Iskandar");
+  assert.equal(E.canonicalTeamName("Arisya"), "Arisha");
+  assert.equal(E.canonicalTeamName("ARISHA ZULFAH BINTI ABDUL RAZAK"), "Arisha");
+  assert.equal(E.suggestIdentity("Iskandar Zulkarnain", K), "Adam Iskandar");
+  assert.equal(E.suggestIdentity("Arishah", K), "Arisha");
   assert.equal(E.suggestIdentity("Farhana Ahmad", K), null);
   assert.equal(E.suggestIdentity("Nadia", K), null);
   const h = await fresh(120);
   const a = h.clickup.addTask("Alias Product One"); h.clickup.setField(a, "websiteAssignee", [{ id: 88000001, username: "Adam Iskandar", email: "88000001@example.test" }]);
   const b = h.clickup.addTask("Alias Product Two"); h.clickup.setField(b, "websiteAssignee", [{ id: 88000002, username: "ARISHA ZULFAH BINTI ABDUL RAZAK", email: "88000002@example.test" }]);
+  const c = h.clickup.addTask("Former Product Three"); h.clickup.setField(c, "websiteAssignee", [{ id: 88000003, username: "Zainal Abidin", email: "88000003@example.test" }]);
   await h.cron();
   let r = await api(h, "/api/fh/private/people", ADMIN);
   const find = (list, re) => list.find((p) => re.test(p.name || ""));
-  const adam = find(r.body.people, /adam iskandar/i), arisha = find(r.body.people, /arisha/i);
-  assert.equal(adam.group, "other"); assert.equal(adam.suggestion.alias, "Iskandar");
-  assert.equal(arisha.group, "other"); assert.equal(arisha.suggestion.alias, "Arisya");
-  assert.equal(r.body.people.find((p) => p.key === "t:iskandar").tasks, 0, "not merged before confirmation");
+  const adam = r.body.people.find((p) => p.key === "t:adamiskandar");
+  const arisha = r.body.people.find((p) => p.key === "t:arisha");
+  assert.equal(adam.name, "Adam Iskandar"); assert.equal(adam.group, "known_website_team"); assert.equal(adam.tasks, 1);
+  assert.equal(arisha.name, "Arisha"); assert.equal(arisha.group, "known_website_team"); assert.equal(arisha.tasks, 1);
+  assert.ok(!find(r.body.people.filter((p) => p.group === "other"), /adam iskandar|arisha|arisya/i), "confirmed current team never appears under Former Employees");
   assert.ok(!r.body.people.some((p) => p.group === "known_marketer" && /iskandar|arisha|arisya|hasnul|nadeel|farah/i.test(p.name)), "no website team member in the marketer group");
-  r = await api(h, "/api/fh/private/people", ADMIN, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: "88000001", alias: "Iskandar", group: "website_team" }) });
+  const zainal = find(r.body.people.filter((p) => p.group === "other"), /zainal/i);
+  assert.ok(zainal && zainal.employment === "former");
+  r = await api(h, "/api/fh/private/people", ADMIN, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: "88000003", alias: "Zainal", group: "website_team" }) });
   assert.equal(r.status, 200);
-  assert.equal(r.body.people.find((p) => p.key === "t:iskandar").tasks, 1, "confirmed alias merges the portfolio");
-  assert.ok(!find(r.body.people.filter((p) => p.group === "other"), /adam iskandar/i));
-  assert.equal(r.body.aliases["88000001"].alias, "Iskandar");
-  const isk = r.body.people.find((p) => p.key === "t:iskandar");
-  assert.ok("unique_websites" in isk && "built" in isk);
+  assert.equal(r.body.aliases["88000003"].alias, "Zainal");
+  assert.ok("unique_websites" in adam && "built" in adam);
 });
 
 test("Asset Library: eligible-only categories and separate product / market coverage are computed correctly", async () => {

@@ -12,7 +12,7 @@
       emptyTitle: "Our product catalogue is being refreshed", emptySub: "Please check back shortly.", foot: "Product websites catalogue for Malaysia & Singapore.",
       viewWebsite: "View Website", preview: "Preview", all: "All categories", shown: "{n} products", backCat: "Back to catalogue",
       notListed: "This product is not currently listed", notListedSub: "It may no longer be available right now. Browse our live catalogue.",
-      myShort: "Malaysia", sgShort: "Singapore", sortLabel: "Sort", sortImages: "Images first", sortAz: "A–Z", noImage: "Image coming soon", previewBlocked: "Preview cannot be shown here", previewBlockedSub: "This website does not allow embedded previews. Open the website to view it.", previewUnconfirmed: "Embedding is not confirmed. If the preview stays blank, open the website.", previewLoading: "Loading preview…" },
+      myShort: "Malaysia", sgShort: "Singapore", sortLabel: "Sort", sortImages: "Images first", sortAz: "A–Z", noImage: "No image", previewBlocked: "Preview cannot be shown here", previewBlockedSub: "This website does not allow embedded previews. Open the website to view it.", previewUnconfirmed: "Embedding is not confirmed. If the preview stays blank, open the website.", previewLoading: "Loading preview…" },
     bm: { brandSub: "Katalog Malaysia & Singapura", navCatalogue: "Katalog Produk", empAccess: "Akses pekerja",
       eyebrow: "Laman web produk rasmi", title: "Terokai Laman Web Produk Kami", subtitle: "Temui produk yang tersedia di Malaysia dan Singapura.",
       searchLabel: "Cari produk", searchPh: "Cari produk...", marketLabel: "Pasaran", allMarkets: "Semua pasaran",
@@ -20,7 +20,7 @@
       emptyTitle: "Katalog produk sedang dikemas kini", emptySub: "Sila semak semula tidak lama lagi.", foot: "Katalog laman web produk untuk Malaysia & Singapura.",
       viewWebsite: "Lihat Laman Web", preview: "Pratonton", all: "Semua kategori", shown: "{n} produk", backCat: "Kembali ke katalog",
       notListed: "Produk ini tidak disenaraikan buat masa ini", notListedSub: "Mungkin tidak tersedia buat masa ini. Lihat katalog kami.",
-      myShort: "Malaysia", sgShort: "Singapura", sortLabel: "Susun", sortImages: "Bergambar dahulu", sortAz: "A–Z", noImage: "Imej akan datang", previewBlocked: "Pratonton tidak dapat dipaparkan di sini", previewBlockedSub: "Laman web ini tidak membenarkan paparan terbenam. Buka laman web untuk melihatnya.", previewUnconfirmed: "Pembenaman tidak disahkan. Jika pratonton kosong, buka laman web.", previewLoading: "Memuatkan pratonton…" }
+      myShort: "Malaysia", sgShort: "Singapura", sortLabel: "Susun", sortImages: "Bergambar dahulu", sortAz: "A–Z", noImage: "Tiada imej", previewBlocked: "Pratonton tidak dapat dipaparkan di sini", previewBlockedSub: "Laman web ini tidak membenarkan paparan terbenam. Buka laman web untuk melihatnya.", previewUnconfirmed: "Pembenaman tidak disahkan. Jika pratonton kosong, buka laman web.", previewLoading: "Memuatkan pratonton…" }
   };
   function t(k) { return DICT[lang][k] || DICT.en[k] || k; }
   /* 2.4: ClickUp category names are kept as stored; Bahasa Melayu labels are shown when a translation exists (EN fallback). */
@@ -69,8 +69,9 @@
     grid.innerHTML = list.map(function (p) {
       var pick = pickUrl(p, market || "");
       var badges = (p.available || []).map(function (m) { return '<span class="pub-mkt">' + m + "</span>"; }).join("");
+      var imgSrc = "/i/" + encodeURIComponent(p.pid) + (p.iv ? "?v=" + encodeURIComponent(p.iv) : "");
       var media = p.image
-        ? '<img src="/i/' + encodeURIComponent(p.pid) + '" alt="' + esc(p.name) + '" loading="lazy" decoding="async" data-pub-img>'
+        ? '<img src="' + imgSrc + '" alt="' + esc(p.name) + '" loading="lazy" decoding="async" data-pub-img>'
         : '<div class="pub-ph" aria-hidden="true"><svg viewBox="0 0 64 64" width="46" height="46" fill="none"><path d="M18 46c0-18 14-28 30-28 0 18-10 30-28 30Z" fill="currentColor" opacity=".35"/><path d="M14 50c6-12 14-20 26-25" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span class="pub-ph-text">' + esc(t("noImage")) + "</span></div>";
       return '<article class="pub-card" data-pid="' + esc(p.pid) + '">' +
         '<a class="pub-media" href="' + esc(pick.url) + '" target="_blank" rel="noopener noreferrer">' + media + '<span class="pub-mkt-badges">' + badges + "</span></a>" +
@@ -187,7 +188,7 @@
       }).then(function (body) {
         if (!body) return false;
         var next = (body && Array.isArray(body.products)) ? body.products : [];
-        var sig = JSON.stringify(next.map(function (x) { return [x.pid, x.name, x.category, x.available, x.image, x.markets]; }));
+        var sig = JSON.stringify(next.map(function (x) { return [x.pid, x.name, x.category, x.available, x.image, x.iv || "", x.markets]; }));
         if (sig === window.__plntPubSig) return false;
         window.__plntPubSig = sig;
         products = next;
@@ -200,7 +201,7 @@
     fetch("/api/public/catalogue", { cache: "no-store", credentials: "omit" }).then(function (r) { lastEtag = r.headers.get("ETag") || ""; return r.json(); }).then(function (body) {
       products = (body && Array.isArray(body.products)) ? body.products : [];
       enabled = Boolean(body && body.enabled);
-      window.__plntPubSig = JSON.stringify(products.map(function (x) { return [x.pid, x.name, x.category, x.available, x.image, x.markets]; }));
+      window.__plntPubSig = JSON.stringify(products.map(function (x) { return [x.pid, x.name, x.category, x.available, x.image, x.iv || "", x.markets]; }));
       schedulePoll();
       if (isPreview) {
         var ps = new URLSearchParams(location.search);

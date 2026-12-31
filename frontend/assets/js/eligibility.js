@@ -1,28 +1,109 @@
-/* PLNT FlipHub 2.3.1 — one website eligibility policy for every page.
-   Websites, Website Links, Compare, Customer view and Asset Library all read these rules, so they cannot disagree.
-   Three independent axes are kept apart:
-     BUSINESS STATUS  — the original ClickUp status (name and colour are shown exactly as ClickUp defines them).
-     WEBSITE HEALTH   — verified reachability, HTTPS and embedding policy (from the verification record).
-     ASSET STATUS     — whether the original hero image is stored (from the hero record).
-   Pure functions only (no DOM), so they are unit-tested in Node (tests/eligibility.test.mjs).
-   Status lists are configurable through window.FLIPHUB_POLICY (any status name, normalised). */
+/* PLNT FlipHub 2.4.2 — shared website eligibility & canonical employee identity rules.
+   Every page (Overview, Websites, Compare, Tasks, Team, Settings) reads these rules so counts and filters match. */
 (function (window) {
   "use strict";
   var FH = (window.FH = window.FH || {});
 
   var POLICY = {
-    archived: ["KILL", "KILLED", "ARCHIVED"],           // hidden by default; never compared, published or extracted
-    unbuilt: ["REQUEST", "REQUESTED", "PLANNING", "IN PLANNING", "PENDING FORM", "PENDING_FORM", "TO DO", "TODO", "DRAFT"], // development-stage records
+    archived: ["KILL", "KILLED", "ARCHIVED"],
+    unbuilt: ["REQUEST", "REQUESTED", "PLANNING", "IN PLANNING", "PENDING FORM", "PENDING_FORM", "TO DO", "TODO", "DRAFT"],
     running: ["RUNNING"],
     ready: ["READY"],
-    paused: ["PAUSE", "PAUSED"],                         // internal only, lower extraction priority
-    compare: ["RUNNING", "READY"],                       // statuses allowed in Compare
+    paused: ["PAUSE", "PAUSED"],
+    compare: ["RUNNING", "READY"],
     heroEligible: ["RUNNING", "READY", "PAUSE", "COMPLETE"]
   };
   var override = window.FLIPHUB_POLICY || {};
   Object.keys(override).forEach(function (k) { if (POLICY[k] && Array.isArray(override[k])) POLICY[k] = override[k].map(normKey); });
 
-  /* Normalise a ClickUp status for comparison: trims, collapses separators and whitespace, upper-cases. */
+  var KNOWN_MARKETERS = [
+    { key: "helmi", name: "Helmi" },
+    { key: "qisaidi", name: "Qi Saidi" },
+    { key: "zulalif", name: "Zul Alif" },
+    { key: "akhmal", name: "Akhmal" }
+  ];
+
+  var WEBSITE_TEAM_CANONICAL = [
+    { key: "hasnul", name: "Hasnul", aliases: ["hasnul"] },
+    { key: "adamiskandar", name: "Adam Iskandar", aliases: ["adam iskandar", "iskandar"] },
+    { key: "nadeel", name: "Nadeel", aliases: ["nadeel"] },
+    { key: "farah", name: "Farah", aliases: ["farah"] },
+    { key: "arisha", name: "Arisha", aliases: ["arisha", "arisya", "arisha zulfah binti abdul razak", "arisha zulfah"] }
+  ];
+
+  function cleanPersonText(s) {
+    return String(s === null || s === undefined ? "" : s).split("|")[0].trim().replace(/\s+/g, " ").toLowerCase();
+  }
+  function canonicalTeamEntry(raw) {
+    var clean = cleanPersonText(raw);
+    if (!clean) return null;
+    var first = clean.split(" ")[0];
+    for (var i = 0; i < WEBSITE_TEAM_CANONICAL.length; i += 1) {
+      var m = WEBSITE_TEAM_CANONICAL[i];
+      if (m.aliases.indexOf(clean) >= 0 || m.aliases.indexOf(first) >= 0) return m;
+    }
+    return null;
+  }
+  function canonicalTeamName(raw) {
+    var m = canonicalTeamEntry(raw);
+    return m ? m.name : null;
+  }
+
+  /* Resolves a Website Assignee or aliased user into canonical team identity & display name. */
+  function resolveWebsitePerson(u, aliases) {
+    var id = u && u.id !== undefined && u.id !== null ? String(u.id) : "";
+    var rawName = (u && (u.name || u.username)) || id || "";
+    var al = id && aliases ? aliases[id] : null;
+    if (al && al.group === "other") {
+      return { key: "w:" + (id || cleanPersonText(rawName)), id: id, name: al.alias || rawName || "—", fullName: rawName, group: "other" };
+    }
+    if (al && al.group === "marketer") {
+      return { key: "w:" + (id || cleanPersonText(rawName)), id: id, name: al.alias || rawName || "—", fullName: rawName, group: "marketer" };
+    }
+    var target = al && al.group === "website_team" && al.alias ? al.alias : rawName;
+    var canon = canonicalTeamEntry(target) || canonicalTeamEntry(rawName);
+    if (canon) {
+      var full = cleanPersonText(rawName) !== cleanPersonText(canon.name) ? rawName : "";
+      return { key: "t:" + canon.key, id: id, name: canon.name, fullName: full, group: "website_team" };
+    }
+    if (al && al.group === "website_team") {
+      return { key: "w:" + (id || cleanPersonText(target)), id: id, name: al.alias || rawName || "—", fullName: rawName, group: "website_team" };
+    }
+    return { key: "w:" + (id || cleanPersonText(rawName)), id: id, name: rawName || "—", fullName: "", group: "other" };
+  }
+
+  function matchAssignee(task, filterValue, aliases) {
+    if (!filterValue) return true;
+    var web = task.website_assignees || [];
+    if (filterValue === "__none") return !web.length;
+    var want = String(filterValue);
+    var wantLower = want.toLowerCase();
+    for (var i = 0; i < web.length; i += 1) {
+      var u = web[i];
+      var res = resolveWebsitePerson(u, aliases);
+      if (res.key === want) return true;
+      if (u.id && String(u.id) === want) return true;
+      if (u.username && String(u.username) === want) return true;
+      if (cleanPersonText(res.name) === cleanPersonText(want)) return true;
+      if (want.indexOf("w:") === 0 && u.id && ("w:" + String(u.id)) === want) return true;
+      if (want.indexOf("t:") === 0 && cleanPersonText(res.name) === wantLower.slice(2)) return true;
+    }
+    // Native unmapped assignees explicitly aliased to website_team (or matching canonical team)
+    var unmapped = task.unmapped_assignees || [];
+    for (var j = 0; j < unmapped.length; j += 1) {
+      var ua = unmapped[j];
+      var al = ua.id && aliases ? aliases[String(ua.id)] : null;
+      if (al && al.group === "website_team") {
+        var ur = resolveWebsitePerson(ua, aliases);
+        if (ur.key === want || (ua.id && String(ua.id) === want)) return true;
+      } else if (!al || !al.group) {
+        var uc = canonicalTeamEntry(ua.name);
+        if (uc && ("t:" + uc.key) === want) return true;
+      }
+    }
+    return false;
+  }
+
   function normKey(s) { return String(s === null || s === undefined ? "" : s).trim().replace(/[\s_\-]+/g, " ").toUpperCase(); }
   function inList(list, s) { return list.indexOf(normKey(s)) >= 0; }
   function normPerson(v) { return String(v === null || v === undefined ? "" : v).trim().replace(/\s+/g, " ").toLowerCase(); }
@@ -41,8 +122,6 @@
     return (task.unmapped_assignees || []).some(function (a) { return normPerson(a.name) === p; });
   }
 
-  /* Returns: archived | unbuilt | running | ready | paused | other. Unknown or newly added ClickUp statuses are "other"
-     (treated as built and visible, but never compared unless listed in POLICY.compare). */
   function classify(status) {
     if (inList(POLICY.archived, status)) return "archived";
     if (inList(POLICY.unbuilt, status)) return "unbuilt";
@@ -56,7 +135,6 @@
   function hasAnyLink(task) { return marketAvailable(task, "MY") || marketAvailable(task, "SG"); }
   function marketUrl(task, m) { var mk = task.markets[m]; return mk ? (mk.secureUrl || mk.url || "") : ""; }
 
-  /* A market can be previewed only when its verified URL is embeddable and the embedding policy is not restricted. */
   function marketPreviewable(task, m) {
     var mk = task.markets && task.markets[m];
     if (!mk || !mk.available || !mk.secureUrl) return false;
@@ -64,7 +142,6 @@
     if (mk.verify && mk.verify.status && mk.verify.status !== "verified") return false;
     return classify(task.status) !== "archived";
   }
-  /* Preferred market first; fall back to the other market; null when neither is previewable. */
   function previewMarket(task, preferred) {
     var first = preferred === "SG" ? "SG" : "MY", second = first === "MY" ? "SG" : "MY";
     if (marketPreviewable(task, first)) return first;
@@ -78,10 +155,7 @@
     } catch (e) { return String(raw || "").trim().toLowerCase(); }
   }
 
-  /* Websites and Website Links default view: built, active records that have at least one link. */
   function isBuiltWebsite(task) { return isBuilt(task) && hasAnyLink(task); }
-  /* Best available hero for a product: the requested market first, then the other market (never another product).
-     Returns the market to display and whether it is a fallback the catalogue must label as such. */
   function heroMarketAvailable(task, m) {
     var mk = task.markets && task.markets[m];
     return Boolean(mk && mk.hero && mk.hero.state === "available" && (mk.hero.hero_url || mk.hero.thumb_url));
@@ -92,7 +166,8 @@
     if (heroMarketAvailable(task, other)) return { m: other, fallback: true };
     return { m: ask, fallback: false };
   }
-  /* Compare: status in POLICY.compare, both markets present, both verified and embeddable, distinct URLs. */
+
+  /* Single-product MY/SG comparison eligibility */
   function compareEligibility(task) {
     var reasons = [];
     if (classify(task.status) === "archived" || classify(task.status) === "unbuilt" || !inList(POLICY.compare, task.status)) reasons.push("status");
@@ -104,7 +179,16 @@
         normalizeUrl(marketUrl(task, "MY")) === normalizeUrl(marketUrl(task, "SG"))) reasons.push("duplicate-url");
     return { ok: reasons.length === 0, reasons: reasons };
   }
-  /* Hero extraction: eligible statuses only (REQUEST, PLANNING and KILL never enter the queue). */
+
+  /* Multi-website comparison eligibility: any built non-archived/non-unbuilt website with at least one embeddable market */
+  function compareItemEligible(task) {
+    var reasons = [];
+    if (!isBuilt(task)) reasons.push("status");
+    else if (!hasAnyLink(task)) reasons.push("missing-url");
+    else if (!marketPreviewable(task, "MY") && !marketPreviewable(task, "SG")) reasons.push("unavailable");
+    return { ok: reasons.length === 0, reasons: reasons };
+  }
+
   function heroEligibleStatus(status) { return inList(POLICY.heroEligible, status); }
 
   function editDistance(a, b) {
@@ -114,20 +198,33 @@
     for (i = 1; i <= m; i += 1) for (j = 1; j <= n; j += 1) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
     return d[m][n];
   }
-  /* Suggests a known name for a discovered ClickUp user ("Adam Iskandar" → "Iskandar", "ARISHA ZULFAH …" → "Arisya").
-     A suggestion only: the administrator confirms it; different people are never merged automatically. */
+
+  /* Suggests a canonical Website Team name for an unconfirmed name. Never merges unfamiliar people automatically. */
   function suggestIdentity(name, known) {
     var tokens = String(name || "").toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(function (x) { return x.length >= 3; });
-    for (var i = 0; i < (known || []).length; i += 1) {
-      var k = String(known[i]).toLowerCase();
-      for (var j = 0; j < tokens.length; j += 1) if (tokens[j] === k || (k.length >= 5 && tokens[j].length >= 5 && editDistance(tokens[j], k) <= 1)) return known[i];
+    var list = Array.isArray(known) && known.length ? known : WEBSITE_TEAM_CANONICAL.map(function (x) { return x.name; });
+    for (var i = 0; i < list.length; i += 1) {
+      var raw = String(list[i]);
+      var label = canonicalTeamName(raw) || raw;
+      var kTokens = cleanPersonText(label).split(" ").filter(function (x) { return x.length >= 3; });
+      for (var tIdx = 0; tIdx < kTokens.length; tIdx += 1) {
+        var k = kTokens[tIdx];
+        for (var j = 0; j < tokens.length; j += 1) {
+          if (tokens[j] === k || (k.length >= 5 && tokens[j].length >= 5 && editDistance(tokens[j], k) <= 1)) return label;
+        }
+      }
     }
     return null;
   }
+
   FH.eligibility = {
-    POLICY: POLICY, normKey: normKey, classify: classify, isBuilt: isBuilt, marketAvailable: marketAvailable,
+    POLICY: POLICY, KNOWN_MARKETERS: KNOWN_MARKETERS, WEBSITE_TEAM_CANONICAL: WEBSITE_TEAM_CANONICAL,
+    cleanPersonText: cleanPersonText, canonicalTeamEntry: canonicalTeamEntry, canonicalTeamName: canonicalTeamName,
+    resolveWebsitePerson: resolveWebsitePerson, matchAssignee: matchAssignee,
+    normKey: normKey, classify: classify, isBuilt: isBuilt, marketAvailable: marketAvailable,
     hasAnyLink: hasAnyLink, marketPreviewable: marketPreviewable, previewMarket: previewMarket,
     normalizeUrl: normalizeUrl, isBuiltWebsite: isBuiltWebsite, bestHeroMarket: bestHeroMarket,
-    compareEligibility: compareEligibility, heroEligibleStatus: heroEligibleStatus, matchMarketer: matchMarketer, suggestIdentity: suggestIdentity
+    compareEligibility: compareEligibility, compareItemEligible: compareItemEligible,
+    heroEligibleStatus: heroEligibleStatus, matchMarketer: matchMarketer, suggestIdentity: suggestIdentity
   };
 })(window);

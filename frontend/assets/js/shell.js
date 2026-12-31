@@ -1,32 +1,54 @@
-/* PLNT FlipHub 2.2 — shared employee application shell.
-   One shell for every employee page: History API routing between the physical HTML pages (URLs unchanged),
-   keep-alive pages (Dashboard ⇄ Websites does not refetch data or reload live previews), compact sync indicator,
-   immediate language switching and revoked-session handling. The server still authorizes every page load and API call. */
+/* PLNT FlipHub 2.4.2 — simplified shared employee application shell.
+   History API routing, keep-alive pages, compact collapsible sidebar, sync indicator,
+   immediate language switching, legacy bookmark redirects, and revoked-session handling. */
 (function (window) {
   "use strict";
   var FH = (window.FH = window.FH || {});
   var U = FH.util;
+  var CFG = window.FLIPHUB_CONFIG || {};
   function t(key, vars) { return FH.i18n.t(key, vars); }
   function esc(v) { return U.escapeHtml(v); }
   var ALL = ["admin", "marketer", "website_team"];
+  var PORTAL_URL = CFG.publicPortalUrl || "https://plnt-fliphub-public.1603adam.workers.dev/";
+
   var ROUTES = {
     "/": "gallery", "/index.html": "gallery", "/dashboard.html": "dashboard", "/websites.html": "websites", "/tasks.html": "tasks",
     "/task-details.html": "task-details", "/team.html": "team", "/compare.html": "compare", "/preview.html": "preview",
     "/resources.html": "resources", "/settings.html": "settings", "/integration.html": "integration", "/assets.html": "assets",
     "/links.html": "links", "/customer-view.html": "customer-view", "/domains.html": "domains"
   };
+  var LEGACY_REDIRECTS = {
+    assets: { page: "websites", query: { images: "1" }, roles: ["admin"] },
+    links: { page: "websites", query: { view: "compact" }, roles: ALL },
+    integration: { page: "settings", query: { tab: "sync" }, roles: ["admin"] },
+    domains: { page: "settings", query: { tab: "domains" }, roles: ["admin"] },
+    resources: { page: "settings", query: { tab: "general" }, roles: ALL },
+    "customer-view": { external: PORTAL_URL, roles: ALL }
+  };
   var PATHS = { gallery: "index.html", dashboard: "dashboard.html", websites: "websites.html", tasks: "tasks.html", "task-details": "task-details.html", team: "team.html", compare: "compare.html", preview: "preview.html", resources: "resources.html", settings: "settings.html", integration: "integration.html", assets: "assets.html", links: "links.html", "customer-view": "customer-view.html", domains: "domains.html" };
+
   var NAV = [
-    { label: "nav.group.workspace", items: [["dashboard", "home"], ["websites", "globe"], ["compare", "columns"]] },
-    { label: "nav.group.management", items: [["tasks", "layers", "nav.clickupTasks"], ["links", "link"], ["team", "users"], ["assets", "image"]] },
-    { label: "nav.group.tools", items: [["customer-view", "eye"], ["resources", "briefcase"]] },
-    { label: "nav.group.admin", admin: true, items: [["domains", "shield"], ["integration", "plug"], ["settings", "settings"]] }
+    { label: "nav.group.workspace", items: [
+      { id: "dashboard", icon: "home", label: "page.dashboard" },
+      { id: "websites", icon: "globe", label: "page.websites" },
+      { id: "compare", icon: "columns", label: "nav.compare" },
+      { id: "tasks", icon: "layers", label: "nav.clickupTasks" },
+      { id: "team", icon: "users", label: "page.team" }
+    ]},
+    { label: "nav.group.admin", items: [
+      { id: "settings", icon: "settings", label: "page.settings" }
+    ]},
+    { label: "nav.group.external", items: [
+      { id: "portal", icon: "external", label: "nav.customerPortal", href: PORTAL_URL, external: true }
+    ]}
   ];
-  var ACTIVE_NAV = { "task-details": "tasks", preview: "websites", gallery: "" };
+  var ACTIVE_NAV = { "task-details": "tasks", preview: "websites", gallery: "websites" };
   var pages = FH.pages = FH.pages || {};
-  var shell = { user: null, app: null, current: null, cache: Object.create(null), syncTimer: null, unsub: null };
+  var shell = { user: null, app: null, current: null, cache: Object.create(null), syncTimer: null, unsub: null, collapsed: false };
 
   function roleOk(page) {
+    var redir = LEGACY_REDIRECTS[page];
+    if (redir) return Boolean(shell.user && (redir.roles || ALL).indexOf(shell.user.role) >= 0);
     var def = pages[page];
     return Boolean(def && shell.user && (def.roles || ALL).indexOf(shell.user.role) >= 0);
   }
@@ -35,7 +57,7 @@
     try { url = new URL(href, window.location.href); } catch (e) { return null; }
     if (url.origin !== window.location.origin) return null;
     var page = ROUTES[url.pathname];
-    if (!page || !pages[page]) return null;
+    if (!page || (!pages[page] && !LEGACY_REDIRECTS[page])) return null;
     return { page: page, url: url, params: url.searchParams };
   }
   function titleFor(page) { var def = pages[page]; return def ? t(def.title) : "FlipHub"; }
@@ -43,20 +65,28 @@
   /* ---------------- chrome ---------------- */
   function navHtml(active) {
     var admin = shell.user.role === "admin";
-    var html = NAV.map(function (group) {
-      if (group.admin && !admin) return "";
-      return '<div class="nav-group"><div class="nav-group-label">' + esc(t(group.label)) + "</div>" + group.items.map(function (item) {
-        if (!pages[item[0]] || !roleOk(item[0])) return "";
-        return '<a class="side-link' + (active === item[0] ? " is-active" : "") + '" href="' + PATHS[item[0]] + '" data-nav="' + item[0] + '"' + (active === item[0] ? ' aria-current="page"' : "") + ">" + U.icon(item[1], "icon-sm") + "<span>" + esc(t(item[2] || pages[item[0]].title)) + "</span></a>";
-      }).join("") + "</div>";
+    return NAV.map(function (group) {
+      var groupLabel = group.label === "nav.group.admin" && !admin ? "nav.group.preferences" : group.label;
+      var inner = group.items.map(function (item) {
+        if (item.external) {
+          return '<a class="side-link" href="' + esc(item.href) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t(item.label)) + '">' + U.icon(item.icon, "icon-sm") + "<span>" + esc(t(item.label)) + "</span></a>";
+        }
+        if (!pages[item.id] || !roleOk(item.id)) return "";
+        var isAct = active === item.id;
+        return '<a class="side-link' + (isAct ? " is-active" : "") + '" href="' + PATHS[item.id] + '" data-nav="' + item.id + '" title="' + esc(t(item.label)) + '"' + (isAct ? ' aria-current="page"' : "") + ">" + U.icon(item.icon, "icon-sm") + "<span>" + esc(t(item.label)) + "</span></a>";
+      }).join("");
+      return inner ? '<div class="nav-group"><div class="nav-group-label">' + esc(t(groupLabel)) + "</div>" + inner + "</div>" : "";
     }).join("");
-    if (!admin) html += '<div class="nav-group"><a class="side-link' + (active === "settings" ? " is-active" : "") + '" href="settings.html" data-nav="settings">' + U.icon("settings", "icon-sm") + "<span>" + esc(t("page.settings")) + "</span></a></div>";
-    return html;
+  }
+  function applyCollapsed() {
+    var el = shell.app && shell.app.querySelector(".app-shell");
+    if (el) el.classList.toggle("is-collapsed", Boolean(shell.collapsed));
   }
   function renderChrome() {
     var user = shell.user;
-    shell.app.innerHTML = '<div class="app-shell"><div class="side-backdrop" id="side-backdrop"></div>' +
-      '<aside class="sidebar" id="sidebar" aria-label="' + esc(t("nav.menu")) + '"><div class="sidebar-head">' + FH.app.brandHtml("index.html") + '<button type="button" class="icon-btn side-close" id="side-close" aria-label="' + esc(t("common.close")) + '">' + U.icon("x", "icon-sm") + "</button></div>" +
+    shell.collapsed = FH.storage.read("fliphub.sidebarCollapsed") === "1";
+    shell.app.innerHTML = '<div class="app-shell' + (shell.collapsed ? " is-collapsed" : "") + '"><div class="side-backdrop" id="side-backdrop"></div>' +
+      '<aside class="sidebar" id="sidebar" aria-label="' + esc(t("nav.menu")) + '"><div class="sidebar-head">' + FH.app.brandHtml("dashboard.html") + '<button type="button" class="icon-btn side-collapse" id="side-collapse" title="' + esc(t("nav.collapse")) + '" aria-label="' + esc(t("nav.collapse")) + '">' + U.icon("chevronLeft", "icon-sm") + '</button><button type="button" class="icon-btn side-close" id="side-close" aria-label="' + esc(t("common.close")) + '">' + U.icon("x", "icon-sm") + "</button></div>" +
       '<nav class="sidebar-nav" id="sidebar-nav"></nav>' +
       '<div class="sidebar-foot"><div class="user-chip"><span class="avatar">' + esc(U.initials(user.name)) + '</span><span class="min-w-0"><strong class="truncate">' + esc(user.name) + '</strong><span class="truncate t-meta">' + esc(FH.auth.roleLabel(user.role)) + '</span></span><button type="button" class="icon-btn" id="side-logout" title="' + esc(t("login.logout")) + '" aria-label="' + esc(t("login.logout")) + '">' + U.icon("logout", "icon-sm") + "</button></div></div></aside>" +
       '<div class="main"><header class="topbar"><div class="topbar-left"><button type="button" class="icon-btn menu-btn" id="menu-btn" aria-label="' + esc(t("nav.menu")) + '">' + U.icon("menu", "icon-sm") + '</button><h1 class="topbar-title truncate" id="topbar-title"></h1></div>' +
@@ -66,6 +96,7 @@
     function side(open) { sidebar.classList.toggle("is-open", open); backdrop.classList.toggle("is-open", open); }
     shell.app.querySelector("#menu-btn").onclick = function () { side(true); };
     shell.app.querySelector("#side-close").onclick = function () { side(false); };
+    shell.app.querySelector("#side-collapse").onclick = function () { shell.collapsed = !shell.collapsed; FH.storage.write("fliphub.sidebarCollapsed", shell.collapsed ? "1" : "0"); applyCollapsed(); };
     backdrop.onclick = function () { side(false); };
     shell.closeSidebar = function () { side(false); };
     shell.app.querySelector("#side-logout").onclick = FH.auth.signOut;
@@ -84,7 +115,7 @@
     document.title = titleFor(page) + " — PLNT FlipHub";
   }
 
-  /* ---------------- sync indicator: only meaningful states, never "live" when stale ---------------- */
+  /* ---------------- sync indicator ---------------- */
   function renderSync() {
     var el = shell.app && shell.app.querySelector("#sync");
     if (!el) return;
@@ -141,8 +172,17 @@
     opts = opts || {};
     U.closeMenu(); U.closeModal();
     if (shell.closeSidebar) shell.closeSidebar();
-    var page = route.page, def = pages[page];
+    var page = route.page;
     if (!roleOk(page)) { hideCurrent(); renderForbidden(); updateChrome(page); return; }
+    var redir = LEGACY_REDIRECTS[page];
+    if (redir) {
+      if (redir.external) { window.location.replace(redir.external); return; }
+      var q = Object.assign({}, redir.query || {});
+      if (route.params) route.params.forEach(function (v, k) { if (!q[k]) q[k] = v; });
+      navigate(U.buildUrl(PATHS[redir.page] || "websites.html", q), { replace: true });
+      return;
+    }
+    var def = pages[page];
     var cached = shell.cache[page];
     if (shell.current && shell.current.page === page && cached) {
       if (cached.instance.onShow) cached.instance.onShow(route.params, { sameRoute: true });
@@ -219,6 +259,8 @@
     var slot = shell.app.querySelector("#lang-slot"); if (slot) slot.innerHTML = FH.app.languageButtons();
     var pop = shell.app.querySelector("#theme-pop"); if (pop) pop.innerHTML = FH.theme.renderPanelHtml();
     shell.app.querySelector("#menu-btn").setAttribute("aria-label", t("nav.menu"));
+    var colBtn = shell.app.querySelector("#side-collapse");
+    if (colBtn) { colBtn.setAttribute("title", t("nav.collapse")); colBtn.setAttribute("aria-label", t("nav.collapse")); }
     var foot = shell.app.querySelector(".user-chip .t-meta"); if (foot) foot.textContent = FH.auth.roleLabel(shell.user.role);
     if (shell.current) updateChrome(shell.current.page);
     renderSync();
@@ -267,7 +309,6 @@
     var route = routeFor(window.location.href) || { page: page, params: U.params(), url: new URL(window.location.href) };
     if (opts.page) route.page = opts.page;
     show(route);
-    // Lightweight version polling keeps the indicator current even on pages that do not need the full list.
     if (!dataStarted) FH.data.watch().catch(function () {});
   }
 
