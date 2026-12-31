@@ -28,3 +28,18 @@ landing HTML from `form.luxana.app/api/order-forms/slug/<host>`, builder image s
 
 `measure.mjs` reproduces the before/after timing and request counts (ClickUp latency is simulated, default 600 ms per call).
 These are local/mocked tests: they do not prove the live Cloudflare deployment. See ../TESTING_CHECKLIST.md and RESULTS-2.3.md.
+
+## 2.5.0 corrected release — suites added
+
+- `npm run test:v251` and `npm run test:v251:hero` — Node behavioural suites (included in `npm run test:all`).
+  `--test-force-exit` is used because the Node test runner otherwise keeps the process alive after the last assertion.
+- `npm run test:browser:251` — **real Chromium** end-to-end suite (`e2e-251.mjs`). It starts the real private Worker,
+  the real public Worker and the real frontend against mock ClickUp / mock Cloudflare Access identities, drives the UI with
+  clicks (filters, Task Details, edit/cancel/save, unsaved-edit guard, task creation with a double click, the full hero-image
+  modal, preview, compare, portfolios, themes, language, Settings bulk recovery, the public catalogue and broken-image
+  recovery) and writes screenshots to `E2E_SHOTS` (default `/tmp/shots`). It never touches production.
+  Requirements: `npm i playwright` (a dev dependency of this folder) and `npx playwright install chromium`. On a host that
+  lacks Chromium's system libraries and has no root, unpack the missing `.deb` libraries into a folder and set
+  `LD_LIBRARY_PATH` to it.
+- `e2e.mjs`, `e2e-232.mjs` and `e2e-233.mjs` are legacy browser suites written for earlier UI revisions (for example they
+  look for a `data-view="visual"` toggle that no longer exists). They are kept, unchanged, and are not part of `test:all`.

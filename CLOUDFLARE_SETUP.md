@@ -138,3 +138,12 @@ No new secrets/bindings/DB are required. Existing Worker names, R2 bucket and Ac
 - `CLICKUP_WRITE_ROLES` — optional comma-separated allowlist of roles (`admin`, `marketer`, `website_team`), default `admin`. Future roles remain read-only unless explicitly enabled here.
 - `CLICKUP_TASK_TYPE_ID` — optional numeric ClickUp custom task type. When unset, the private Worker discovers it from the first task in the configured List (fallback `0` = Task).
 The public Worker remains read-only and receives no ClickUp credentials. Activity records are stored in R2 `state/activity.json` (last 200, field names only).
+
+## Enabling administrator ClickUp writes (2.5.0 corrected)
+Writes are **off** until you decide otherwise; nothing else needs to change.
+1. Confirm the `CLICKUP_API_TOKEN` secret belongs to a ClickUp user allowed to edit the List `901815189131`.
+2. On `plnt-fliphub-api` → Settings → Variables and Secrets add `CLICKUP_WRITE_ENABLED = 1` (kept by `keep_vars`).
+3. Leave `CLICKUP_WRITE_ROLES` **unset**. Unset means administrator only. Only the Cloudflare Access email mapped to `role: "admin"` in `FLIPHUB_EMPLOYEE_ROLES` can edit or create tasks.
+4. Open a Task Details page → **Edit Details**; change a field on a task you are happy to modify; Save; confirm the change in ClickUp and in Settings → Sync → Activity.
+5. Extra roles are explicit: `CLICKUP_WRITE_ROLES = admin,website_team`. An invalid value (for example a typo) now allows **nobody**; it never widens access. Former employees shown in portfolios never receive access from being displayed.
+To switch writes off again, delete `CLICKUP_WRITE_ENABLED`.

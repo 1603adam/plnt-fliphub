@@ -173,12 +173,13 @@ export default {
           obj = await b.get(entry.prev);
           fallback = "previous";
         }
-        if (!obj && validKey(entry && entry.alt) && entry.alt !== pid) {
-          const other = pub.images[entry.alt];
-          if (other && validKey(other.key)) {
-            obj = await b.get(other.key);
-            if (obj) { servedEntry = other; fallback = "cross-market"; }
-          }
+        /* 2.5.0 (corrected): cross-market fallback now resolves through the manifest's SAME-PRODUCT alternate
+           object key (`altKey`, written by the private Worker for the other market of this very task).
+           The previous pid-based indirection (`entry.alt`) is deliberately no longer honoured: it could only
+           ever point at a different product, and one product's artwork must never be served for another. */
+        if (!obj && validKey(entry && entry.altKey)) {
+          obj = await b.get(entry.altKey);
+          if (obj) fallback = "cross-market";
         }
         if (!obj) return json({ ok: false, code: "NOT_FOUND" }, 404);
         if (fallback === "previous") servedEntry = Object.assign({}, entry, { ct: (obj.httpMetadata && obj.httpMetadata.contentType) || "image/webp" });

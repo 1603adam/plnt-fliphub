@@ -25,7 +25,11 @@ function loadMatches() {
   const ctx = {
     URL, FH: { eligibility: loadEligibility() },
     U: { statusKey: (s) => String(s || "").trim().toUpperCase() },
-    M: { isMine: (task, user) => (task.marketers || []).some((m) => m.key === user.key) }
+    M: {
+      isMine: (task, user) => (task.marketers || []).some((m) => m.key === user.key),
+      // Mirrors the real helper in dashboard.js so availability filters can be exercised here.
+      links: (task) => (task.markets.MY.available ? 1 : 0) + (task.markets.SG.available ? 1 : 0)
+    }
   };
   vm.createContext(ctx);
   vm.runInContext(src.slice(start, end), ctx);
@@ -75,24 +79,37 @@ test("policy: statuses are normalised (case, whitespace, separators) and unknown
   assert.equal(E.isBuilt({ status: "PAUSE" }), true, "PAUSE stays visible internally");
 });
 
-test("Websites default: built active only (KILL and REQUEST/PLANNING hidden), no MY/SG selection needed", () => {
+test("Websites default (2.5.0): every relevant non-killed record, no MY/SG selection needed", () => {
   const m = loadMatches();
-  assert.equal(ids(DATA.filter((t) => m(t, F({}), null, "websites"))), "A,B,F,G,H,I,J");
+  // All Statuses now includes unfinished work (REQUEST / PLANNING / PENDING FORM); only KILL stays hidden.
+  assert.equal(ids(DATA.filter((t) => m(t, F({}), null, "websites"))), "A,B,D,E,F,G,H,I,J");
+  assert.ok(!DATA.filter((t) => m(t, F({}), null, "websites")).some((t) => t.id === "C"), "KILL is hidden by default");
+  assert.equal(ids(DATA.filter((t) => m(t, F({ status: "KILL" }), null, "websites"))), "C", "selecting Kill reveals killed products");
+  assert.equal(ids(DATA.filter((t) => m(t, F({ includeKilled: true }), null, "websites"))), "A,B,C,D,E,F,G,H,I,J", "Include killed reveals every record");
+  // A real, non-synthetic filter still narrows correctly: only records that actually have a website URL.
+  assert.equal(ids(DATA.filter((t) => m(t, F({ availability: "url" }), null, "websites"))), "A,B,D,F,G,H,I,J");
+  assert.equal(ids(DATA.filter((t) => m(t, F({ availability: "missing" }), null, "websites"))), "E", "a record with no URL is reported, not hidden");
 });
 
-test("Marketer filter: All Markets returns every built product of that marketer (multi-marketer tasks included)", () => {
+test("Marketer filter: All Markets returns every product of that marketer (multi-marketer tasks included)", () => {
   const m = loadMatches();
-  assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "helmi" }), null, "websites"))), "A,H");
+  // Marketer matching uses the verified stable identity, so nothing disappears when a display name differs.
+  assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "helmi" }), null, "websites"))), "A,D,H");
   assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "akhmal" }), null, "websites"))), "G,H");
-  assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "zul" }), null, "websites"))), "F");
+  assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "zul" }), null, "websites"))), "E,F");
   assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "qi" }), null, "websites"))), "B,J");
+  // Combining the marketer filter with a real availability filter narrows correctly (E has no URL yet).
+  assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "helmi", availability: "url" }), null, "websites"))), "A,D,H");
+  assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "zul", availability: "url" }), null, "websites"))), "F");
 });
 
 test("Marketer filter with MY only / SG only narrows to products available in that market", () => {
   const m = loadMatches();
-  assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "helmi", market: "MY" }), null, "websites"))), "A,H");
+  assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "helmi", market: "MY" }), null, "websites"))), "A,D,H");
   assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "helmi", market: "SG" }), null, "websites"))), "H");
   assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "qi", market: "MY" }), null, "websites"))), "J");
+  // Combining marketer + market + a real status still narrows correctly (no filter swallows the others).
+  assert.equal(ids(DATA.filter((t) => m(t, F({ marketer: "helmi", market: "MY", status: "RUNNING" }), null, "websites"))), "A,H");
 });
 
 test("Unassigned and unmapped special filters work", () => {

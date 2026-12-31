@@ -32,7 +32,10 @@
     retry: { key: "ph.noImage", icon: "image", cls: "is-neutral" },
     review: { key: "ph.unavailable", icon: "image", cls: "is-off" },
     unavailable: { key: "ph.unavailable", icon: "image", cls: "is-off" },
-    not_applicable: { key: "hero.notApplicable", icon: "package", cls: "is-na" }
+    not_applicable: { key: "hero.notApplicable", icon: "package", cls: "is-na" },
+    /* 2.5.0: an archived/killed product whose genuine artwork is still stored. The image is preserved and shown,
+       labelled as archived. It is deliberately NOT counted as live hero coverage. */
+    stored: { key: "hero.stored", icon: "package", cls: "is-na" }
   };
   function heroState(task, m) { var mk = market(task, m); return mk && mk.hero ? mk.hero : { state: "not_applicable" }; }
   function heroStateMeta(state) { return HERO_STATE[state] || HERO_STATE.not_applicable; }
@@ -70,7 +73,7 @@
   function heroThumbHtml(task, m) {
     var pick = bestHero(task, m), h = pick.hero, src = pick.src;
     var meta = task ? contextMeta(task, h.state) : heroStateMeta(h.state);
-    if (h.state === "available" && src) return '<span class="thumb" title="' + esc(pick.fallback ? t("hero.altMarketTip") : "") + '"><img src="' + esc(src) + '" alt="" loading="lazy" decoding="async" data-hero-img data-hero-market="' + esc(pick.market) + '"></span>';
+    if ((h.state === "available" || h.state === "stored") && src) return '<span class="thumb' + (h.state === "stored" ? " is-stored" : "") + '" title="' + esc(h.state === "stored" ? t("hero.storedTip") : (pick.fallback ? t("hero.altMarketTip") : "")) + '"><img src="' + esc(src) + '" alt="" loading="lazy" decoding="async" data-hero-img data-hero-market="' + esc(pick.market) + '"></span>';
     return '<span class="thumb thumb-ph ' + meta.cls + '" title="' + esc(t(meta.key)) + '">' + U.icon(meta.icon, "icon-sm") + "</span>";
   }
   document.addEventListener("error", function (e) {

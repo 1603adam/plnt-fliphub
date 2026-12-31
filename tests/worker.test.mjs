@@ -368,7 +368,15 @@ test("hero images import automatically into R2; ambiguous pages need review; KIL
   const run = h.clickup.tasks.find((x) => x.id === t.id);
   h.clickup.touch(run, { status: { status: "KILL", color: "#dc2626", type: "closed" } });
   advance(5 * 60000); await h.cron();
-  assert.equal(byId((await snapshot(h)).view, t.id).markets.MY.hero.state, "not_applicable");
+  /* 2.5.0 (corrected): archiving a product must NOT discard its genuine artwork. A killed product that still has a
+     stored hero reports "stored" (preserved, shown as archived, excluded from live coverage); a killed product that
+     never had one still reports "not_applicable". The previous expectation ("not_applicable" for both) described the
+     pre-2.5.0 behaviour where a preserved image was hidden. */
+  const killedView = (await snapshot(h)).view;
+  assert.equal(byId(killedView, t.id).markets.MY.hero.state, "stored", "preserved artwork on an archived product");
+  assert.ok(byId(killedView, t.id).markets.MY.hero.hero_url, "preserved artwork is still served");
+  const killedNoHero = killedView.tasks.find((x) => x.status === "KILL" && x.id !== t.id && x.markets.MY && x.markets.MY.available);
+  if (killedNoHero) assert.equal(killedNoHero.markets.MY.hero.state, "not_applicable", "archived without artwork stays not_applicable");
   h.clickup.touch(run, { status: { status: "RUNNING", color: "#16a34a", type: "custom" } });
   advance(5 * 60000); await h.cron();
   assert.equal(byId((await snapshot(h)).view, t.id).markets.MY.hero.state, "available", "restored without re-download");

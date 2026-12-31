@@ -670,3 +670,15 @@ tbody tr:hover { background: var(--hover); }
 .td-add-menu .select { width: 100%; }
 .pf-person-card.is-error { border-color: var(--st-kill); }
 @media (max-width: 700px) { .td-inline-btn { position: static; margin-top: 4px; } .d-card .g-foot { flex-wrap: wrap; } .pf-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pf-project-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* 2.5.0 (corrected): semantic status pills. Tinted background, readable ink and a small dot - never a saturated card. */
+.status-pill[class*="st-"] { color: var(--pill-ink, var(--text)); background: var(--pill-bg, color-mix(in srgb, var(--c) 13%, var(--surface))); border-color: var(--pill-bd, color-mix(in srgb, var(--c) 38%, var(--surface))); }
+.status-pill.st-new { --c: var(--st-new); --pill-ink: var(--st-new-ink); --pill-bg: var(--st-new-bg); --pill-bd: var(--st-new-bd); }
+.status-pill.st-planning { --c: var(--st-planning); --pill-ink: var(--st-planning-ink); --pill-bg: var(--st-planning-bg); --pill-bd: var(--st-planning-bd); }
+.status-pill.st-request { --c: var(--st-request); --pill-ink: var(--st-request-ink); --pill-bg: var(--st-request-bg); --pill-bd: var(--st-request-bd); }
+.status-pill.st-pending { --c: var(--st-pending); --pill-ink: var(--st-pending-ink); --pill-bg: var(--st-pending-bg); --pill-bd: var(--st-pending-bd); }
+.status-pill.st-ready { --c: var(--st-ready); --pill-ink: var(--st-ready-ink); --pill-bg: var(--st-ready-bg); --pill-bd: var(--st-ready-bd); }
+.status-pill.st-running { --c: var(--st-running); --pill-ink: var(--st-running-ink); --pill-bg: var(--st-running-bg); --pill-bd: var(--st-running-bd); }
+.status-pill.st-pause { --c: var(--st-pause); --pill-ink: var(--st-pause-ink); --pill-bg: var(--st-pause-bg); --pill-bd: var(--st-pause-bd); }
+.status-pill.st-kill { --c: var(--st-kill); --pill-ink: var(--st-kill-ink); --pill-bg: var(--st-kill-bg); --pill-bd: var(--st-kill-bd); }
+.status-pill.st-complete { --c: var(--st-complete); --pill-ink: var(--st-complete-ink); --pill-bg: var(--st-complete-bg); --pill-bd: var(--st-complete-bd); }

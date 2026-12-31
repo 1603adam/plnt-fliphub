@@ -86,10 +86,16 @@
       return s;
     }
     function metric(label, value, foot, cls) { return '<div class="metric pf-metric ' + (cls || "") + '"><span class="metric-label">' + esc(label) + '</span><span class="metric-value">' + esc(value) + "</span>" + (foot ? '<span class="metric-foot">' + esc(foot) + "</span>" : "") + "</div>"; }
-    function projectRow(t) {
-      var E = FH.eligibility, bm = E.bestHeroMarket(t, "MY").m, pv = E.previewMarket ? E.previewMarket(t, bm) : null;
-      return '<article class="pf-project"><a class="pf-project-media" href="' + esc(U.buildUrl("task-details.html", { id: t.id, market: bm })) + '">' + P.heroThumbHtml(t, bm) + '</a><div class="pf-project-b"><a class="pf-project-name" href="' + esc(U.buildUrl("task-details.html", { id: t.id, market: bm })) + '">' + esc(t.name) + '</a><div class="row-xs row-wrap">' + M.status(t) + '<span class="t-meta">' + esc([t.sku, t.niche].filter(Boolean).join(" · ")) + "</span></div>" +
-        '<div class="row-xs row-wrap">' + (pv ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(t.id, pv)) + '">' + esc(t("nav.preview")) + "</a>" : "") + '<a class="btn btn-xs btn-secondary" href="' + esc(U.buildUrl("task-details.html", { id: t.id, market: bm })) + '">' + esc(t("common.details")) + "</a></div></div></article>";
+    /* 2.5.0 (corrected) — ROOT CAUSE of the broken employee portfolios.
+       The task parameter used to be named "t", which shadowed this module's translation helper t(key, vars).
+       projectRow() calls t("nav.preview") and t("common.details"), so it threw "TypeError: t is not a function"
+       for EVERY portfolio that contained at least one project. Portfolios with zero projects rendered normally,
+       which is why the failure looked intermittent ("clicking employee cards sometimes failed"). The parameter is
+       now named "task" and must never be renamed back to "t". */
+    function projectRow(task) {
+      var E = FH.eligibility, bm = E.bestHeroMarket(task, "MY").m, pv = E.previewMarket ? E.previewMarket(task, bm) : null;
+      return '<article class="pf-project"><a class="pf-project-media" href="' + esc(U.buildUrl("task-details.html", { id: task.id, market: bm })) + '">' + P.heroThumbHtml(task, bm) + '</a><div class="pf-project-b"><a class="pf-project-name" href="' + esc(U.buildUrl("task-details.html", { id: task.id, market: bm })) + '">' + esc(task.name) + '</a><div class="row-xs row-wrap">' + M.status(task) + '<span class="t-meta">' + esc([task.sku, task.niche].filter(Boolean).join(" · ")) + "</span></div>" +
+        '<div class="row-xs row-wrap">' + (pv ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, pv)) + '">' + esc(t("nav.preview")) + "</a>" : "") + '<a class="btn btn-xs btn-secondary" href="' + esc(U.buildUrl("task-details.html", { id: task.id, market: bm })) + '">' + esc(t("common.details")) + "</a></div></div></article>";
     }
     function profileHtml(pp) {
       var E = FH.eligibility, s = statsFor(pp), tasks = pp.tasks.slice().sort(function (a, b) { return b.updatedMs - a.updatedMs; });
@@ -232,7 +238,7 @@
     function action(name, fn, okKey) {
       st.busy = name; render();
       fn().then(function (res) {
-        U.toast(okKey ? t(okKey, { n: res && res.reset !== undefined ? res.reset : "" }) : t("common.saved"), "ok");
+        U.toast(typeof okKey === "function" ? okKey(res) : (okKey ? t(okKey, { n: res && res.reset !== undefined ? res.reset : "" }) : t("common.saved")), "ok");
         setTimeout(loadAdminTab, 2000);
         setTimeout(function () { FH.data.checkVersion(); }, 3500);
       }).catch(function (err) {
@@ -471,7 +477,11 @@
       if (e.target.closest("#a-full")) { action("a-full", function () { return FH.data.admin.sync("full"); }, "admin.started"); return; }
       if (e.target.closest("#a-queues")) { action("a-queues", function () { return FH.data.admin.sync("queues"); }, "admin.started"); return; }
       if (e.target.closest("#a-retry-v")) { action("a-retry-v", function () { return FH.data.admin.retry("verification"); }, "admin.retried"); return; }
-      if (e.target.closest("#a-bulk-recover")) { action("a-bulk-recover", function () { return FH.data.admin.bulkRecoverHeroes("missing_and_failed", 30); }, "imgdiag.bulkStarted"); return; }
+      if (e.target.closest("#a-bulk-recover")) { action("a-bulk-recover", function () { return FH.data.admin.bulkRecoverHeroes("missing_and_failed", 30); }, function (res) {
+          /* Report what really happened: a bulk pass is resumable and is never presented as finished early. */
+          res = res || {};
+          return t("imgdiag.bulkProgress", { queued: res.newlyQueued || 0, already: res.alreadyQueued || 0, valid: res.alreadyValid || 0, remaining: res.remaining || 0 }) + (res.complete ? " " + t("imgdiag.bulkComplete") : "");
+        }); return; }
       if (e.target.closest("#a-retry-h")) { action("a-retry-h", function () { return FH.data.admin.retry("hero"); }, "admin.retried"); return; }
       if (e.target.closest("#a-export") && st.library) {
         U.downloadJSON("fliphub-r2-hero-manifest.json", { generatedAt: new Date().toISOString(), imagesConfigured: st.library.imagesConfigured, stats: st.library.stats || null, assets: st.library.assets || [] });

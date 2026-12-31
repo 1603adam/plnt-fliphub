@@ -1744,6 +1744,7 @@ function extractHeroCandidates(html, baseUrl, env) {
     if (looksOfferPoster && !heroSlot && !sectionHero) score -= 4;
     if (offerSection) score -= 12;
     if (belowBoundary) score -= 8;
+    if (/(^|[\W_])(footer|sidebar|widget|checkout|order-?form|cta|bottom)([\W_]|$)/i.test(fileName)) score -= 8;
     if (w && h && (w / h > 3.2 || w / h < 0.3)) score -= 4;
     addCandidate(src, { label: slot ? `slot ${slot}` : `${safeText(attrs.alt || attrs.class, 60) || "img"} · image`, score, kind: "img", width: w && w > 2 ? w : null, height: h && h > 2 ? h : null, heroSlot, slot: slot || null, heroSection: sectionHero, firstScreen });
   }
@@ -1758,7 +1759,7 @@ function extractHeroCandidates(html, baseUrl, env) {
     if (bgCount >= 12) break;
     const around = html.slice(Math.max(0, m.index - 200), m.index);
     const bgFirst = boundary > contentStart && m.index < boundary && (m.index - contentStart) / (boundary - contentStart) <= 0.4;
-    if (/hero|banner|masthead/i.test(around)) { bgCount += 1; addCandidate(m[2], { label: "hero background image", score: 9 + (bgFirst ? 3 : 0), kind: "background", heroSection: true, firstScreen: bgFirst }); continue; }
+    if (/hero|banner|masthead/i.test(around) && !/(^|[\W_])(pattern|texture|overlay|noise|divider|shape|dots)([\W_]|$)/i.test(String(m[2]).split("/").pop())) { bgCount += 1; addCandidate(m[2], { label: "hero background image", score: 13 + (bgFirst ? 3 : 0), kind: "background", heroSection: true, firstScreen: bgFirst }); continue; }
     if (EXCLUDE_ANY.test(m[2]) || EXCLUDE_CONTEXT.test(around.slice(-80))) continue;
     bgCount += 1; addCandidate(m[2], { label: "CSS background image", score: 3 + (bgFirst ? 3 : 0), kind: "background", firstScreen: bgFirst });
   }
@@ -1983,7 +1984,43 @@ async function loadIndex(bucket, key, tick, env) {
   return decodeIndex(read.data, key === KEYS.heroIndex ? "hero" : "verify", env || (tick && tick.env) || {});
 }
 function indexCommitCost(tick, key) { return ((tick && tick.indexKb && tick.indexKb[key]) || 20) * (COST.parsePerKB + COST.stringifyPerKB) + 0.1; }
-async function commitIndex(bucket, key, changes, env, memIndex) {
+/* 2.5.0 (corrected): HERO WRITE SAFETY.
+   heroPhase reads the index, then spends seconds fetching a landing page and downloading images before it commits.
+   During that window an administrator may select, upload or confirm a hero, another isolate may finish an import for
+   the same product, or the website URL may change. The old commit wrote its result unconditionally, so a stale
+   automatic result silently replaced newer valid data (including a manual override).
+   Every automatic result is now committed against the entry it was computed from, inside the same etag-conditional
+   R2 update that writes it, and is discarded when a newer write has happened in between. */
+function heroStamp(e, k) {
+  if (!e) return "";
+  const d = decodeH(encodeH(e, k), k) || {};
+  return [d.state, d.key, d.source_url, d.hash, d.updated_at, d.website_url, heroIsManual(d) ? 1 : 0].join("|");
+}
+function heroStaleWrite(cur, snap, next, k) {
+  if (!cur) return false;                                    // nothing stored yet: write
+  if (next && heroIsManual(next)) return false;              // an administrator action always wins
+  if (heroIsManual(cur) && !heroIsManual(snap)) return true; // a manual choice arrived meanwhile: never override it automatically
+  if (heroStamp(cur, k) === heroStamp(snap, k)) return false; // unchanged since we read it: safe to write
+  // Someone else wrote the entry after we read it.
+  if (cur.state === "available" && (!next || next.state !== "available")) return true;   // never trade a valid hero for a failure computed from older data
+  if (cur.state === "available" && next && next.state === "available" && cur.key !== next.key) {
+    return (Date.parse(cur.updated_at || 0) || 0) >= (Date.parse(next.updated_at || 0) || 0);  // out-of-order completion: keep the newer image
+  }
+  return false;
+}
+/* A valid hero is carried across a website URL change for the SAME task (same product) while the new URL is being
+   revalidated, but only for a bounded time, so an outdated image is never served indefinitely. */
+function heroCarryOk(e, now) {
+  if (!e || e.state !== "available" || !e.key) return false;
+  const at = Date.parse(e.updated_at || e.last_success_at || e.checked_at || 0) || 0;
+  return (now || Date.now()) - at <= 14 * 86400000;
+}
+function heroUsableFor(e, url) {
+  if (!e || e.state !== "available" || !e.key) return false;
+  if (sameWebsite(e.website_url, url)) return true;
+  return Boolean(e.last_known_good) && heroCarryOk(e);
+}
+async function commitIndex(bucket, key, changes, env, memIndex, guards, onSkip) {
   const keys = Object.keys(changes);
   if (!keys.length) return null;
   const hero = key === KEYS.heroIndex;
@@ -1991,7 +2028,16 @@ async function commitIndex(bucket, key, changes, env, memIndex) {
   const stored = await updateJson(bucket, key, () => ({ version: "0", entries: {} }), (idx) => {
     idx.entries = idx.entries || {};
     if (idx.schema !== 3) { for (const k in idx.entries) idx.entries[k] = enc(k, idx.entries[k]); idx.schema = 3; }  // upgrade a 2.2 index
-    keys.forEach((k) => { if (changes[k] === null) delete idx.entries[k]; else idx.entries[k] = enc(k, changes[k]); });
+    let wrote = 0;
+    keys.forEach((k) => {
+      if (guards && hero && Object.prototype.hasOwnProperty.call(guards, k)) {
+        const cur = idx.entries[k] ? decodeH(idx.entries[k], k) : null;
+        if (heroStaleWrite(cur, guards[k], changes[k], k)) { if (onSkip) onSkip(k); return; }
+      }
+      wrote += 1;
+      if (changes[k] === null) delete idx.entries[k]; else idx.entries[k] = enc(k, changes[k]);
+    });
+    if (!wrote) return false;     // every change was stale: leave the stored index (and its etag) untouched
     idx.version = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     idx.updatedAt = new Date().toISOString();
     return true;
@@ -2293,7 +2339,12 @@ function heroWeak(e) { return Boolean(e && e.state === "available" && !heroIsMan
 function heroDue(entry, url, now, env) {
   if (!entry) return true;
   if (entry.retry_requested) return true;
-  if (entry.website_url && !sameWebsite(entry.website_url, url)) return true;
+  if (entry.website_url && !sameWebsite(entry.website_url, url)) {
+    /* 2.5.0 (corrected): a changed website URL is retried at once, but afterwards it follows its persisted backoff.
+       Previously it returned true on every tick, so one persistently failing new URL was retried every five minutes
+       forever and could crowd out the rest of the queue. */
+    return entry.next_attempt_at ? Date.parse(entry.next_attempt_at) <= now : true;
+  }
   // Older extraction (before HTTP-image upgrade and the HTTPS-queue decoupling) left recoverable failures. One retry, then normal backoff.
   if ((entry.logic || 0) < HERO_LOGIC && entry.state !== "available" && !heroIsManual(entry)) return true;
   if (entry.state === "available") {
@@ -2380,6 +2431,13 @@ async function heroPhase(tick) {
   if (!limit && due.length && tick.limits.heroBatch > 0 && fetchesLeft(tick) >= 4 && storageLeft(tick) >= 12 && (!Number.isFinite(byCpu) || byCpu >= 1)) limit = 1;
   // MY and SG pointing at the very same website: import once in this batch and share the stored file with the other market.
   const orderedDue = due.slice();
+  /* 2.5.0: fairness slot. On the free profile the batch can be 1-2 items, so the existing oldest-item rotation (which
+     needs 3+) never ran and a long RUNNING backlog starved READY / PAUSE products. Every fourth run one slot goes to
+     the best READY/PAUSE/other-built item. */
+  if (limit >= 1 && limit < 3 && orderedDue.length > limit && (((tick.meta && tick.meta.queueTurn) || 0) % 4) === 3) {
+    const alt = orderedDue.findIndex((x, i) => i >= limit && x.cls >= 3 && x.cls <= 5);
+    if (alt >= limit) orderedDue[limit - 1] = orderedDue[alt];
+  }
   if (limit >= 3 && orderedDue.length > limit) {
     let oldestIdx = limit;
     for (let i = limit + 1; i < orderedDue.length; i += 1) {
@@ -2410,6 +2468,8 @@ async function heroPhase(tick) {
     const keepImage = prev && prev.state === "available" && prev.key ? prev : null;
     const manualOld = item.entry && item.entry.state === "available" && item.entry.key && heroIsManual(item.entry) ? item.entry : null;
     const attempts = prev && prev.state !== "available" ? prev.attempts || 0 : 0;
+    // Same task, new website URL: the last valid hero stays available while the new URL is revalidated (bounded).
+    const carryOld = item.entry && !sameSite && item.entry.state === "available" && item.entry.key && !heroIsManual(item.entry) && heroCarryOk(item.entry, now) ? item.entry : null;
     const stamp = new Date().toISOString();
     const sharedSite = !manualOld && !keepImage && !item.repair ? siteHero.get(websiteKey(item.url)) : null;
     if (sharedSite) {
@@ -2474,7 +2534,8 @@ async function heroPhase(tick) {
           stored.confidence = conf; stored.assessed_at = stamp; stored.suspect = false; stored.manual = false; stored.retry_requested = false;
         }
         stored.landing_url = page.baseUrl; stored.markup_source = page.source; stored.slot = choice.pick.slot || null;
-        if (keepImage && keepImage.key && keepImage.key !== stored.key) { stored.previous_key = keepImage.key; replaced += 1; }
+        const lkg = keepImage || carryOld;
+        if (lkg && lkg.key && lkg.key !== stored.key) { stored.previous_key = lkg.key; replaced += 1; }
         changes[key] = stored;
         return;
       }
@@ -2486,6 +2547,11 @@ async function heroPhase(tick) {
         return;
       }
       const nextAttempts = attempts + 1;
+      if (carryOld) {
+        // The new URL produced no confident hero yet: keep the previous valid image and back off, instead of dropping it.
+        changes[key] = Object.assign({}, carryOld, { checked_at: stamp, assessed_at: stamp, last_known_good: true, last_error: choice.decision === "none" ? "NO_CANDIDATES" : "LOW_CONFIDENCE", last_error_at: stamp, retry_requested: false, attempts: (carryOld.attempts || 0) + 1, next_attempt_at: new Date(Date.now() + HERO_RETRY_MS[Math.min(carryOld.attempts || 0, HERO_RETRY_MS.length - 1)]).toISOString() });
+        return;
+      }
       const reason = choice.decision === "none" ? (page.empty ? (looksClientRendered(page.html || "") ? "CLIENT_RENDERED" : "PAGE_DATA_EMPTY") : "NO_CANDIDATES") : choice.decision === "auto" ? "LOW_CONFIDENCE" : "AMBIGUOUS";
       const exhausted = nextAttempts >= 2;
       changes[key] = {
@@ -2496,6 +2562,12 @@ async function heroPhase(tick) {
     } catch (err) {
       const code = err instanceof WorkerError ? err.code : "IMPORT_FAILED";
       const retryAfterMs = err && typeof err.retryAfterMs === "number" ? err.retryAfterMs : 0;
+      if (!keepImage && !manualOld && carryOld) {
+        const cAttempts = (carryOld.attempts || 0) + 1;
+        const cBackoff = Math.max(HERO_RETRY_MS[Math.min(cAttempts - 1, HERO_RETRY_MS.length - 1)], retryAfterMs);
+        changes[key] = Object.assign({}, carryOld, { checked_at: stamp, assessed_at: stamp, last_known_good: true, last_error: code, last_error_at: stamp, retry_requested: false, attempts: cAttempts, next_attempt_at: new Date(Date.now() + cBackoff).toISOString() });
+        return;
+      }
       const keep = keepImage || manualOld;
       if (keep) { changes[key] = Object.assign({}, keep, { checked_at: stamp, assessed_at: stamp, last_known_good: true, last_error: code, last_error_at: stamp, retry_requested: false }); return; }
       const nextAttempts = attempts + 1;
@@ -2528,7 +2600,13 @@ async function heroPhase(tick) {
     if (c) delete c.candidates;
   }
   for (const ck of Object.keys(changes)) if (changes[ck] && typeof changes[ck] === "object") changes[ck].logic = HERO_LOGIC;
-  const committed = await commitIndex(bucket, KEYS.heroIndex, changes, env, index);
+  // Commit each automatic result against the entry it was computed from (see heroStaleWrite above).
+  const guards = {};
+  for (const b of batch) guards[b.task.id + "::" + b.market] = b.entry || null;
+  for (const d of dups) guards[d.item.task.id + "::" + d.item.market] = d.item.entry || null;
+  let stale = 0;
+  const committed = await commitIndex(bucket, KEYS.heroIndex, changes, env, index, guards, () => { stale += 1; });
+  if (stale) tick.result.heroStaleDiscarded = stale;
   if (committed) tick.hIndex = committed;
   await renewLock(bucket, tick.lock);
 }
@@ -3029,13 +3107,18 @@ async function publicPhase(tick, opts) {
     const pid = await publicPid(t.id);
     createdByPid[pid] = nm[2] || null;
     const heM = hIndex.entries && hIndex.entries[`${t.id}::MY`], heS = hIndex.entries && hIndex.entries[`${t.id}::SG`];
-    const okM = heM && heM.state === "available" && heM.key && sameWebsite(heM.website_url, t.my_link);
-    const okS = heS && heS.state === "available" && heS.key && sameWebsite(heS.website_url, t.sg_link);
+    const okM = heroUsableFor(heM, t.my_link);
+    const okS = heroUsableFor(heS, t.sg_link);
     const use = okM ? heM : okS ? heS : null;
     if (use) {
       const imgEntry = { key: use.key, ct: use.content_type || (use.format === "png" ? "image/png" : use.format === "jpg" ? "image/jpeg" : use.format === "avif" ? "image/avif" : "image/webp"), hash: use.hash ? String(use.hash).slice(0, 8) : undefined };
       if (use.previous_key) imgEntry.prev = use.previous_key;
       if (use.thumb_key) imgEntry.thumb = use.thumb_key;
+      /* 2.5.0 (corrected): SAME-PRODUCT cross-market fallback. The other market of this very task is offered as an
+         alternate object key, so a missing R2 object or a market-specific gap still shows genuine artwork of the
+         same product. Another product artwork is never used as a fallback. */
+      const altEntry = use === heM ? (okS ? heS : null) : (use === heS ? (okM ? heM : null) : null);
+      if (altEntry && altEntry.key && altEntry.key !== use.key) { imgEntry.altKey = altEntry.key; imgEntry.altMarket = use === heM ? "SG" : "MY"; }
       images[pid] = imgEntry;
     }
     const markets = {};
@@ -3045,19 +3128,11 @@ async function publicPhase(tick, opts) {
     });
     products.push({ pid, name: nm[0], category: nm[1] || "", markets, available: Object.keys(markets), image: Boolean(use), heroMarket: use ? (use === heM ? "MY" : "SG") : null });
   }
-  // Same-product cross-market fallback hints in the private public-images manifest only (opaque public PIDs).
-  const visiblePids = new Set(products.map((p) => p.pid));
-  for (const p of products) {
-    if (!p.image || !images[p.pid]) continue;
-    if (p.available.length === 2) {
-      for (const otherPid of Object.keys(images)) {
-        if (otherPid !== p.pid && visiblePids.has(otherPid)) {
-          const otherProd = products.find((q) => q.pid === otherPid);
-          if (otherProd && !otherProd.image) { images[otherPid].alt = p.pid; break; }
-        }
-      }
-    }
-  }
+  /* 2.5.0 (corrected): the previous cross-market hint block could never execute — it iterated the pids that
+     already had an image and then required the target product to have none, which is contradictory, so
+     images[pid].alt was never written and no cross-market fallback ever reached the public portal. It is
+     replaced by the same-product altKey written above. The cross-product pid indirection is also no longer
+     honoured by the public Worker, because one product artwork must never be served for another product. */
   spend(tick, running.length * 0.004 + products.length * 0.003);
   products.sort((a, b) => a.name.localeCompare(b.name));
   // 2.5.0: genuine recently-added PID order (ClickUp date_created), kept out of each sanitized product object.
@@ -3149,33 +3224,60 @@ async function handleHeroBulkRecover(request, env, ctx) {
   const index = await loadHeroIndex(bucket, null);
   const items = (links && Array.isArray(links.items)) ? linkTasks(links) : [];
   const eligible = heroEligible(env);
-  const targets = [];
+  /* 2.5.0 (corrected): a deterministic order plus a PERSISTED cursor. The previous version rescanned from the first
+     record on every call and re-queued the same first group each time, so repeated presses never reached the rest of
+     the catalogue, and verify_r2 issued an unbounded number of R2 head requests in one invocation. */
+  const rank = (st) => (st === "RUNNING" ? 0 : st === "READY" ? 1 : st === "PAUSE" ? 2 : 3);
+  const pairs = [];
+  let deferred = 0;
   for (const task of items) {
     if (!eligible.has(normStatus(task.status)) || isUnbuiltStatus(task.status)) continue;
     for (const market of ["MY", "SG"]) {
       const url = marketUrl(task, market);
-      if (!url || domainStateOf(url, env) !== "approved") continue;
-      const key = `${task.id}::${market}`;
-      const entry = index.entries ? index.entries[key] : null;
-      if (entry && heroIsManual(entry)) continue;
-      if (mode === "failed_only") {
-        if (entry && (entry.state === "unavailable" || entry.state === "review" || (entry.state === "pending" && (entry.attempts || 0) > 0))) targets.push({ key, taskId: task.id, market, taskName: task.name, reason: entry.reason || entry.state });
-      } else if (mode === "verify_r2") {
-        if (entry && entry.state === "available" && entry.key) {
-          let head = null;
-          try { head = await bucket.head(entry.key); } catch (err) {}
-          if (!head) targets.push({ key, taskId: task.id, market, taskName: task.name, reason: "MISSING_R2_OBJECT" });
-          if (targets.length >= limit) break;
-        }
-      } else {
-        const avail = Boolean(entry && entry.state === "available" && entry.key && sameWebsite(entry.website_url, url));
-        const stale = Boolean(entry && entry.state === "importing" && (!entry.claimed_at || Date.now() - Date.parse(entry.claimed_at) > 10 * 60000));
-        if (!avail || stale) targets.push({ key, taskId: task.id, market, taskName: task.name, reason: stale ? "STALE_JOB" : (entry && entry.reason) || "MISSING_OR_FAILED" });
-      }
-      if (targets.length >= limit) break;
+      if (!url) continue;
+      if (domainStateOf(url, env) !== "approved") { deferred += 1; continue; }
+      pairs.push({ task, market, url, key: task.id + "::" + market, rank: rank(normStatus(task.status)) });
     }
-    if (targets.length >= limit) break;
   }
+  const cur = (p) => p.rank + "|" + p.key;
+  pairs.sort((a, b) => (cur(a) < cur(b) ? -1 : cur(a) > cur(b) ? 1 : 0));
+  const prio = (await readJson(bucket, KEYS.priority)).data || {};
+  const after = body.restart === true ? "" : String((prio.bulkCursor && prio.bulkCursor[mode]) || "");
+  let startIdx = after ? pairs.findIndex((p) => cur(p) > after) : 0;
+  const resumed = startIdx > 0;
+  if (startIdx < 0) startIdx = 0;   // the previous pass reached the end: start a new pass
+  const maxInspect = mode === "verify_r2" ? 40 : 800;
+  const targets = [];
+  const stats = { inspected: 0, alreadyValid: 0, alreadyQueued: 0, skippedManual: 0, notApplicable: 0 };
+  let pos = startIdx, last = after;
+  while (pos < pairs.length && stats.inspected < maxInspect && targets.length < limit) {
+    const p = pairs[pos]; pos += 1; stats.inspected += 1; last = cur(p);
+    const entry = index.entries ? index.entries[p.key] : null;
+    if (entry && heroIsManual(entry)) { stats.skippedManual += 1; continue; }
+    const queued = Boolean(entry && entry.retry_requested);
+    const t = { key: p.key, taskId: p.task.id, market: p.market, taskName: p.task.name };
+    if (mode === "failed_only") {
+      const failing = entry && (entry.state === "unavailable" || entry.state === "review" || (entry.state === "pending" && (entry.attempts || 0) > 0));
+      if (!failing) { stats.notApplicable += 1; continue; }
+      if (queued) { stats.alreadyQueued += 1; continue; }
+      t.reason = entry.reason || "FAILED"; targets.push(t);
+    } else if (mode === "verify_r2") {
+      if (!(entry && entry.state === "available" && entry.key)) { stats.notApplicable += 1; continue; }
+      let head = null;
+      try { head = await bucket.head(entry.key); } catch (err) {}
+      if (head) { stats.alreadyValid += 1; continue; }
+      if (queued) { stats.alreadyQueued += 1; continue; }
+      t.reason = "MISSING_R2_OBJECT"; targets.push(t);
+    } else {
+      const avail = Boolean(entry && entry.state === "available" && entry.key && sameWebsite(entry.website_url, p.url));
+      const stale = Boolean(entry && entry.state === "importing" && (!entry.claimed_at || Date.now() - Date.parse(entry.claimed_at) > 10 * 60000));
+      if (avail && !stale) { stats.alreadyValid += 1; continue; }
+      if (queued && !stale) { stats.alreadyQueued += 1; continue; }
+      t.reason = stale ? "STALE_JOB" : (entry && entry.reason) || "MISSING_OR_FAILED"; targets.push(t);
+    }
+  }
+  const complete = pos >= pairs.length;
+  const remaining = Math.max(0, pairs.length - pos);
   if (targets.length) {
     await updateJson(bucket, KEYS.heroIndex, () => ({ version: "0", entries: {} }), (idx) => {
       idx.entries = idx.entries || {};
@@ -3194,20 +3296,33 @@ async function handleHeroBulkRecover(request, env, ctx) {
       idx.version = Date.now().toString(36);
       return true;
     });
-    await updateJson(bucket, KEYS.priority, () => ({ items: [], repair: [] }), (doc) => {
-      const now = Date.now();
-      const existing = (doc.repair || []).filter((x) => now - x.at < 24 * 3600000);
-      const seen = new Set(existing.map((x) => x.key));
-      for (const item of targets) { if (!seen.has(item.key)) { existing.push({ key: item.key, at: now }); seen.add(item.key); } }
-      doc.repair = existing.slice(-80);
-      return true;
-    });
-    await appendActivity(env, { kind: "hero.bulk_recovery", actor: { name: user.name, email: user.email, role: user.role }, taskId: null, taskName: `Bulk recovery (${mode})`, fields: targets.slice(0, 20).map((x) => x.key), changes: [{ field: "queued", previousValue: null, newValue: String(targets.length) }], result: "success" });
+  }
+  await updateJson(bucket, KEYS.priority, () => ({ items: [], repair: [] }), (doc) => {
+    const now = Date.now();
+    const existing = (doc.repair || []).filter((x) => now - x.at < 24 * 3600000);
+    const seen = new Set(existing.map((x) => x.key));
+    for (const item of targets) { if (!seen.has(item.key)) { existing.push({ key: item.key, at: now }); seen.add(item.key); } }
+    doc.repair = existing.slice(-80);
+    doc.bulkCursor = Object.assign({}, doc.bulkCursor || {}, { [mode]: complete ? "" : last });
+    doc.bulkAt = new Date(now).toISOString();
+    return true;
+  });
+  if (targets.length) {
+    await appendActivity(env, { kind: "hero.bulk_recovery", actor: { name: user.name, email: user.email, role: user.role }, taskId: null, taskName: "Bulk recovery (" + mode + ")", fields: targets.slice(0, 20).map((x) => x.key), changes: [], result: "queued" });
     memoClear();
     const job = runTick(env, { source: "admin-hero-bulk-recover", queuesOnly: true });
     if (ctx && ctx.waitUntil) ctx.waitUntil(job.catch(() => {}));
   }
-  return json({ success: true, mode, queued: targets.length, items: targets }, 202);
+  const every = syncIntervalMs(env);
+  return json({
+    success: true, mode, queued: targets.length, newlyQueued: targets.length,
+    alreadyQueued: stats.alreadyQueued, alreadyValid: stats.alreadyValid, skipped: stats.skippedManual,
+    notApplicable: stats.notApplicable, deferred, inspected: stats.inspected, total: pairs.length, remaining,
+    complete, resumed, nextCursor: complete ? null : last,
+    note: complete ? "This pass has inspected every eligible product. The scheduled background run keeps processing the queue by itself." : "Partial pass: press again to continue from the saved position, or leave it - the scheduled background run keeps processing the queue by itself.",
+    nextScheduledRun: new Date(Math.ceil(Date.now() / every) * every).toISOString(),
+    items: targets
+  }, 202);
 }
 async function handleHeroConfirm(request, env, ctx) {
   const user = await authed(request, env, ["admin", "website_team"]);
@@ -3320,11 +3435,16 @@ const WEBSITE_TEAM_WRITE_FIELDS = new Set(["my_link", "sg_link", "website_assign
 const MARKETER_WRITE_FIELDS = new Set(["my_link", "sg_link", "niche", "product_cost", "remarks", "content_brief", "tiktok_link", "shopee_link", "request_sample", "description", "launch_date", "unit_price", "contact_email", "contact_phone", "campaign_labels"]);
 const WRITE_CUSTOM_KEYS = new Set(["my_link", "sg_link", "sku", "website_assignee", "product_cost", "state_status", "niche", "total_variants", "tiktok_link", "remarks", "pixel_order_form", "html_order_form", "request_sample", "shopee_link", "content_brief", "launch_date", "unit_price", "contact_email", "contact_phone", "campaign_labels"]);
 function clickupWriteEnabled(env) { return /^(1|true|yes|on)$/i.test(String((env && env.CLICKUP_WRITE_ENABLED) || "").trim()); }
+/* 2.5.0 (corrected): the documented default is ADMINISTRATOR-ONLY writes. The previous code defaulted to
+   "admin,website_team,marketer" and also fell back to that same wide list when CLICKUP_WRITE_ROLES contained
+   only invalid values, so a typo silently granted every employee role write access (fail-open).
+   Now: unset/empty => ["admin"]; an explicit but unusable value => [] (nobody may write, fail-closed).
+   Additional roles require explicit configuration, e.g. CLICKUP_WRITE_ROLES="admin,website_team". */
 function clickupWriteRoles(env) {
   if (!clickupWriteEnabled(env)) return [];
-  const raw = String((env && env.CLICKUP_WRITE_ROLES) || "admin,website_team,marketer").toLowerCase();
-  const out = raw.split(/[,\s]+/).map(normalizeRole).filter((r) => ALLOWED_ROLES.indexOf(r) >= 0);
-  return out.length ? [...new Set(out)] : ["admin", "website_team", "marketer"];
+  const raw = String((env && env.CLICKUP_WRITE_ROLES) || "").trim().toLowerCase();
+  if (!raw) return ["admin"];
+  return [...new Set(raw.split(/[,\s]+/).map(normalizeRole).filter((r) => ALLOWED_ROLES.indexOf(r) >= 0))];
 }
 function updatedValueMs(v) {
   if (v === null || v === undefined || v === "") return null;
@@ -3595,6 +3715,7 @@ function auditPreview(v) {
   if (typeof v === "object") return safeText(v.name || v.username || v.label || v.url || JSON.stringify(v), 120);
   return safeText(String(v), 120);
 }
+const IDEMPOTENCY_LEASE_MS = 120000;
 async function checkPersistentIdempotency(bucket, requestId) {
   if (!requestId) return { state: "none" };
   if (WRITE_IDEMPOTENCY.has(requestId)) return { state: "completed", result: WRITE_IDEMPOTENCY.get(requestId) };
@@ -3606,8 +3727,110 @@ async function checkPersistentIdempotency(bucket, requestId) {
     WRITE_IDEMPOTENCY.set(requestId, rec.result);
     return { state: "completed", result: rec.result };
   }
-  if (rec.status === "in_progress" && rec.at && Date.now() - Date.parse(rec.at) < 60000) return { state: "in_progress" };
+  /* 2.5.0 (corrected): an in-progress record that already names a ClickUp task means a previous attempt
+     reached ClickUp and its outcome is uncertain. It never expires into "create another one". */
+  if (rec.status === "in_progress" && (rec.taskId || rec.uncertain)) return { state: "uncertain", taskId: rec.taskId ? String(rec.taskId) : null, reason: rec.reason || null, at: rec.at || null };
+  if (rec.status === "in_progress" && rec.at && Date.now() - Date.parse(rec.at) < IDEMPOTENCY_LEASE_MS) return { state: "in_progress", at: rec.at };
   return { state: "none" };
+}
+/* 2.5.0 (corrected): ATOMIC create-task reservation.
+   The previous flow checked the record first and wrote the "in_progress" marker much later, so two concurrent
+   submissions (double click, browser retry, two Worker isolates) could both pass the check and create two
+   ClickUp tasks. The reservation now happens inside one etag-conditional R2 update immediately before the
+   irreversible ClickUp create: whoever commits the marker owns the request, everybody else is told to stop.
+   If the reservation itself cannot be committed the request fails CLOSED — no task is created. */
+/* In-isolate mutex per requestId. The reservation itself is an etag-conditional R2 update, but the very first write of
+   state/write-idempotency.json (when the document does not exist yet) cannot be conditional through the shared helper.
+   Serialising same-requestId reservations inside one isolate closes the realistic double-click race for that case too;
+   a race between two DIFFERENT isolates on the very first record ever written remains a documented limit. */
+const RESERVING = new Map();
+async function reservePersistentIdempotency(bucket, requestId) {
+  if (!requestId) return reservePersistentIdempotencyInner(bucket, requestId);
+  while (RESERVING.has(requestId)) { try { await RESERVING.get(requestId); } catch (err) {} }
+  let done;
+  RESERVING.set(requestId, new Promise((resolve) => { done = resolve; }));
+  try { return await reservePersistentIdempotencyInner(bucket, requestId); }
+  finally { RESERVING.delete(requestId); done(); }
+}
+async function reservePersistentIdempotencyInner(bucket, requestId) {
+  if (!requestId) return { state: "none", reserved: true };
+  if (WRITE_IDEMPOTENCY.has(requestId)) return { state: "completed", reserved: false, result: WRITE_IDEMPOTENCY.get(requestId) };
+  if (!bucket) return { state: "none", reserved: true };
+  const outcome = { state: "none", reserved: true };
+  try {
+    await updateJson(bucket, KEYS.idempotency, () => ({ records: {} }), (doc) => {
+      doc.records = doc.records || {};
+      const rec = doc.records[requestId];
+      const now = Date.now();
+      if (rec && rec.status === "completed" && rec.result) {
+        WRITE_IDEMPOTENCY.set(requestId, rec.result);
+        outcome.state = "completed"; outcome.reserved = false; outcome.result = rec.result;
+        return false;
+      }
+      if (rec && rec.status === "in_progress" && (rec.taskId || rec.uncertain)) {
+        outcome.state = "uncertain"; outcome.reserved = false; outcome.taskId = rec.taskId ? String(rec.taskId) : null; outcome.reason = rec.reason || null; outcome.at = rec.at || null;
+        return false;
+      }
+      if (rec && rec.status === "in_progress" && rec.at && now - Date.parse(rec.at) < IDEMPOTENCY_LEASE_MS) {
+        outcome.state = "in_progress"; outcome.reserved = false; outcome.at = rec.at;
+        return false;
+      }
+      for (const k of Object.keys(doc.records)) if (now - (Date.parse(doc.records[k].at || 0) || 0) > 86400000) delete doc.records[k];
+      const keys = Object.keys(doc.records);
+      if (keys.length > 200) keys.sort((a, b) => (Date.parse(doc.records[a].at || 0) || 0) - (Date.parse(doc.records[b].at || 0) || 0)).slice(0, keys.length - 200).forEach((k) => delete doc.records[k]);
+      doc.records[requestId] = { status: "in_progress", at: new Date().toISOString(), taskId: null, result: null };
+      return true;
+    });
+  } catch (err) {
+    return { state: "reservation_failed", reserved: false, code: err instanceof WorkerError ? err.code : "STORAGE_ERROR" };
+  }
+  return outcome;
+}
+/* Records the ClickUp task id against the reservation as soon as it exists, so an interrupted response can
+   never be retried into a second task. With no taskId but an uncertainReason, the reservation is marked
+   uncertain instead (the create reached ClickUp and the outcome is unknown). */
+async function notePersistentIdempotencyTask(bucket, requestId, taskId, uncertainReason) {
+  if (!requestId || !bucket) return;
+  if (!taskId && !uncertainReason) return;
+  try {
+    await updateJson(bucket, KEYS.idempotency, () => ({ records: {} }), (doc) => {
+      doc.records = doc.records || {};
+      const rec = doc.records[requestId] || { status: "in_progress", result: null };
+      rec.status = "in_progress"; rec.at = new Date().toISOString();
+      if (taskId) rec.taskId = String(taskId);
+      else { rec.uncertain = true; rec.reason = String(uncertainReason).slice(0, 60); }
+      doc.records[requestId] = rec;
+      return true;
+    });
+  } catch (err) {}
+}
+/* One shared, actionable recovery response for an uncertain create outcome. */
+function uncertainCreateResponse(rec) {
+  const id = rec && rec.taskId ? String(rec.taskId) : "";
+  return json({
+    success: false,
+    code: "CREATE_UNCERTAIN",
+    error: id
+      ? "A previous creation attempt with this requestId already reached ClickUp (task " + id + ") but its result was not confirmed. No second task was created."
+      : "A previous creation attempt with this requestId reached ClickUp but the outcome was not confirmed" + (rec && rec.reason ? " (" + rec.reason + ")" : "") + ". No second task was created.",
+    taskId: id || null,
+    reason: (rec && rec.reason) || null,
+    at: (rec && rec.at) || null,
+    recovery: id
+      ? "Open ClickUp task " + id + " to confirm the outcome, or submit again with a new requestId."
+      : "Check the ClickUp list for a task created a moment ago, then submit again with a new requestId."
+  }, 409);
+}
+/* A request that was definitively rejected before reaching ClickUp releases its reservation immediately, so a
+   corrected retry with the same requestId is not blocked for the whole lease. */
+async function releasePersistentIdempotency(bucket, requestId) {
+  if (!requestId || !bucket) return;
+  try {
+    await updateJson(bucket, KEYS.idempotency, () => ({ records: {} }), (doc) => {
+      if (doc.records && doc.records[requestId] && doc.records[requestId].status === "in_progress" && !doc.records[requestId].taskId && !doc.records[requestId].uncertain) delete doc.records[requestId];
+      return true;
+    });
+  } catch (err) {}
 }
 async function savePersistentIdempotency(bucket, requestId, status, result) {
   if (!requestId || !bucket) return;
@@ -3762,7 +3985,8 @@ async function handleTaskCreate(request, env, ctx) {
   const bucket = assetBucket(env);
   const idem = await checkPersistentIdempotency(bucket, requestId);
   if (idem.state === "completed") return json(idem.result, 201);
-  if (idem.state === "in_progress") return jsonError(409, "CREATE_IN_PROGRESS", "A creation request with this requestId is already in progress.");
+  if (idem.state === "uncertain") return uncertainCreateResponse(idem);
+  if (idem.state === "in_progress") return json({ success: false, code: "CREATE_IN_PROGRESS", error: "A creation request with this requestId is already in progress.", at: idem.at || null, recovery: "Wait a moment and retry; if it does not complete, submit with a new requestId." }, 409);
   const changes = body.changes && typeof body.changes === "object" ? body.changes : {};
   const { defsInfo } = await loadWriteDefs(env);
   const prepared = await prepareWriteChanges(env, bucket, defsInfo, changes);
@@ -3773,7 +3997,16 @@ async function handleTaskCreate(request, env, ctx) {
   const hasLinks = prepared.custom.some((c) => (c.key === "my_link" || c.key === "sg_link") && !c.remove);
   const willPublish = normStatus(status || "") === "RUNNING" && hasLinks;
   if (willPublish && !body.confirmPublic) throw new WorkerError(428, "CONFIRM_REQUIRED", "This new RUNNING task with a website link will be published to the public catalogue. Confirm to continue.");
-  if (requestId) await savePersistentIdempotency(bucket, requestId, "in_progress", null);
+  /* Atomic reservation immediately before the irreversible ClickUp create (2.5.0 correction). */
+  if (requestId) {
+    const res = await reservePersistentIdempotency(bucket, requestId);
+    if (!res.reserved) {
+      if (res.state === "completed") return json(res.result, 201);
+      if (res.state === "uncertain") return uncertainCreateResponse(res);
+      if (res.state === "reservation_failed") throw new WorkerError(503, "IDEMPOTENCY_UNAVAILABLE", "The duplicate-submission guard could not be reserved, so the task was NOT created. Retry shortly; if this repeats, ask the administrator to check the R2 binding.");
+      return json({ success: false, code: "CREATE_IN_PROGRESS", error: "A creation request with this requestId is already in progress.", recovery: "Wait a moment and retry; if it does not complete, submit with a new requestId." }, 409);
+    }
+  }
   const payload = { name: prepared.native.name, custom_item_id: await discoverTaskTypeId(env) };
   if (prepared.native.description !== undefined) payload.description = prepared.native.description;
   if (status) payload.status = status;
@@ -3782,9 +4015,27 @@ async function handleTaskCreate(request, env, ctx) {
   if (prepared.native.start_date) { payload.start_date = prepared.native.start_date; payload.start_date_time = true; }
   if (prepared.native.due_date) { payload.due_date = prepared.native.due_date; payload.due_date_time = true; }
   if (prepared.native.tags && prepared.native.tags.length) payload.tags = prepared.native.tags;
-  const created = await clickupRequest(env, `/list/${encodeURIComponent(String(env.CLICKUP_LIST_ID))}/task`, { method: "POST", body: payload });
-  if (!created || !created.id) throw new WorkerError(502, "CLICKUP_CREATE_FAILED", "ClickUp did not return the created task.");
+  let created = null;
+  try {
+    created = await clickupRequest(env, `/list/${encodeURIComponent(String(env.CLICKUP_LIST_ID))}/task`, { method: "POST", body: payload });
+  } catch (err) {
+    /* A timeout or upstream 5xx leaves the outcome genuinely unknown: the task may exist in ClickUp.
+       Mark the reservation uncertain so a retry can never create a second task silently. */
+    const code = err instanceof WorkerError ? err.code : "WRITE_FAILED";
+    if (requestId && (code === "CLICKUP_TIMEOUT" || code === "CLICKUP_UNAVAILABLE" || /^CLICKUP_5\d\d$/.test(code) || code === "CLICKUP_RATE_LIMITED")) {
+      await notePersistentIdempotencyTask(bucket, requestId, null, code);
+    } else if (requestId) {
+      await releasePersistentIdempotency(bucket, requestId);
+    }
+    throw err;
+  }
+  if (!created || !created.id) {
+    if (requestId) await notePersistentIdempotencyTask(bucket, requestId, null, "CLICKUP_CREATE_FAILED");
+    throw new WorkerError(502, "CLICKUP_CREATE_FAILED", "ClickUp did not return the created task.");
+  }
   const taskId = String(created.id);
+  /* The task now exists: bind it to the reservation before anything else can fail. */
+  await notePersistentIdempotencyTask(bucket, requestId, taskId);
   const saved = Object.keys(prepared.native).filter((k) => prepared.native[k] !== undefined), failed = [];
   for (const w of prepared.custom) {
     try {
@@ -3824,6 +4075,26 @@ async function handleTaskUpdate(request, env, ctx) {
     for (const key of Object.keys(changes)) {
       if (!allowedKeys.has(key)) throw new WorkerError(403, "FIELD_FORBIDDEN", `Your role (${user.role}) cannot edit field "${key}".`);
     }
+  }
+  /* 2.5.0 (corrected): an ALREADY-APPLIED change is not a conflict.
+     A = value when editing began (baseValues), B = authoritative ClickUp value now, C = proposed value.
+       B === C            => already applied: report it, write nothing, never answer 409.
+       A !== B && B !== C => genuine conflict, still reported below with all three values.
+     Previously a field whose remote value already equalled the proposal (e.g. HTML Order Form stored as the
+     string "true" against a proposed boolean true) was reported as CONFLICT, blocking legitimate saves. */
+  const alreadyApplied = [];
+  const declaredBase = body.baseValues && typeof body.baseValues === "object" ? body.baseValues : null;
+  if (declaredBase) {
+    for (const key of Object.keys(changes)) {
+      if (!Object.prototype.hasOwnProperty.call(declaredBase, key)) continue;
+      if (normalizeComparable(key, currentTaskFieldValue(before, key)) === normalizeComparable(key, changes[key])) alreadyApplied.push(key);
+    }
+  }
+  if (alreadyApplied.length) alreadyApplied.forEach((key) => { delete changes[key]; });
+  if (!Object.keys(changes).length) {
+    let unchangedItem = null;
+    try { unchangedItem = await buildDetailItem(before, env); } catch (err) {}
+    return json({ success: true, partial: false, unchanged: true, alreadyApplied, saved: [], failed: [], conflicts: [], taskId, task: unchangedItem, writeEnabled: true }, 200);
   }
   // Per-field conflict detection when baseValues is provided; fallback to task-level baseUpdatedAt.
   if (body.baseValues && typeof body.baseValues === "object" && !body.resolveConflicts) {
@@ -4949,4 +5220,4 @@ export default {
     ctx.waitUntil(runScheduledTick(env, { source: "cron", budgetMs: numEnv(env, "TICK_BUDGET_MS", 25000, 5000, 600000) }).catch(() => {}));
   }
 };
-export { websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, canonicalTeamName, migratePeopleDoc, HERO_LOGIC, extractHeroCandidates, chooseHero, updatedValueMs, fetchFieldDefs, detectImageFormat, saveHeroBytes };
+export { websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, canonicalTeamName, migratePeopleDoc, HERO_LOGIC, extractHeroCandidates, chooseHero, updatedValueMs, fetchFieldDefs, detectImageFormat, saveHeroBytes, commitIndex, heroStaleWrite, heroStamp, heroUsableFor, heroDue, heroCarryOk, decodeH, KEYS };

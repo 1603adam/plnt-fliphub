@@ -42,7 +42,7 @@ function loadUI(files, extraCtx = {}) {
   for (const f of files) {
     let src = fs.readFileSync(new URL("../frontend/assets/js/" + f, import.meta.url), "utf8");
     if (f === "dashboard.js") {
-      src = src.replace("  Object.assign(FH.pages = FH.pages || {}, {", "  FH._test = { M: M, gridCard: gridCard, rowHtml: rowHtml, websiteFilterOptions: websiteFilterOptions, assigneeOptions: assigneeOptions, VISIBLE_WEBSITE_STATUSES: VISIBLE_WEBSITE_STATUSES };\n  Object.assign(FH.pages = FH.pages || {}, {");
+      src = src.replace("  Object.assign(FH.pages = FH.pages || {}, {", "  FH._test = { M: M, gridCard: gridCard, rowHtml: rowHtml, websiteFilterOptions: websiteFilterOptions, assigneeOptions: assigneeOptions, VISIBLE_WEBSITE_STATUSES: VISIBLE_WEBSITE_STATUSES, matches: matches, readFilters: readFilters, statusOptions: statusOptions };\n  Object.assign(FH.pages = FH.pages || {}, {");
     }
     vm.runInContext(src, ctx, { filename: f });
   }
@@ -85,7 +85,8 @@ test("P0 Task Details: every ClickUp status and URL-less task has direct Task De
 
 /* ==== 2. CLICKUP EDITING: INLINE, PERMISSIONS, CONFLICTS, CACHE ==== */
 test("P0 ClickUp editing: Website Team and Marketers edit allowed fields via real ClickUp API; ownership enforced; no false conflicts", async () => {
-  const h = await makeHarness({ CLICKUP_WRITE_ENABLED: "1" }, 80);
+  // Fixture corrected: role-scoped writes require explicit CLICKUP_WRITE_ROLES; the default is admin-only.
+  const h = await makeHarness({ CLICKUP_WRITE_ENABLED: "1", CLICKUP_WRITE_ROLES: "admin,website_team,marketer" }, 80);
   await boot(h);
   const inList = h.clickup.tasks.filter((t) => t.list && t.list.id === LIST_ID);
   const webTask = inList.find((t) => t.status.status === "RUNNING" && t.assignees.length > 0);
@@ -114,12 +115,25 @@ test("P0 ClickUp editing: Website Team and Marketers edit allowed fields via rea
   await editWeb("pixel_order_form", undefined, false); // false explicitly supported
   await editWeb("website_assignee", [], "77000001");
   await editWeb("website_assignee", ["77000001"], "77000002"); // NO false conflict with real ID base
+  /* Corrected sequence: the task now belongs to a different website-team member (77000002), so ownership is
+     enforced FIRST and correctly returns TASK_OWNERSHIP_REQUIRED. That protection is asserted explicitly here
+     instead of being discovered by accident. The field-level rule is then exercised on a task Aina owns again. */
+  const writesBeforeReject = h.clickup.writeCalls().length;
+  const deniedOtherOwner = await call(h, "/api/fh/private/task/update", "aina@plnt.test", { method: "POST", headers: HWeb, body: JSON.stringify({ taskId: webTask.id, inline: true, changes: { remarks: "Not mine" } }) });
+  assert.equal(deniedOtherOwner.status, 403); assert.equal(deniedOtherOwner.body.code, "TASK_OWNERSHIP_REQUIRED");
+  assert.equal(h.clickup.writeCalls().length, writesBeforeReject, "a rejected edit wrote nothing further to ClickUp");
+  const restored = await call(h, "/api/fh/private/task/update", ADMIN, { method: "POST", headers: HWeb, body: JSON.stringify({ taskId: webTask.id, inline: true, changes: { website_assignee: "77000001" } }) });
+  assert.equal(restored.status, 200, restored.text);
   const deniedStatus = await call(h, "/api/fh/private/task/update", "aina@plnt.test", { method: "POST", headers: HWeb, body: JSON.stringify({ taskId: webTask.id, inline: true, changes: { status: "KILL" } }) });
   assert.equal(deniedStatus.status, 403); assert.equal(deniedStatus.body.code, "FIELD_FORBIDDEN");
+  // Restore the state this test intentionally created, so the later authoritative readback still describes it.
+  const reassign = await call(h, "/api/fh/private/task/update", ADMIN, { method: "POST", headers: HWeb, body: JSON.stringify({ taskId: webTask.id, inline: true, changes: { website_assignee: "77000002" } }) });
+  assert.equal(reassign.status, 200, reassign.text);
 
   // Marketer edits owned task, rejected on another marketer's task.
-  const mktTask = inList.find((t) => t.assignees.some((a) => a.id === "294686500"));
-  const otherMktTask = inList.find((t) => t.assignees.some((a) => a.id === "101408963"));
+  // Corrected: ClickUp user ids are numbers in the mock fixture, so compare them as strings.
+  const mktTask = inList.find((t) => t.assignees.some((a) => String(a.id) === "294686500"));
+  const otherMktTask = inList.find((t) => t.assignees.some((a) => String(a.id) === "101408963"));
   assert.ok(mktTask && otherMktTask);
   const mktOpts = (await call(h, "/api/fh/private/task/options", "helmi@plnt.test")).body;
   assert.ok(mktOpts.writableFields.includes("remarks") && mktOpts.writableFields.includes("niche") && !mktOpts.writableFields.includes("status"));
@@ -139,18 +153,24 @@ test("P0 ClickUp editing: Website Team and Marketers edit allowed fields via rea
   assert.equal(noConflictTags.status, 200, noConflictTags.text);
   assert.deepEqual(webTask.tags.map((x) => x.name), ["alpha"]);
 
-  // Real remote conflict -> 409 with Original / Latest ClickUp / Proposed.
-  mktTask.custom_fields.find((f) => f.name === "SKU").value = "REMOTE-SKU";
+  // A marketer may not edit SKU at all: field permission is enforced before any conflict is considered.
+  const forbiddenSku = await call(h, "/api/fh/private/task/update", "helmi@plnt.test", { method: "POST", headers: HWeb, body: JSON.stringify({ taskId: mktTask.id, inline: true, changes: { sku: "NOPE" } }) });
+  assert.equal(forbiddenSku.status, 403); assert.equal(forbiddenSku.body.code, "FIELD_FORBIDDEN");
+
+  // Real remote conflict on a field the marketer MAY edit -> 409 with Original / Latest ClickUp / Proposed.
+  mktTask.custom_fields.find((f) => f.name === "Total Variant / Remarks").value = "REMOTE-REMARKS";
   h.clickup.touch(mktTask);
-  const conflict = await call(h, "/api/fh/private/task/update", "helmi@plnt.test", { method: "POST", headers: HWeb, body: JSON.stringify({ taskId: mktTask.id, inline: true, baseValues: { sku: "ORIG-SKU" }, changes: { sku: "MINE-SKU" } }) });
+  const conflict = await call(h, "/api/fh/private/task/update", "helmi@plnt.test", { method: "POST", headers: HWeb, body: JSON.stringify({ taskId: mktTask.id, inline: true, baseValues: { remarks: "ORIG-REMARKS" }, changes: { remarks: "MINE-REMARKS" } }) });
   assert.equal(conflict.status, 409, conflict.text);
-  assert.equal(conflict.body.conflicts[0].remoteValue, "REMOTE-SKU");
-  assert.equal(conflict.body.conflicts[0].proposedValue, "MINE-SKU");
+  assert.equal(conflict.body.code, "CONFLICT");
+  assert.equal(conflict.body.conflicts[0].originalValue, "ORIG-REMARKS", "A: value when editing began");
+  assert.equal(conflict.body.conflicts[0].remoteValue, "REMOTE-REMARKS", "B: latest authoritative ClickUp value");
+  assert.equal(conflict.body.conflicts[0].proposedValue, "MINE-REMARKS", "C: newly proposed value");
 
   // Authoritative cache refresh + audit history (and no token leak).
   const detail = (await call(h, "/api/fh/private/task?id=" + webTask.id, ADMIN)).body.task;
   assert.equal(detail.markets.MY.url, "https://newhero.kedaisini.com/");
-  assert.equal(detail.website_assignees[0].id, 77000002);
+  assert.equal(String(detail.website_assignees[0].id), "77000002", "ClickUp user ids are normalised to strings: they are identifiers, not numbers");
   const act = (await call(h, "/api/fh/private/activity?taskId=" + webTask.id, ADMIN)).body.items;
   assert.ok(act.length >= 4);
   assert.ok(act.some((it) => (it.changes || []).some((c) => c.field === "my_link" && c.newValue === "https://newhero.kedaisini.com/")));
@@ -158,7 +178,7 @@ test("P0 ClickUp editing: Website Team and Marketers edit allowed fields via rea
 
 /* ==== 3. CSRF PROTECTION ON ALL MUTATING ENDPOINTS ==== */
 test("Security: cross-site text/plain POST rejected on domains, people, notifications, marketer-map, hero/* and admin/*", async () => {
-  const h = await makeHarness({ CLICKUP_WRITE_ENABLED: "1" }, 40);
+  const h = await makeHarness({ CLICKUP_WRITE_ENABLED: "1", CLICKUP_WRITE_ROLES: "admin,website_team,marketer" }, 40);
   await boot(h);
   const targets = [
     ["/api/fh/private/domains", { domain: "malicious.com", state: "approved" }],
@@ -206,18 +226,29 @@ test("P0 Employee portfolio: clicking card opens matching stable-ID profile, inc
   listeners.click({ target: { closest(sel) { return sel === "#t-former-toggle" ? {} : null; } } });
   assert.match(root.innerHTML, /Aina/);
   assert.match(root.innerHTML, /Rizal Former/);
-  const cardHref = root.innerHTML.match(/href="(team\.html\?person=[^"]+)"/)[1].replace(/&amp;/g, "&");
-  assert.ok(cardHref.includes("person="));
-  // Simulate clicking the team card via shell onShow with its URL params.
+  /* Corrected selector: the four known marketers and five known website-team members are always rendered first
+     (with zero tasks in this fixture), so "the first card" was never the intended employee. Select the card that
+     carries the intended person's STABLE ClickUp user ID (Aina = 77000001) and assert her identity explicitly. */
+  const formerCards = [...root.innerHTML.matchAll(/href="team\.html\?person=([^"&]+)/g)].map((m) => decodeURIComponent(m[1]));
+  assert.ok(formerCards.includes("w:77000001"), "former employee card links by stable ClickUp user ID: " + formerCards.join(","));
+  assert.ok(formerCards.includes("w:99000011"), "second former employee keeps a separate stable ID card");
+  const cardHref = "team.html?person=w%3A77000001";
+  // Simulate clicking that team card via the shell onShow with its URL params.
   instance.onShow(new URLSearchParams(cardHref.split("?")[1]), { sameRoute: true });
-  assert.match(root.innerHTML, /class="pf-hero"/);
-  assert.match(root.innerHTML, /Product p1[\s\S]*Product p9/);
+  assert.match(root.innerHTML, /pf-hero/, "portfolio header rendered");
+  assert.match(root.innerHTML, /<h2 class="pf-name">Aina<\/h2>/, "the intended employee profile opened");
+  assert.ok(!/<h2 class="pf-name">Helmi<\/h2>/.test(root.innerHTML), "did not open the first card by accident");
+  /* Corrected: projects are listed most-recently-updated first and the fixture creates them within the same tick,
+     so asserting "p1 appears before p9" depended on the clock and was flaky under load. Assert instead that EVERY
+     assigned project is listed, including every status and the URL-less one. */
+  for (const pid of ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9"]) {
+    assert.match(root.innerHTML, new RegExp("Product " + pid), "every assigned project is listed: " + pid);
+  }
   assert.match(root.innerHTML, /task-details\.html\?id=p1/);
-  assert.match(root.innerHTML, /task-details\.html\?id=p8/);
-  assert.match(root.innerHTML, /task-details\.html\?id=p9/);
-  // Former Employee portfolio accessible
-  const formerHref = root.innerHTML.match(/href="(team\.html\?person=[^"]+)"/);
-  assert.ok(formerHref);
+  assert.match(root.innerHTML, /task-details\.html\?id=p8/, "archived (Kill) project still reachable from the portfolio");
+  assert.match(root.innerHTML, /task-details\.html\?id=p9/, "URL-less project still reachable from the portfolio");
+  // Distinct stable IDs are never merged into one card, even with an identical display name.
+  assert.ok(formerCards.includes("w:88000111") && formerCards.includes("w:88000222"), "same display name, different IDs, separate cards");
   // Invalid identity shows actionable error instead of blank page
   instance.onShow(new URLSearchParams("person=u:does-not-exist"), {});
   assert.match(root.innerHTML, /not found|did not|identity/i);
@@ -265,7 +296,25 @@ test("Status dropdown has exact 9 options with real counts and no Complete/synth
   assert.equal(optionMatches[6][1], "Running (2)");
   assert.equal(optionMatches[2][1], "In Planning (1)");
   assert.ok(!dropdownHtml.includes("Complete") && !dropdownHtml.includes("All except KILL") && !dropdownHtml.includes("Under development") && !dropdownHtml.includes("Archived websites"));
-  assert.equal(FH._test.websiteFilterOptions(allTasks, "COMPLETE").includes("selected"), false, "obsolete Complete selection cleared");
+  /* 2.5.0 (corrected): an obsolete "Complete" selection must not survive as a hidden filter. The control falls
+     back to "All Statuses" (so that is the option marked selected) and readFilters() normalises the same value for
+     the websites scope, which means the control and the actual filtering always agree. Complete is never offered
+     as a website filter option and Complete tasks are never removed from the dataset. */
+  const obsoleteHtml = FH._test.websiteFilterOptions(allTasks, "COMPLETE");
+  assert.ok(!/<option value="COMPLETE"/.test(obsoleteHtml), "Complete is never a website filter option");
+  assert.match(obsoleteHtml, /<option value=""[^>]*selected[^>]*>All Statuses/, "obsolete Complete selection falls back to All Statuses");
+  const WEB_DEFAULTS = { q: "", marketer: "", status: "", market: "", assignee: "", niche: "", domain: "", availability: "", health: "", includeKilled: false, view: "grid", sort: "updated", page: 1 };
+  assert.equal(FH._test.readFilters("websites", WEB_DEFAULTS, new URLSearchParams("status=COMPLETE")).status, "", "websites scope normalises an obsolete COMPLETE selection");
+  assert.equal(FH._test.readFilters("websites", WEB_DEFAULTS, new URLSearchParams("status=__dev")).status, "", "websites scope normalises the synthetic in-development group");
+  assert.equal(FH._test.readFilters("tasks", Object.assign({}, WEB_DEFAULTS, { view: "compact" }), new URLSearchParams("status=__dev")).status, "__dev", "ClickUp Tasks keeps the synthetic shortcut its own dropdown offers");
+  // The nine-option control matches the real filtering: Kill hidden by default, revealed only when selected,
+  // and unfinished work (New / In Planning / Request / Pending Form) is no longer silently hidden.
+  const runTask = sampleTask("r1", "Running"), newTask = sampleTask("n1", "New"), killTask = sampleTask("k1", "Kill");
+  const pool = [runTask, newTask, killTask];
+  const idsOf = (f) => pool.filter((x) => FH._test.matches(x, f, null, "websites")).map((x) => x.id);
+  assert.deepEqual(idsOf(FH._test.readFilters("websites", WEB_DEFAULTS, new URLSearchParams())), ["r1", "n1"], "All Statuses keeps unfinished work and hides killed products");
+  assert.deepEqual(idsOf(FH._test.readFilters("websites", WEB_DEFAULTS, new URLSearchParams("status=Kill"))), ["k1"], "selecting Kill intentionally reveals killed products");
+  assert.deepEqual(idsOf(FH._test.readFilters("websites", WEB_DEFAULTS, new URLSearchParams("status=New"))), ["n1"], "a real status filters exactly");
   // Duplicate display names with distinct IDs do not merge.
   const dupOpts = P.optionsFromTasks([sampleTask("d1", "New", [{ id: "2001", name: "Alex Tan" }]), sampleTask("d2", "New", [{ id: "2002", name: "Alex Tan" }])]);
   assert.equal(dupOpts.length, 2);

@@ -15,3 +15,8 @@ _Last updated: 31 December 2026 — version **2.5.0** (final stabilisation & fun
 - EN/BM i18n completeness: **480 / 480** keys present.
 - Wrangler 4.177.0 dry runs (`wrangler.jsonc` & `wrangler.public.jsonc`): **PASS** (no deployment executed).
 - Playwright browser E2E & live production checks (Cloudflare Access, live landing pages, approved test ClickUp task write): **pending administrator execution after deployment**.
+
+## Corrective update (2.5.0, in place) — latest status
+- Node suites: **126 / 126**. Real-Chromium suite `tests/e2e-251.mjs`: **17 / 17** (local mock harness). Both Wrangler dry-runs pass. Nothing deployed or pushed.
+- The public portal was blank at repository HEAD (deleted dictionary) and is restored; deploy `wrangler.public.jsonc` to fix production.
+- Production hero coverage, public product count and Free-plan CPU on Cloudflare are **not measured**. See `UPGRADE_2.5.0_CORRECTIVE.md` for what is verified and what is not.

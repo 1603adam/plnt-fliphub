@@ -94,7 +94,8 @@ export async function startServer(opts) {
       for await (const c of req) chunks.push(c);
       const headers = new Headers();
       Object.entries(req.headers).forEach(([k, v]) => { if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(", ") : v); });
-      const request = new Request(`https://${req.headers.host}${req.url}`, { method: req.method, headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks), redirect: "manual" });
+      const scheme = /^http:/i.test(String(req.headers.origin || "")) ? "http" : "https";   // keep the Worker's same-origin check meaningful for real browsers
+      const request = new Request(`${scheme}://${req.headers.host}${req.url}`, { method: req.method, headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks), redirect: "manual" });
       const response = await h.worker.fetch(request, h.env, h.ctx());
       const out = {};
       response.headers.forEach((v, k) => { out[k] = v; });

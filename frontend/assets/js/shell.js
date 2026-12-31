@@ -214,6 +214,8 @@
   }
   function navigate(href, opts) {
     opts = opts || {};
+    /* 2.5.0 (corrected): a page with unsaved edits registers FH.navGuard; leaving it by an in-app link asks first. */
+    if (!opts.force && typeof FH.navGuard === "function" && FH.navGuard() && !window.confirm(t("ed.discardConfirm"))) return;
     var route = routeFor(href);
     if (!route) { window.location.href = href; return; }
     var target = route.url.pathname + route.url.search;

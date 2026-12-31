@@ -189,7 +189,14 @@ test("hero matrix: broken first candidate (404/403) fails over to valid second c
   await callApi(h, "/api/fh/private/hero/retry-one", ADMIN, { method: "POST", headers: ORIGIN, body: JSON.stringify({ taskId: freshTask.id, market: "MY" }) });
   await h.settle();
   const detFresh429 = (await callApi(h, "/api/fh/private/task?id=" + freshTask.id, ADMIN)).body.task;
-  assert.equal(detFresh429.markets.MY.hero.admin.reason, "IMAGE_HTTP_429", "fresh 429 recorded");
+  /* 2.5.0 (corrected): this task already owned a valid hero for its PREVIOUS website (seedTarget 3 was imported earlier);
+     the line above then changes its URL. A failed refresh of the new URL no longer drops that same-product hero: it is
+     carried (last_known_good) while the new URL is revalidated, the 429 is recorded as last_error, and the Retry-After
+     backoff below is still honoured. Before this release the image reference was discarded here. */
+  const h429 = detFresh429.markets.MY.hero;
+  assert.equal(h429.admin.last_error, "IMAGE_HTTP_429", "429 recorded as the last error");
+  assert.equal(h429.state, "available", "the same-product hero is carried across the URL change");
+  assert.equal(h429.last_known_good, true, "and flagged as last-known-good");
   const waitMs = Date.parse(detFresh429.markets.MY.hero.admin.next_attempt_at) - Date.now();
   assert.ok(waitMs >= 6900000, "Retry-After (7200s) respected in backoff: " + waitMs + "ms");
 

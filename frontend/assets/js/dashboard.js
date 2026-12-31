@@ -132,7 +132,13 @@
       market: (initialMarket && taskIn.markets[initialMarket] && taskIn.markets[initialMarket].available) ? initialMarket : P.defaultMarket(taskIn, "MY"),
       cands: null,
       candErr: null,
-      busy: false
+      busy: false,
+      /* 2.5.0 (corrected): the click handlers below are registered once, outside renderModal(), but they must know
+         whether the CURRENT task/market already has a hero so a replacement can be confirmed. That value used to be
+         a local var inside renderModal(), so every handler reading it threw "ReferenceError: hasImg is not defined"
+         (direct image URL and candidate selection were broken). It is now derived from the latest detail state and
+         the selected market on every render, so switching MY/SG never leaves a stale value behind. */
+      hasImg: false
     };
     var backdrop = U.openModal({ title: taskIn.name + " — " + t("img.details"), wide: true, bodyHtml: U.skeletonRows(4) });
     var body = backdrop.querySelector("#fh-modal-body");
@@ -144,7 +150,8 @@
       var mk = task.markets[m] || { hero: { state: "not_applicable" } };
       var h = mk.hero || { state: "not_applicable" };
       var admin = h.admin || {};
-      var hasImg = h.state === "available" && (h.hero_url || h.thumb_url);
+      var hasImg = h.state === "available" && Boolean(h.hero_url || h.thumb_url);
+      st.hasImg = hasImg;
       var altM = m === "MY" ? "SG" : "MY";
       var altH = task.markets[altM] && task.markets[altM].hero;
       var canPrev = Boolean(admin.previous_key || h.has_previous);
@@ -226,7 +233,7 @@
         var urlEl = body.querySelector("#im-url");
         var directUrl = urlEl ? String(urlEl.value || "").trim() : "";
         if (!directUrl || !U.safeUrl(directUrl)) { U.toast(t("img.invalidUrl"), "warn"); return; }
-        if (hasImg && !window.confirm(t("img.confirmReplace"))) return;
+        if (st.hasImg && !window.confirm(t("img.confirmReplace"))) return;
         st.busy = true; renderModal();
         FH.data.admin.cacheHero(taskIn.id, st.market, directUrl).then(function () { U.toast(t("hero.saved"), "ok"); st.cands = null; fetchDetail(); setTimeout(function () { FH.data.checkVersion(); }, 1500); }).catch(function (err) { U.toast(err && err.message ? err.message : U.errText(err), "error"); }).finally(function () { st.busy = false; renderModal(); });
         return;
@@ -237,10 +244,15 @@
         return;
       }
       if ((b = e.target.closest("[data-im-use]"))) {
-        var list = st.cands !== null ? st.cands : (st.detail && st.detail.markets[st.market].hero.admin && st.detail.markets[st.market].hero.admin.candidates) || [];
+        /* 2.5.0 (corrected): derive candidates from the CURRENT market of the latest detail state (switching
+           MY/SG used to be able to read the wrong market), guard a missing hero object, and read the shared
+           st.hasImg instead of the renderModal() local that is not in scope here. */
+        var mHero = (st.detail && st.detail.markets[st.market] && st.detail.markets[st.market].hero) || null;
+        var stored = (mHero && mHero.admin && mHero.admin.candidates) || null;
+        var list = st.cands !== null ? st.cands : (stored || []);
         var c = list[Number(b.getAttribute("data-im-use"))];
         if (!c) return;
-        if (hasImg && !window.confirm(t("img.confirmReplace"))) return;
+        if (st.hasImg && !window.confirm(t("img.confirmReplace"))) return;
         st.busy = true; renderModal();
         FH.data.admin.cacheHero(taskIn.id, st.market, c.url).then(function () { U.toast(t("hero.saved"), "ok"); st.cands = null; fetchDetail(); setTimeout(function () { FH.data.checkVersion(); }, 1500); }).catch(function (err) { U.toast(U.errText(err), "error"); }).finally(function () { st.busy = false; renderModal(); });
       }
@@ -317,7 +329,9 @@
     else if (f.status === "__live") { if (task.statusKey !== "RUNNING" && task.statusKey !== "READY") return false; }
     else if (f.status) { if (task.statusKey !== U.statusKey(f.status)) return false; }
     else if (scope === "websites") {
-      if (cls === "unbuilt") return false;
+      /* 2.5.0: "All Statuses" shows every relevant non-killed record. Unfinished work (New, In Planning, Request,
+         Pending Form) is no longer silently hidden from the Website Directory; it is labelled as unfinished on the
+         card and in the table. Killed products stay hidden until Kill is selected or "Include killed" is on. */
       if (cls === "archived" && !f.includeKilled) return false;
     }
     if (f.marketer && !E.matchMarketer(task, f.marketer, M.isMine, user)) return false;
@@ -354,6 +368,13 @@
     f.page = Math.max(1, Number(f.page) || 1);
     if (f.status === "__archived") f.status = "KILL";
     else if (f.status === "__live" || f.status === "__active") f.status = "";
+    /* 2.5.0 (corrected): the Website Directory offers exactly nine real ClickUp choices (All Statuses, New,
+       In Planning, Request, Pending Form, Ready, Running, Pause, Kill). websiteFilterOptions() already cleared a
+       synthetic or obsolete value such as "__dev" or "COMPLETE" from the CONTROL, but matches() still filtered by
+       it, so the page silently showed a hidden subset while the dropdown claimed "All Statuses". The same
+       normalisation is now applied to the filter state for the websites scope, so control and list always agree.
+       The ClickUp Tasks scope keeps its synthetic shortcuts, which its own dropdown does offer. */
+    else if (key === "websites" && (f.status === "__dev" || U.statusKey(f.status) === "COMPLETE")) f.status = "";
     f.includeKilled = f.includeKilled === true || f.includeKilled === "1" || f.includeKilled === "true";
     return f;
   }
@@ -888,7 +909,7 @@
         '<section class="dash-sec"><div class="metric-grid dash-metrics">' +
           metric(t("ov.running"), running.length, "RUNNING", "websites.html?status=RUNNING", "is-ok", "checkCircle") +
           metric(t("ov.built"), built.length, t("ov.builtFoot"), "websites.html?availability=url", "", "globe") +
-          metric(t("ov.dev"), dev.length, t("ov.devFoot"), "websites.html?status=__dev", "", "wrench") +
+          metric(t("ov.dev"), dev.length, t("ov.devFoot"), "tasks.html?status=__dev", "", "wrench") +
           metric(t("ov.team"), webList.length, t("ov.teamFoot"), "team.html", "", "users") +
         "</div></section>" +
 
@@ -1584,6 +1605,8 @@
       if (st.editing && Object.keys(computeChanges()).length) { e.preventDefault(); e.returnValue = ""; }
     };
     window.addEventListener("beforeunload", beforeUnload);
+    var navGuard = function () { return Boolean(st.editing && Object.keys(computeChanges()).length); };
+    FH.navGuard = navGuard;
 
     function onClick(e) {
       var b;
@@ -1619,6 +1642,7 @@
       onLang: render,
       destroy: function () {
         window.removeEventListener("beforeunload", beforeUnload);
+        if (FH.navGuard === navGuard) FH.navGuard = null;
         root.removeEventListener("click", onClick);
         root.removeEventListener("input", onEditInput);
         root.removeEventListener("change", onEditInput);

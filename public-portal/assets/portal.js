@@ -7,8 +7,23 @@
   function recentRank(p) { var i = recentOrder.indexOf(p.pid); return i < 0 ? 1e9 : i; }
   var products = [], enabled = false;
   var imgState = Object.create(null), imgCooldown = Object.create(null), preloadQueue = [], preloadActive = 0, MAX_PRELOAD = 3, preloadSeen = Object.create(null);
-  function isCooling(k) { return imgCooldown[k] && Date.now() - imgCooldown[k] < 30000; }
+  /* 2.5.0 (corrected): bounded, exponential retry. 30 s after the first failure, then 60 s, 120 s ... capped at 10 min,
+     and no more automatic attempts after 6 failures of the same image version (a new published version has a new key
+     and starts fresh). This prevents both a permanent "failed" state and an endless retry storm. */
+  var imgFails = Object.create(null), MAX_IMG_FAILS = 6;
+  function cooldownMs(k) { return Math.min(30000 * Math.pow(2, Math.max(0, (imgFails[k] || 1) - 1)), 600000); }
+  function isCooling(k) { return Boolean(imgCooldown[k]) && Date.now() - imgCooldown[k] < cooldownMs(k); }
+  function noteFailure(k) { imgFails[k] = (imgFails[k] || 0) + 1; imgCooldown[k] = Date.now(); imgState[k] = "failed"; }
   function imgKey(p) { return p.pid + ":" + (p.iv || ""); }
+  /* 2.5.0 (corrected): the public hero routes are built explicitly and never by rewriting another URL.
+     /i/{pid}            manifest image (thumbnail when published, original otherwise)
+     /i/{pid}/hero       original hero route, used for the single bounded retry
+     The version parameter is appended separately so it can never collide with the path. */
+  function heroSrc(p) { return "/i/" + encodeURIComponent(p.pid) + (p.iv ? "?v=" + encodeURIComponent(p.iv) : ""); }
+  function heroOriginalSrc(p) { return "/i/" + encodeURIComponent(p.pid) + "/hero?t=" + Date.now(); }
+  function imgTag(p, key, src, prioAttr) {
+    return '<img src="' + src + '" alt="' + esc(p.name) + '"' + (prioAttr || "") + ' decoding="async" data-pub-img data-pid="' + esc(p.pid) + '" data-img-key="' + esc(key) + '">';
+  }
   function neutralPlaceholder(p) {
     return '<div class="pub-ph"><span class="pub-ph-mark" aria-hidden="true"><svg viewBox="0 0 64 64" width="42" height="42" fill="none"><path d="M18 46c0-18 14-28 30-28 0 18-10 30-28 30Z" fill="currentColor" opacity=".35"/><path d="M14 50c6-12 14-20 26-25" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></span><strong class="pub-ph-name">' + esc(p.name) + '</strong><span class="pub-ph-text">' + esc(t("noImage")) + "</span></div>";
   }
@@ -20,12 +35,16 @@
       (function (j) {
         var loader = new Image();
         loader.decoding = "async";
-        loader.onload = function () { imgState[j.key] = "loaded"; preloadActive -= 1; pumpPreload(); };
+        loader.onload = function () {
+          imgState[j.key] = "loaded"; delete imgFails[j.key]; delete imgCooldown[j.key];
+          preloadActive -= 1; pumpPreload();
+          syncCardImages();   // a recovered image replaces its placeholder immediately, without a page reload
+        };
         loader.onerror = function () {
           if (!j.attempt && j.original) {
             j.attempt = 1; loader.src = j.original;
           } else {
-            imgState[j.key] = "failed"; imgCooldown[j.key] = Date.now();
+            noteFailure(j.key);
             preloadActive -= 1; pumpPreload();
           }
         };
@@ -37,11 +56,18 @@
     list.forEach(function (p) {
       if (!p || !p.image) return;
       var key = imgKey(p);
-      if (preloadSeen[key] || imgState[key] === "loaded" || imgState[key] === "failed") return;
+      if (imgState[key] === "loaded") return;
+      /* 2.5.0 (corrected): a failed image is no longer failed forever. While the cooldown runs it is left alone
+         (no retry storm); once the cooldown has elapsed the failure is cleared and the image is retried, so a
+         temporary origin problem or a late-arriving stored image recovers without a page reload. */
+      if (imgState[key] === "failed") {
+        if (isCooling(key)) return;
+        delete imgState[key];
+        delete preloadSeen[key];
+      }
+      if (preloadSeen[key]) return;
       preloadSeen[key] = 1;
-      if (isCooling(key)) return;
-      var baseSrc = "/i/" + encodeURIComponent(p.pid) + (p.iv ? "?v=" + encodeURIComponent(p.iv) : "");
-      preloadQueue.push({ key: key, src: baseSrc, original: baseSrc.replace(/\/i\//, "/i/" + encodeURIComponent(p.pid) + "/hero?") });
+      preloadQueue.push({ key: key, src: heroSrc(p), original: heroOriginalSrc(p) });
     });
     pumpPreload();
   }
@@ -56,7 +82,8 @@
     var img = e.target;
     if (!img || img.tagName !== "IMG" || !img.hasAttribute("data-pub-img")) return;
     var key = img.getAttribute("data-img-key");
-    if (key && imgState[key] === "loaded") return; // Never downgrade an already-verified hero.
+    /* 2.5.0 (corrected): an error is never ignored just because the image loaded once earlier. A cached image can
+       later fail (evicted, origin hiccup, republished object). The one-shot flags below still bound the reaction. */
     if (img.getAttribute("data-img-fallback-done") === "1") return;
     if (img.getAttribute("data-img-original-retried") !== "1") {
       img.setAttribute("data-img-original-retried", "1");
@@ -65,7 +92,7 @@
       return;
     }
     img.setAttribute("data-img-fallback-done", "1");
-    if (key) { imgState[key] = "failed"; imgCooldown[key] = Date.now(); }
+    if (key) noteFailure(key);
     var holder = img.closest(".pub-media");
     if (holder) {
       var tmp = document.createElement("div");
@@ -73,6 +100,35 @@
       if (tmp.firstChild) holder.replaceChild(tmp.firstChild, img);
     }
   }, true);
+  /* RESTORED (2.5.0 corrected): the 'sekejap' commit deleted the dictionary, t(), catClass(), CAT_BM, catLabel() and esc()
+     from this file, so the public portal threw 'ReferenceError: t is not defined' and rendered nothing. Restored verbatim from
+     the previous commit (aa2899f). */
+  var DICT = {
+    en: { brandSub: "Malaysia & Singapore Catalogue", navCatalogue: "Product Catalogue", empAccess: "Employee access",
+      eyebrow: "Official product websites", title: "Explore Our Product Websites", subtitle: "Discover products available in Malaysia and Singapore.",
+      searchLabel: "Search products", searchPh: "Search products...", marketLabel: "Market", allMarkets: "All markets",
+      langLabel: "Language", themeLabel: "Theme", thLight: "Botanical Light", thSand: "Warm Ivory", thDark: "Forest Night",
+      emptyTitle: "Our product catalogue is being refreshed", emptySub: "Please check back shortly.", foot: "Product websites catalogue for Malaysia & Singapore.",
+      viewWebsite: "View Website", preview: "Preview", all: "All categories", shown: "{n} products", backCat: "Back to catalogue",
+      notListed: "This product is not currently listed", notListedSub: "It may no longer be available right now. Browse our live catalogue.",
+      myShort: "Malaysia", sgShort: "Singapore", sortLabel: "Sort", sortImages: "Images first", sortAz: "A–Z", noImage: "No image", previewBlocked: "Preview cannot be shown here", previewBlockedSub: "This website does not allow embedded previews. Open the website to view it.", previewUnconfirmed: "Embedding is not confirmed. If the preview stays blank, open the website.", previewLoading: "Loading preview…" },
+    bm: { brandSub: "Katalog Malaysia & Singapura", navCatalogue: "Katalog Produk", empAccess: "Akses pekerja",
+      eyebrow: "Laman web produk rasmi", title: "Terokai Laman Web Produk Kami", subtitle: "Temui produk yang tersedia di Malaysia dan Singapura.",
+      searchLabel: "Cari produk", searchPh: "Cari produk...", marketLabel: "Pasaran", allMarkets: "Semua pasaran",
+      langLabel: "Bahasa", themeLabel: "Tema", thLight: "Botanical Cerah", thSand: "Putih Gading", thDark: "Malam Hutan",
+      emptyTitle: "Katalog produk sedang dikemas kini", emptySub: "Sila semak semula tidak lama lagi.", foot: "Katalog laman web produk untuk Malaysia & Singapura.",
+      viewWebsite: "Lihat Laman Web", preview: "Pratonton", all: "Semua kategori", shown: "{n} produk", backCat: "Kembali ke katalog",
+      notListed: "Produk ini tidak disenaraikan buat masa ini", notListedSub: "Mungkin tidak tersedia buat masa ini. Lihat katalog kami.",
+      myShort: "Malaysia", sgShort: "Singapura", sortLabel: "Susun", sortImages: "Bergambar dahulu", sortAz: "A–Z", noImage: "Tiada imej", previewBlocked: "Pratonton tidak dapat dipaparkan di sini", previewBlockedSub: "Laman web ini tidak membenarkan paparan terbenam. Buka laman web untuk melihatnya.", previewUnconfirmed: "Pembenaman tidak disahkan. Jika pratonton kosong, buka laman web.", previewLoading: "Memuatkan pratonton…" }
+  };
+  Object.assign(DICT.en, { sortRecent: "Recently added", loadMore: "Load more products", shownOf: "{shown} of {total} products", noImage: "Image unavailable", catLabel: "Category" });
+  Object.assign(DICT.bm, { sortRecent: "Baru ditambah", loadMore: "Muat lagi produk", shownOf: "{shown} daripada {total} produk", noImage: "Imej tidak tersedia", catLabel: "Kategori" });
+  function t(k) { return DICT[lang][k] || DICT.en[k] || k; }
+  function catClass(c) { var s = String(c || ""), n = 0; for (var i = 0; i < s.length; i += 1) n = (n + s.charCodeAt(i)) % 6; return "c" + n; }
+  /* 2.4: ClickUp category names are kept as stored; Bahasa Melayu labels are shown when a translation exists (EN fallback). */
+  var CAT_BM = { "Beauty": "Kecantikan", "Health": "Kesihatan", "Food & Grocery": "Makanan & Barangan Runcit", "Home Appliances": "Perkakas Rumah", "Book": "Buku", "Agriculture": "Pertanian", "Cleaning Supplies": "Barangan Pembersihan", "Home & Living": "Rumah & Gaya Hidup", "Personal Care": "Penjagaan Diri", "Supplements": "Suplemen", "Fashion": "Fesyen", "Baby": "Bayi", "Kitchen": "Dapur", "Pet": "Haiwan Peliharaan" };
+  function catLabel(c) { return lang === "bm" && CAT_BM[c] ? CAT_BM[c] : c; }
+  function esc(v) { return String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function applyTexts() {
     document.querySelectorAll("[data-i]").forEach(function (el) { el.textContent = t(el.getAttribute("data-i")); });
     document.querySelectorAll("[data-ph]").forEach(function (el) { el.setAttribute("placeholder", t(el.getAttribute("data-ph"))); });
@@ -121,12 +177,9 @@
       var pick = pickUrl(p, market || "");
       var badges = (p.available || []).map(function (m) { return '<span class="pub-mkt">' + m + "</span>"; }).join("");
       var key = imgKey(p);
-      var imgSrc = "/i/" + encodeURIComponent(p.pid) + (p.iv ? "?v=" + encodeURIComponent(p.iv) : "");
       var canShowImg = Boolean(p.image) && imgState[key] !== "failed";
       var prioAttr = idx < 6 ? ' loading="eager" fetchpriority="high"' : (idx < 12 ? ' loading="eager"' : ' loading="lazy"');
-      var media = canShowImg
-        ? '<img src="' + imgSrc + '" alt="' + esc(p.name) + '"' + prioAttr + ' decoding="async" data-pub-img data-pid="' + esc(p.pid) + '" data-img-key="' + esc(key) + '">'
-        : neutralPlaceholder(p);
+      var media = canShowImg ? imgTag(p, key, heroSrc(p), prioAttr) : neutralPlaceholder(p);
       var canPreview = (p.available || []).some(function (m) { return p.markets && p.markets[m] && p.markets[m].embed !== "restricted"; });
       return '<article class="pub-card" data-pid="' + esc(p.pid) + '">' +
         '<a class="pub-media" href="' + esc(pick.url) + '" target="_blank" rel="noopener noreferrer">' + media + '<span class="pub-mkt-badges">' + badges + "</span></a>" +
@@ -137,7 +190,8 @@
         "</div></div></article>";
     }).join("");
     empty.hidden = all.length > 0;
-    schedulePreload(visible.slice(6));
+    // Visible cards first, then the rest of this batch and the start of the next one (bounded: 3 at a time).
+    schedulePreload(visible.slice(6).concat(all.slice(shown, shown + 12)));
     if (!all.length && products.length) {
       document.getElementById("pub-empty-title").textContent = lang === "bm" ? "Tiada produk sepadan" : "No products match your search";
       document.getElementById("pub-empty-sub").textContent = lang === "bm" ? "Cuba kata carian atau kategori lain." : "Try a different search term or category.";
@@ -151,6 +205,62 @@
       if (all.length > shown) { moreWrap.hidden = false; moreWrap.innerHTML = '<button type="button" class="pub-btn pub-btn-primary" id="pub-more">' + esc(t("loadMore")) + " <span class=\"pub-more-n\">(" + (all.length - shown) + ")</span></button>"; }
       else { moreWrap.hidden = true; moreWrap.innerHTML = ""; }
     }
+  }
+
+  /* 2.5.0 (corrected): when the published manifest changes ONLY in image availability, patch the affected cards
+     in place. Search text, category, market, sort, the Load More position and the scroll offset are preserved and
+     images that already loaded are never requested again. Returns true when the grid was patched. */
+  function syncCardImages() {
+    var grid = document.getElementById("pub-grid");
+    if (!grid) return false;
+    var byId = {};
+    products.forEach(function (p) { byId[p.pid] = p; });
+    var patched = 0;
+    Array.prototype.forEach.call(grid.querySelectorAll("article.pub-card"), function (card) {
+      var p = byId[card.getAttribute("data-pid")];
+      if (!p) return;
+      var media = card.querySelector(".pub-media");
+      if (!media) return;
+      var key = imgKey(p);
+      var img = media.querySelector("img[data-pub-img]");
+      var wantImg = Boolean(p.image) && imgState[key] !== "failed";
+      if (img && wantImg && img.getAttribute("data-img-key") === key) return;   // already showing this version
+      if (!img && !wantImg) return;                                             // still a genuine placeholder
+      var badges = media.querySelector(".pub-mkt-badges");
+      var holder = document.createElement("div");
+      holder.innerHTML = wantImg ? imgTag(p, key, heroSrc(p), ' loading="lazy"') : neutralPlaceholder(p);
+      var node = holder.firstChild;
+      if (!node) return;
+      // Replace whatever currently fills the card (a broken/previous image OR the neutral placeholder) so the card
+      // never ends up with both an image and a leftover placeholder.
+      var current = img || media.querySelector(".pub-ph");
+      if (current) media.replaceChild(node, current); else media.insertBefore(node, media.firstChild);
+      if (badges && badges.parentNode === media) media.appendChild(badges);
+      patched += 1;
+      if (wantImg) preloadSeen[key] = 1;
+    });
+    return patched > 0;
+  }
+
+  /* 2.5.0 (corrected): failed-image recovery runs on its OWN timer, independent of catalogue polling. A catalogue
+     that answers HTTP 304 (nothing changed) used to leave a failed image failed until the next real data change. */
+  var retryTimer = null;
+  function retryFailedImages() {
+    if (document.visibilityState === "hidden") return 0;
+    var started = 0;
+    products.forEach(function (p) {
+      if (started >= MAX_PRELOAD || !p || !p.image) return;
+      var key = imgKey(p);
+      if (imgState[key] !== "failed" || isCooling(key) || (imgFails[key] || 0) >= MAX_IMG_FAILS) return;
+      delete imgState[key]; delete preloadSeen[key];
+      started += 1;
+      schedulePreload([p]);
+    });
+    return started;
+  }
+  function startImageRetrySweep() {
+    if (retryTimer) return;
+    retryTimer = setInterval(retryFailedImages, 20000);
   }
 
   /* ---------------- Public preview page (published products only) ---------------- */
@@ -251,12 +361,18 @@
         if (!body) return false;
         var next = (body && Array.isArray(body.products)) ? body.products : [];
         var sig = JSON.stringify(next.map(function (x) { return [x.pid, x.name, x.category, x.available, x.image, x.iv || "", x.markets]; }));
+        var structSig = JSON.stringify(next.map(function (x) { return [x.pid, x.name, x.category, x.available, x.markets]; }));
         if (sig === window.__plntPubSig) return false;
+        /* An images-only change (a hero recovered, or a product gained its first genuine image) patches the
+           visible cards instead of rebuilding the catalogue. */
+        var imagesOnly = !isPreview && structSig === window.__plntPubStructSig;
         window.__plntPubSig = sig;
+        window.__plntPubStructSig = structSig;
         products = next;
         recentOrder = Array.isArray(body && body.recent) ? body.recent : [];
         enabled = Boolean(body && body.enabled);
-        if (isPreview) renderPreview(); else renderHome();
+        if (isPreview) renderPreview();
+        else if (!(imagesOnly && syncCardImages())) renderHome();
         return true;
       }).catch(function () { return false; });
     }
@@ -266,6 +382,8 @@
       recentOrder = Array.isArray(body && body.recent) ? body.recent : [];
       enabled = Boolean(body && body.enabled);
       window.__plntPubSig = JSON.stringify(products.map(function (x) { return [x.pid, x.name, x.category, x.available, x.image, x.iv || "", x.markets]; }));
+      window.__plntPubStructSig = JSON.stringify(products.map(function (x) { return [x.pid, x.name, x.category, x.available, x.markets]; }));
+      startImageRetrySweep();
       schedulePoll();
       if (isPreview) {
         var ps = new URLSearchParams(location.search);

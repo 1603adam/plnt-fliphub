@@ -152,9 +152,13 @@
   }
   function statusKey(status) { return String(status || "").toUpperCase().trim(); }
   /* ClickUp workflow status pill using the colour defined in ClickUp (any status, including future ones). */
+  /* 2.5.0 (corrected): known ClickUp statuses use consistent semantic colour families (see --st-* tokens); a status
+     this list does not know (a future ClickUp workflow state) still falls back to the colour ClickUp defines. */
+  var SEMANTIC_STATUS = { "NEW": "new", "IN PLANNING": "planning", "PLANNING": "planning", "REQUEST": "request", "PENDING FORM": "pending", "READY": "ready", "RUNNING": "running", "PAUSE": "pause", "KILL": "kill", "COMPLETE": "complete" };
   function statusPill(name, color) {
-    var c = toHexColor(color);
-    return '<span class="status-pill"' + (c ? ' style="--c:' + c + '"' : "") + '><span class="dot" aria-hidden="true"></span>' + escapeHtml(name || "UNKNOWN") + "</span>";
+    var k = SEMANTIC_STATUS[String(name || "").trim().replace(/[\s_-]+/g, " ").toUpperCase()];
+    var c = k ? "" : toHexColor(color);
+    return '<span class="status-pill' + (k ? " st-" + k : "") + '"' + (c ? ' style="--c:' + c + '"' : "") + '><span class="dot" aria-hidden="true"></span>' + escapeHtml(name || "UNKNOWN") + "</span>";
   }
   function copyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return false; });
