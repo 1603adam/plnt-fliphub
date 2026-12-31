@@ -130,3 +130,11 @@ Set the variable to `0` (or remove it) to unpublish everything on the next run.
 `HERO_REASSESS_DAYS` (21) — how often confident hero images are re-checked against their page;
 `HERO_REASSESS_WEAK_DAYS` (7) — re-check interval for low-confidence images. Defaults suit Workers Free; nothing else
 changes. Both Workers must be redeployed for 2.3.3 (see DEPLOYMENT_CHECKLIST.md).
+
+
+## 9. PLNT FlipHub 2.5.0 — optional new variables (private Worker only)
+No new secrets/bindings/DB are required. Existing Worker names, R2 bucket and Access settings are unchanged.
+- `CLICKUP_WRITE_ENABLED` — default OFF. Set `1` only when the administrator explicitly authorizes ClickUp editing. The API token must have write permission for the configured Workspace/List; otherwise FlipHub returns `CLICKUP_WRITE_FORBIDDEN`.
+- `CLICKUP_WRITE_ROLES` — optional comma-separated allowlist of roles (`admin`, `marketer`, `website_team`), default `admin`. Future roles remain read-only unless explicitly enabled here.
+- `CLICKUP_TASK_TYPE_ID` — optional numeric ClickUp custom task type. When unset, the private Worker discovers it from the first task in the configured List (fallback `0` = Task).
+The public Worker remains read-only and receives no ClickUp credentials. Activity records are stored in R2 `state/activity.json` (last 200, field names only).

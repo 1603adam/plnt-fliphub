@@ -34,6 +34,8 @@ const FIELD = {
   niche: "b56febf1-bb14-46b9-9f34-b5ca588f6500", totalVariants: "7bf68410-9c27-4421-b1bd-dd16f658f032",
   tiktokLink: "232bc7ed-fcdd-4e9e-b87f-45421536097f", remarks: "2c139322-08d4-42b5-ac19-d7b9e604d94f",
   pixelOrderForm: "f8eb532c-af93-458d-bbad-9e176d15530b", htmlOrderForm: "aaaa1111-html-order-form-field",
+  launchDate: "dddd4444-launch-date-field", unitPrice: "eeee5555-unit-price-field", contactEmail: "ffff6666-contact-email-field",
+  contactPhone: "11117777-contact-phone-field", campaignLabels: "22228888-campaign-labels-field", computedScore: "33339999-computed-score-field",
   pw: "bbbb2222-pw-field", username: "cccc3333-username-field"
 };
 export const STATUSES = [
@@ -85,6 +87,9 @@ export class MockClickUp {
     this.failPages = new Set();
     this.failAll = false;
     this.rateLimitPerMinute = options.rateLimitPerMinute || 100;
+    this.failFieldWrites = new Set();
+    this.writeForbidden = false;
+    this.nextWriteId = 1;
     this.tasks = [];
     const base = Date.UTC(2025, 0, 1);
     const total = options.count || 881;
@@ -123,6 +128,12 @@ export class MockClickUp {
       { id: FIELD.remarks, name: "Total Variant / Remarks", type: "text", value: i % 3 === 0 ? "Pakej A: 1 botol RM39\nPakej B: 2 botol RM69\n\nFree postage SM" : undefined },
       { id: FIELD.pixelOrderForm, name: "Pixel Order Form", type: "checkbox", value: i % 2 === 0 ? true : undefined },
       { id: FIELD.htmlOrderForm, name: "HTML Order Form", type: "checkbox", value: i % 3 === 0 ? "true" : undefined },
+      { id: FIELD.launchDate, name: "Launch Date", type: "date", value: i % 5 === 0 ? String(createdMs) : undefined },
+      { id: FIELD.unitPrice, name: "Unit Price", type: "currency", value: i % 4 === 0 ? 49.9 : undefined },
+      { id: FIELD.contactEmail, name: "Contact Email", type: "email", value: i % 6 === 0 ? "team@plnt.test" : undefined },
+      { id: FIELD.contactPhone, name: "Contact Phone", type: "phone", value: i % 7 === 0 ? "+60123456789" : undefined },
+      { id: FIELD.campaignLabels, name: "Campaign Labels", type: "labels", value: i % 5 === 0 ? ["l0"] : undefined, type_config: { options: [{ id: "l0", label: "Hero Priority" }, { id: "l1", label: "Seasonal" }, { id: "l2", label: "Bundle" }] } },
+      { id: FIELD.computedScore, name: "Computed Score", type: "formula", value: "92" },
       { id: FIELD.pw, name: "PW", type: "short_text", value: PW_SECRET },
       { id: FIELD.username, name: "Username", type: "short_text", value: USERNAME_SECRET }
     ];
@@ -130,7 +141,7 @@ export class MockClickUp {
       id: `86c${(100000 + i).toString(36)}`, custom_id: null, name, text_content: "private description " + PW_SECRET,
       description: "private", status: { status: status.status, color: status.color, type: status.type, orderindex: status.orderindex },
       date_created: String(createdMs), date_updated: String(createdMs + 1000), date_closed: null, archived: false,
-      creator: user(UNKNOWN_ASSIGNEE), assignees, watchers: [], checklists: [], tags: [], parent: null, priority: null,
+      creator: user(UNKNOWN_ASSIGNEE), assignees, watchers: [], checklists: [], tags: [], parent: null, priority: null, start_date: null, tags: i % 8 === 0 ? [{ name: "launch" }] : [],
       custom_fields: fields, list: i % 9 === 0 ? { id: LIST_ID, name: "Products" } : { id: OTHER_LIST_ID, name: "Products archive" }, url: `https://app.clickup.com/t/86c${(100000 + i).toString(36)}`
     };
   }
@@ -152,7 +163,7 @@ export class MockClickUp {
     const method = request.method.toUpperCase();
     this.calls.push({ method, path: url.pathname + url.search, at: Date.now() });
     if (request.headers.get("Authorization") !== TOKEN) return Response.json({ err: "Token invalid" }, { status: 401 });
-    if (method !== "GET") return Response.json({ err: "write attempted" }, { status: 400 });
+    if (method !== "GET" && this.writeForbidden) return Response.json({ err: "Token is read-only" }, { status: 403 });
     const recent = this.calls.filter((c) => Date.now() - c.at < 60000).length;
     if (recent > this.rateLimitPerMinute) return new Response("rate", { status: 429, headers: { "Retry-After": "1" } });
     if (this.latencyMs) await new Promise((r) => setTimeout(r, this.latencyMs));
@@ -161,7 +172,7 @@ export class MockClickUp {
     let m;
     if ((m = p.match(/^\/list\/(\d+)\/field$/))) return Response.json(this.fieldsPayload());
     if ((m = p.match(/^\/list\/(\d+)$/))) return Response.json({ id: LIST_ID, name: "Products", statuses: STATUSES });
-    if ((m = p.match(/^\/list\/(\d+)\/task$/))) {
+    if (method === "GET" && (m = p.match(/^\/list\/(\d+)\/task$/))) {
       const page = Number(url.searchParams.get("page") || 0);
       if (this.failPages.has(page)) return new Response("boom", { status: 500 });
       let list = this.tasks.slice();
@@ -176,9 +187,94 @@ export class MockClickUp {
       const slice = list.slice(page * this.pageSize, (page + 1) * this.pageSize);
       return Response.json({ tasks: JSON.parse(JSON.stringify(slice)), last_page: (page + 1) * this.pageSize >= list.length });
     }
-    if ((m = p.match(/^\/task\/([A-Za-z0-9_-]+)$/))) {
+    if (method === "GET" && (m = p.match(/^\/task\/([A-Za-z0-9_-]+)$/))) {
       const task = this.tasks.find((t) => t.id === m[1]);
       return task ? Response.json(JSON.parse(JSON.stringify(task))) : Response.json({ err: "not found" }, { status: 404 });
+    }
+    const findUser = (id) => {
+      const want = String(id);
+      for (const t of this.tasks) for (const a of t.assignees || []) if (String(a.id) === want) return JSON.parse(JSON.stringify(a));
+      for (const t of this.tasks) for (const f of t.custom_fields || []) if (Array.isArray(f.value)) { const u = f.value.find((x) => x && typeof x === "object" && String(x.id) === want); if (u) return JSON.parse(JSON.stringify(u)); }
+      return { id: want, username: "user" + want, name: "User " + want };
+    };
+    const statusOf = (val) => {
+      if (!val) return null;
+      const name = typeof val === "object" ? val.status || val.name : val;
+      const hit = STATUSES.find((s) => String(s.status).toLowerCase() === String(name).toLowerCase());
+      if (hit) return { status: hit.status, color: hit.color, type: hit.type, orderindex: hit.orderindex };
+      return { status: String(name || "TO DO"), color: "#64748b", type: "custom", orderindex: 99 };
+    };
+    if (method === "POST" && (m = p.match(/^\/list\/(\d+)\/task$/))) {
+      const body = await request.json().catch(() => ({}));
+      const t = this.makeTask(this.tasks.length + 5000, Date.now());
+      t.id = "w" + Date.now().toString(36) + (this.nextWriteId++);
+      t.name = String(body.name || "Untitled task");
+      t.description = typeof body.description === "string" ? body.description : "";
+      t.text_content = t.description;
+      t.status = statusOf(body.status) || statusOf("NEW") || statusOf(STATUSES[0]) || { status: "NEW", color: "#0d9488", type: "custom", orderindex: 0 };
+      t.assignees = (Array.isArray(body.assignees) ? body.assignees : []).map(findUser);
+      t.custom_fields = (t.custom_fields || []).map((f) => Object.assign({}, f, { value: undefined }));
+      t.priority = body.priority || null;
+      t.start_date = body.start_date ? String(body.start_date) : null; t.due_date = body.due_date ? String(body.due_date) : null; t.tags = Array.isArray(body.tags) ? body.tags.map((x) => ({ name: String(x) })) : [];
+      t.list = { id: LIST_ID, name: "Products" };
+      t.custom_item_id = body.custom_item_id === undefined ? 0 : body.custom_item_id;
+      t.date_created = String(Date.now()); t.date_updated = String(Date.now());
+      this.tasks.push(t);
+      return Response.json(JSON.parse(JSON.stringify(t)));
+    }
+    if (method === "PUT" && (m = p.match(/^\/task\/([A-Za-z0-9_-]+)$/))) {
+      const body = await request.json().catch(() => ({}));
+      const task = this.tasks.find((x) => x.id === m[1]);
+      if (!task) return Response.json({ err: "not found" }, { status: 404 });
+      ["name", "description", "priority"].forEach((k) => { if (body[k] !== undefined) task[k] = body[k]; }); ["start_date", "due_date"].forEach((k) => { if (body[k] !== undefined) task[k] = body[k] === null ? null : String(body[k]); });
+      if (body.description !== undefined) task.text_content = body.description;
+      if (body.status !== undefined) task.status = statusOf(body.status) || task.status;
+      if (body.assignees && typeof body.assignees === "object") {
+        let next = (task.assignees || []).slice();
+        (body.assignees.rem || []).forEach((id) => { next = next.filter((a) => String(a.id) !== String(id)); });
+        (body.assignees.add || []).forEach((id) => { if (!next.some((a) => String(a.id) === String(id))) next.push(findUser(id)); });
+        task.assignees = next;
+      }
+      return Response.json(JSON.parse(JSON.stringify(this.touch(task))));
+    }
+    if (method === "POST" && (m = p.match(/^\/task\/([A-Za-z0-9_-]+)\/tag\/([^/]+)$/))) {
+      const task = this.tasks.find((x) => x.id === m[1]);
+      if (!task) return Response.json({ err: "not found" }, { status: 404 });
+      const tag = decodeURIComponent(m[2]);
+      task.tags = Array.isArray(task.tags) ? task.tags : [];
+      if (!task.tags.some((x) => String(x.name || x).toLowerCase() === tag.toLowerCase())) task.tags.push({ name: tag });
+      return Response.json(JSON.parse(JSON.stringify(this.touch(task))));
+    }
+    if (method === "DELETE" && (m = p.match(/^\/task\/([A-Za-z0-9_-]+)\/tag\/([^/]+)$/))) {
+      const task = this.tasks.find((x) => x.id === m[1]);
+      if (!task) return Response.json({ err: "not found" }, { status: 404 });
+      const tag = decodeURIComponent(m[2]).toLowerCase();
+      task.tags = (task.tags || []).filter((x) => String(x.name || x).toLowerCase() !== tag);
+      return Response.json(JSON.parse(JSON.stringify(this.touch(task))));
+    }
+    if (method === "POST" && (m = p.match(/^\/task\/([A-Za-z0-9_-]+)\/field\/([A-Za-z0-9_-]+)$/))) {
+      const body = await request.json().catch(() => ({}));
+      if (this.failFieldWrites.has(m[2])) return Response.json({ err: "field write failed" }, { status: 500 });
+      const task = this.tasks.find((x) => x.id === m[1]);
+      if (!task) return Response.json({ err: "not found" }, { status: 404 });
+      const field = (task.custom_fields || []).find((f) => f.id === m[2]);
+      if (!field) return Response.json({ err: "field not found" }, { status: 404 });
+      if (field.type === "formula") return Response.json({ err: "computed field is read-only" }, { status: 400 });
+      let value = body.value;
+      if (field.type === "users") value = (Array.isArray(value) ? value : [value]).filter(Boolean).map(findUser);
+      field.value = value;
+      this.touch(task);
+      return Response.json({ field: { id: field.id, value: field.value } });
+    }
+    if (method === "DELETE" && (m = p.match(/^\/task\/([A-Za-z0-9_-]+)\/field\/([A-Za-z0-9_-]+)$/))) {
+      const task = this.tasks.find((x) => x.id === m[1]);
+      if (!task) return Response.json({ err: "not found" }, { status: 404 });
+      const field = (task.custom_fields || []).find((f) => f.id === m[2]);
+      if (!field) return Response.json({ err: "field not found" }, { status: 404 });
+      if (field.type === "formula") return Response.json({ err: "computed field is read-only" }, { status: 400 });
+      field.value = undefined;
+      this.touch(task);
+      return Response.json({});
     }
     return Response.json({ err: "unknown" }, { status: 404 });
   }
@@ -261,7 +357,7 @@ export function landingHtml(host) {
 }
 const SITE_RE = /(kedaisini\.com|grabsini\.com|ordersini\.co|shopnow\.com\.my|vercel\.app)$/;
 export class MockWeb {
-  constructor() { this.calls = []; this.overrides = new Map(); }   // host → (request) => Response | throws
+  constructor() { this.calls = []; this.overrides = new Map(); this.formOverrides = new Map(); }   // host → (request) => Response | throws
   async handle(request) {
     const url = new URL(request.url);
     this.calls.push({ method: request.method, url: url.toString() });
@@ -272,6 +368,8 @@ export class MockWeb {
       const m = url.pathname.match(/^\/api\/order-forms\/slug\/([^/]+)$/);
       if (!m) return Response.json({ success: false }, { status: 404 });
       const site = decodeURIComponent(m[1]).replace(/^www\./, "");
+      const fOv = this.formOverrides && this.formOverrides.get(site);
+      if (fOv) return fOv(request, site);
       const kind = siteKind(site);
       if (kind === "static-wp" || !SITE_RE.test(site)) return Response.json({ success: false, error: "Order form not found" }, { status: 404 });
       return Response.json({ success: true, data: { id: "42cea876-form", slug: site, status: "active", html_preset_content: presetHtml(site), currency: "MYR" } });

@@ -124,3 +124,29 @@ html[data-mode="dark"] .pub-btn { border-color: var(--border); }
 @media (min-width: 701px) and (max-width: 1100px) { .pub-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; } }
 .pub-ph svg { opacity: .9; }
 .pub-ph .pub-ph-text { font-size: 12.5px; font-weight: 600; }
+
+
+/* PLNT FlipHub 2.5.0 — public catalogue refinements */
+.pub-more-wrap { display: flex; justify-content: center; padding: 24px 0 8px; }
+.pub-more-wrap[hidden] { display: none; }
+.pub-more-n { font-weight: 600; opacity: .8; }
+.pub-ph { gap: 6px; padding: 16px 14px; background: linear-gradient(150deg, color-mix(in srgb, var(--surface-2) 82%, #fff), var(--ph-bg)); }
+.pub-ph-mark { display: block; line-height: 0; color: var(--green); opacity: .7; }
+.pub-ph-name { font-family: var(--display); font-size: 13px; font-weight: 700; line-height: 1.3; max-width: 100%; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.pub-ph-text { font-size: 11.5px; font-weight: 600; opacity: .72; text-transform: uppercase; letter-spacing: .05em; }
+html[data-mode="dark"] .pub-ph { background: linear-gradient(150deg, color-mix(in srgb, var(--surface-2) 82%, #000), var(--ph-bg)); }
+.pub-cat { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px; border: 1px solid transparent; font-size: 11px; font-weight: 700; letter-spacing: .02em; width: fit-content; }
+.pub-cat::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .85; }
+.pub-cat.c0 { color: #0E6B36; background: #E8F6EE; border-color: #BDE5CC; }
+.pub-cat.c1 { color: #1E40AF; background: #EAF1FE; border-color: #C4D7FA; }
+.pub-cat.c2 { color: #6B21A8; background: #F5EBFD; border-color: #E0C7F5; }
+.pub-cat.c3 { color: #92400E; background: #FDF3E3; border-color: #F5D9AE; }
+.pub-cat.c4 { color: #9D174D; background: #FCE9F2; border-color: #F4C3DC; }
+.pub-cat.c5 { color: #0F5F59; background: #E3F5F3; border-color: #B5E3DE; }
+html[data-mode="dark"] .pub-cat.c0 { color: #4ADE80; background: #0F2A1A; border-color: #1F5233; }
+html[data-mode="dark"] .pub-cat.c1 { color: #60A5FA; background: #10233D; border-color: #1E3F66; }
+html[data-mode="dark"] .pub-cat.c2 { color: #C084FC; background: #2A1A3D; border-color: #4A2E6B; }
+html[data-mode="dark"] .pub-cat.c3 { color: #FBBF24; background: #33240D; border-color: #5A4216; }
+html[data-mode="dark"] .pub-cat.c4 { color: #F472B6; background: #3A1526; border-color: #6B2944; }
+html[data-mode="dark"] .pub-cat.c5 { color: #2DD4BF; background: #0D2F2C; border-color: #1B4F49; }
+.pub-actions .pub-btn { flex: 1; text-align: center; }

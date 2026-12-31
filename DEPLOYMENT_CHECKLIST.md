@@ -1,3 +1,25 @@
+# Deployment Checklist — PLNT FlipHub 2.5.0
+
+> In-place patch of 2.4.2. Same deployment root, Worker names, Wrangler configs, R2 bucket, Access, cron and existing env names. Do not delete R2 objects or reset sync. No automatic deploy was performed by this task.
+
+## Before
+- [ ] Back up/note current Worker deployment for rollback.
+- [ ] Confirm `FLIPHUB_ASSETS`, Access config, ClickUp token and existing role allowlist remain intact.
+- [ ] Review `UPGRADE_2.5.0.md` (root cause, security, migration compatibility, limitations).
+
+## Deploy
+- [ ] Private: `npx wrangler deploy` (or GitHub Workers Builds).
+- [ ] Public: `npx wrangler deploy --config wrangler.public.jsonc`.
+- [ ] Optional, only if editing is intended: set private Worker variable `CLICKUP_WRITE_ENABLED=1`; optionally `CLICKUP_WRITE_ROLES=admin`, `CLICKUP_TASK_TYPE_ID`. Ensure token has write permission.
+- [ ] Do not change Worker names, routes, bindings, bucket or Access audience/team domain.
+
+## After
+- [ ] `/api/fh/health` version `2.5.0`; public Worker read-only.
+- [ ] Check Settings → Images diagnostics and wait for automatic hero backlog drain; no routine manual sync required.
+- [ ] Verify public portal pagination/Recently added/missing-image cards and unchanged product field contract.
+- [ ] Verify admin edit on an approved test task, conflict/partial errors, and check `state/activity.json`.
+- [ ] Rollback if needed: redeploy previous 2.4.2 code; additive R2 fields are ignored by 2.4.2; do not delete R2.
+
 # Deployment Checklist — PLNT FlipHub 2.4.2
 
 ## 2.4.2 — what to deploy

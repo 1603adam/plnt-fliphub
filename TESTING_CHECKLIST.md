@@ -1,3 +1,33 @@
+# Testing Checklist — PLNT FlipHub 2.5.0
+
+## Executed in this sandbox (31 Dec 2026)
+- [x] Syntax checks (`node --check`) both Workers, all frontend JS modules, portal JS, test files — **PASS**.
+- [x] Original 2.4.2 regression suite (v231, v232, v233, v241, v242, worker, v23, free-plan) — **80 / 80 PASS**.
+- [x] New `tests/v250.test.mjs` — **6 / 6 PASS** (hero extraction fixtures, public recent order/contract, write gate/roles/origin, create/edit/conflict/partial/rate, UI structure).
+- [x] Combined Node run — **86 / 86 PASS**.
+- [x] Wrangler dry runs (private `--keep-vars --dry-run`; public `--dry-run`) — see final acceptance output; must not deploy.
+- [x] No live ClickUp data changed; no deploy/push performed.
+- [ ] Playwright Chromium suites and before/after screenshots across desktop/tablet/mobile and themes — **NOT RUN** (Playwright not installed in sandbox). Outstanding manual/live verification; do not treat local Node tests as production proof.
+- [ ] Live Cloudflare Access + real ClickUp write token verification — requires administrator-approved test task/deployment.
+
+## Targeted areas
+### Hero
+- [x] Lazy-loaded srcset / CSS background / builder hero slot / logo+placeholder+testimonial+Meriah poster fixtures.
+- [x] Original queue, repair cursor, R2 repair, public projection and free-plan batch tests pass.
+- [ ] Live hero coverage after deploy must be measured from Settings diagnostics; historical 301/81 evidence is pre-2.5.0.
+
+### ClickUp writes (mocked)
+- [x] Write gate off by default; unauthorized/non-admin/cross-origin rejected; public Worker read-only.
+- [x] Native update, custom field update, create in configured List, duplicate requestId, conflict 409, partial 207, token permission 403, out-of-list 403, rate 429, activity log no token.
+- [x] No task deletion or ClickUp proxy.
+- [ ] Live write only on an explicitly approved test task; token scope must be confirmed by admin.
+
+### Portal / UI / portfolio
+- [x] Product key contract unchanged; top-level recent order; ETag invalidates on recent change; Load More/search/sort code present.
+- [x] Static/UI structure checks for theme tokens, task sections, editor, portfolio and portal pagination.
+- [ ] Browser screenshots and responsive/theme visual QA not run in sandbox.
+- [ ] Portfolio identity/Former Employees covered by original v242 tests; browser profile interactions not run.
+
 # Testing Checklist — PLNT FlipHub 2.4.2
 
 ## 2.4.2 — tested in this sandbox (80/80 Node + 202/205 live URL audit)

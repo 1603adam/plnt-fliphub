@@ -57,7 +57,9 @@
       if (response.status >= 500 && response.status !== 503 && attempt < attempts - 1) { await sleep(600); continue; }
       if (!response.ok) {
         var code = body && body.code ? String(body.code) : response.status === 401 ? "UNAUTHORIZED" : response.status === 403 ? "FORBIDDEN" : response.status === 404 ? "NOT_FOUND" : "UPSTREAM";
-        throw new ApiError(code, response.status, body && body.error ? String(body.error).slice(0, 200) : "Request failed");
+        var apiErr = new ApiError(code, response.status, body && body.error ? String(body.error).slice(0, 240) : "Request failed");
+        apiErr.body = body;
+        throw apiErr;
       }
       if (!body || typeof body !== "object") throw new ApiError("INVALID_RESPONSE", response.status, "Unexpected response format");
       return body;
@@ -93,7 +95,7 @@
       var raw = body && body.user ? body.user : null;
       var role = normalizeRole(raw && raw.role);
       if (!raw || ["admin", "marketer", "website_team"].indexOf(role) < 0) throw new ApiError("ROLES_NOT_CONFIGURED", 403, "Employee role is not configured");
-      state.user = { email: String(raw.email || ""), name: String(raw.name || raw.email || "Employee"), role: role, marketerKey: String(raw.marketerKey || ""), teamMemberKey: String(raw.teamMemberKey || "") };
+      state.user = { email: String(raw.email || ""), name: String(raw.name || raw.email || "Employee"), role: role, marketerKey: String(raw.marketerKey || ""), teamMemberKey: String(raw.teamMemberKey || ""), canWrite: Boolean(raw.canWrite) };
       state.apiAvailable = true;
       return state.user;
     })();
@@ -272,6 +274,8 @@
     retryOne: function (queue, taskId, market) { return adminCall("/private/admin/retry", { method: "POST", body: { queue: queue, taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     confirmHero: function (taskId, market) { return adminCall("/private/hero/confirm", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     restoreHero: function (taskId, market) { return adminCall("/private/hero/restore", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
+    clearHeroOverride: function (taskId, market) { return adminCall("/private/hero/clear-override", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
+    bulkRecoverHeroes: function (mode, limit) { return adminCall("/private/hero/recover", { method: "POST", timeoutMs: 25000, body: { mode: mode || "missing_and_failed", limit: limit || 30 } }); },
     retryHeroOne: function (taskId, market) { return adminCall("/private/hero/retry-one", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     uploadHero: function (taskId, market, file) {
       var fd = new FormData(); fd.append("taskId", U.cleanId(taskId)); fd.append("market", U.cleanMarket(market)); fd.append("file", file);
@@ -299,6 +303,11 @@
     return state.publicResult;
   }
 
+  function taskOptions(refresh) { return adminCall("/private/task/options" + (refresh ? "?refresh=1" : ""), { timeoutMs: 20000 }); }
+  function taskActivity(taskId) { return request("/private/activity" + (taskId ? "?taskId=" + encodeURIComponent(U.cleanId(taskId)) : ""), { timeoutMs: 15000 }); }
+  function createTask(payload) { return adminCall("/private/task/create", { method: "POST", timeoutMs: 45000, body: payload }); }
+  function updateTask(payload) { return adminCall("/private/task/update", { method: "POST", timeoutMs: 45000, body: payload }); }
+
   function getState() {
     return {
       user: state.user, loaded: state.loaded, version: state.version, meta: state.meta, connection: state.connection,
@@ -312,7 +321,7 @@
     getSession: getSession, getHealth: getHealth, start: start, watch: watch, loadSnapshot: loadSnapshot, checkVersion: checkVersion,
     stopPolling: stopPolling, getTasks: function () { return state.tasks; }, getTaskById: function (id) { return state.byId[U.cleanId(id)] || null; },
     getStatuses: function () { return state.statuses; }, getChanges: function () { return state.changes; }, getTeamAliases: function () { return state.teamAliases; }, setTeamAliases: function (a) { state.teamAliases = a || Object.create(null); },
-    getTaskDetail: getTaskDetail, admin: admin, getPublicCatalogue: getPublicCatalogue, getCustomerView: getCustomerView, isAuthError: isAuthError,
+    getTaskDetail: getTaskDetail, taskOptions: taskOptions, taskActivity: taskActivity, createTask: createTask, updateTask: updateTask, admin: admin, getPublicCatalogue: getPublicCatalogue, getCustomerView: getCustomerView, isAuthError: isAuthError,
     isAuthenticated: function () { return Boolean(state.user); }
   };
 })(window);

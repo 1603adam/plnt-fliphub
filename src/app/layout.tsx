@@ -1,6 +1,16 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-export const metadata: Metadata = { title: "PLNT FlipHub 2.3.3 — release package", description: "Sandbox preview page for the PLNT FlipHub 2.3.3 release package." };
+import "./globals.css";
+
+export const metadata: Metadata = {
+  title: "Arena Next.js PostgreSQL Starter",
+  description: "Starter template with Next.js, Drizzle, and PostgreSQL.",
+};
+
 export default function RootLayout({ children }: { children: ReactNode }) {
-  return (<html lang="en"><body style={{ margin: 0, fontFamily: "Inter, system-ui, sans-serif", background: "#F7F8F4", color: "#14291E" }}>{children}</body></html>);
+  return (
+    <html lang="en">
+      <body className="bg-slate-100 text-slate-900 antialiased">{children}</body>
+    </html>
+  );
 }

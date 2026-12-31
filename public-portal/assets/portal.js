@@ -3,7 +3,52 @@
 (function () {
   "use strict";
   var lang = "en", cat = "", q = "", market = "", sort = "images";
+  var shown = 24, PAGE_SIZE = 24, recentOrder = [];
+  function recentRank(p) { var i = recentOrder.indexOf(p.pid); return i < 0 ? 1e9 : i; }
   var products = [], enabled = false;
+  var imgState = Object.create(null), preloadQueue = [], preloadActive = 0, MAX_PRELOAD = 3, preloadSeen = Object.create(null);
+  function imgKey(p) { return p.pid + ":" + (p.iv || ""); }
+  function neutralPlaceholder(p) {
+    return '<div class="pub-ph"><span class="pub-ph-mark" aria-hidden="true"><svg viewBox="0 0 64 64" width="42" height="42" fill="none"><path d="M18 46c0-18 14-28 30-28 0 18-10 30-28 30Z" fill="currentColor" opacity=".35"/><path d="M14 50c6-12 14-20 26-25" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></span><strong class="pub-ph-name">' + esc(p.name) + '</strong><span class="pub-ph-text">' + esc(t("noImage")) + "</span></div>";
+  }
+  function pumpPreload() {
+    while (preloadActive < MAX_PRELOAD && preloadQueue.length) {
+      var job = preloadQueue.shift();
+      if (!job || imgState[job.key] === "loaded" || imgState[job.key] === "failed") continue;
+      preloadActive += 1;
+      (function (j) {
+        var loader = new Image();
+        loader.decoding = "async";
+        loader.onload = function () { imgState[j.key] = "loaded"; preloadActive -= 1; pumpPreload(); };
+        loader.onerror = function () { imgState[j.key] = "failed"; preloadActive -= 1; pumpPreload(); };
+        loader.src = j.src;
+      })(job);
+    }
+  }
+  function schedulePreload(list) {
+    list.forEach(function (p) {
+      if (!p || !p.image) return;
+      var key = imgKey(p);
+      if (preloadSeen[key] || imgState[key] === "loaded" || imgState[key] === "failed") return;
+      preloadSeen[key] = 1;
+      preloadQueue.push({ key: key, src: "/i/" + encodeURIComponent(p.pid) + (p.iv ? "?v=" + encodeURIComponent(p.iv) : "") });
+    });
+    pumpPreload();
+  }
+  document.addEventListener("load", function (e) { var img = e.target; if (img && img.tagName === "IMG" && img.hasAttribute("data-pub-img")) { var k = img.getAttribute("data-img-key"); if (k) imgState[k] = "loaded"; } }, true);
+  document.addEventListener("error", function (e) {
+    var img = e.target;
+    if (!img || img.tagName !== "IMG" || !img.hasAttribute("data-pub-img") || img.getAttribute("data-img-fallback-done") === "1") return;
+    img.setAttribute("data-img-fallback-done", "1");
+    var k = img.getAttribute("data-img-key");
+    if (k) imgState[k] = "failed";
+    var holder = img.closest(".pub-media");
+    if (holder) {
+      var tmp = document.createElement("div");
+      tmp.innerHTML = neutralPlaceholder({ name: img.getAttribute("alt") || "" });
+      if (tmp.firstChild) holder.replaceChild(tmp.firstChild, img);
+    }
+  }, true);
   var DICT = {
     en: { brandSub: "Malaysia & Singapore Catalogue", navCatalogue: "Product Catalogue", empAccess: "Employee access",
       eyebrow: "Official product websites", title: "Explore Our Product Websites", subtitle: "Discover products available in Malaysia and Singapore.",
@@ -22,7 +67,10 @@
       notListed: "Produk ini tidak disenaraikan buat masa ini", notListedSub: "Mungkin tidak tersedia buat masa ini. Lihat katalog kami.",
       myShort: "Malaysia", sgShort: "Singapura", sortLabel: "Susun", sortImages: "Bergambar dahulu", sortAz: "A–Z", noImage: "Tiada imej", previewBlocked: "Pratonton tidak dapat dipaparkan di sini", previewBlockedSub: "Laman web ini tidak membenarkan paparan terbenam. Buka laman web untuk melihatnya.", previewUnconfirmed: "Pembenaman tidak disahkan. Jika pratonton kosong, buka laman web.", previewLoading: "Memuatkan pratonton…" }
   };
+  Object.assign(DICT.en, { sortRecent: "Recently added", loadMore: "Load more products", shownOf: "{shown} of {total} products", noImage: "Image unavailable", catLabel: "Category" });
+  Object.assign(DICT.bm, { sortRecent: "Baru ditambah", loadMore: "Muat lagi produk", shownOf: "{shown} daripada {total} produk", noImage: "Imej tidak tersedia", catLabel: "Kategori" });
   function t(k) { return DICT[lang][k] || DICT.en[k] || k; }
+  function catClass(c) { var s = String(c || ""), n = 0; for (var i = 0; i < s.length; i += 1) n = (n + s.charCodeAt(i)) % 6; return "c" + n; }
   /* 2.4: ClickUp category names are kept as stored; Bahasa Melayu labels are shown when a translation exists (EN fallback). */
   var CAT_BM = { "Beauty": "Kecantikan", "Health": "Kesihatan", "Food & Grocery": "Makanan & Barangan Runcit", "Home Appliances": "Perkakas Rumah", "Book": "Buku", "Agriculture": "Pertanian", "Cleaning Supplies": "Barangan Pembersihan", "Home & Living": "Rumah & Gaya Hidup", "Personal Care": "Penjagaan Diri", "Supplements": "Suplemen", "Fashion": "Fesyen", "Baby": "Bayi", "Kitchen": "Dapur", "Pet": "Haiwan Peliharaan" };
   function catLabel(c) { return lang === "bm" && CAT_BM[c] ? CAT_BM[c] : c; }
@@ -54,40 +102,56 @@
   }
   function renderHome() {
     renderCats();
-    var list = products.filter(function (p) {
+    var all = products.filter(function (p) {
       if (cat && p.category !== cat) return false;
       if (market && (p.available || []).indexOf(market) < 0) return false;
       if (q) { var h = (p.name + " " + (p.category || "")).toLowerCase(); if (h.indexOf(q.toLowerCase()) < 0) return false; }
       return true;
     });
-    // Products with a genuine hero image first (then A–Z) by default; plain A–Z on request. Nothing is hidden.
-    list.sort(function (a, b) { return (sort === "images" ? (b.image ? 1 : 0) - (a.image ? 1 : 0) : 0) || a.name.localeCompare(b.name); });
+    // 2.5.0: genuine recently-added sort using the top-level recent PID order from ClickUp date_created; unknown PIDs sort last.
+    all.sort(function (a, b) {
+      if (sort === "recent") return (recentRank(a) - recentRank(b)) || (a.name || "").localeCompare(b.name || "");
+      if (sort === "images") { var d = (b.image ? 1 : 0) - (a.image ? 1 : 0); if (d) return d; }
+      return (a.name || "").localeCompare(b.name || "");
+    });
+    var visible = all.slice(0, shown);
     var countEl = document.getElementById("pub-count");
-    if (countEl) countEl.textContent = products.length ? t("shown").replace("{n}", list.length) : "";
+    if (countEl) countEl.textContent = products.length ? t("shownOf").replace("{shown}", visible.length).replace("{total}", all.length) : "";
     var grid = document.getElementById("pub-grid"), empty = document.getElementById("pub-empty");
     if (!grid || !empty) return;
-    grid.innerHTML = list.map(function (p) {
+    grid.innerHTML = visible.map(function (p, idx) {
       var pick = pickUrl(p, market || "");
       var badges = (p.available || []).map(function (m) { return '<span class="pub-mkt">' + m + "</span>"; }).join("");
+      var key = imgKey(p);
       var imgSrc = "/i/" + encodeURIComponent(p.pid) + (p.iv ? "?v=" + encodeURIComponent(p.iv) : "");
-      var media = p.image
-        ? '<img src="' + imgSrc + '" alt="' + esc(p.name) + '" loading="lazy" decoding="async" data-pub-img>'
-        : '<div class="pub-ph" aria-hidden="true"><svg viewBox="0 0 64 64" width="46" height="46" fill="none"><path d="M18 46c0-18 14-28 30-28 0 18-10 30-28 30Z" fill="currentColor" opacity=".35"/><path d="M14 50c6-12 14-20 26-25" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span class="pub-ph-text">' + esc(t("noImage")) + "</span></div>";
+      var canShowImg = Boolean(p.image) && imgState[key] !== "failed";
+      var prioAttr = idx < 6 ? ' loading="eager" fetchpriority="high"' : (idx < 12 ? ' loading="eager"' : ' loading="lazy"');
+      var media = canShowImg
+        ? '<img src="' + imgSrc + '" alt="' + esc(p.name) + '"' + prioAttr + ' decoding="async" data-pub-img data-img-key="' + esc(key) + '">'
+        : neutralPlaceholder(p);
+      var canPreview = (p.available || []).some(function (m) { return p.markets && p.markets[m] && p.markets[m].embed !== "restricted"; });
       return '<article class="pub-card" data-pid="' + esc(p.pid) + '">' +
         '<a class="pub-media" href="' + esc(pick.url) + '" target="_blank" rel="noopener noreferrer">' + media + '<span class="pub-mkt-badges">' + badges + "</span></a>" +
-        '<div class="pub-card-b">' + (p.category ? '<span class="pub-cat">' + esc(catLabel(p.category)) + "</span>" : "") +
+        '<div class="pub-card-b">' + (p.category ? '<span class="pub-cat ' + catClass(p.category) + '">' + esc(catLabel(p.category)) + "</span>" : "") +
         '<h2 class="pub-name">' + esc(p.name) + "</h2>" +
-        '<div class="pub-actions"><a class="pub-btn pub-btn-primary" href="' + esc(pick.url) + '" target="_blank" rel="noopener noreferrer">' + esc(t("viewWebsite")) + '</a><a class="pub-btn pub-btn-outline" href="/preview.html?pid=' + encodeURIComponent(p.pid) + "&market=" + encodeURIComponent(pick.m) + '">' + esc(t("preview")) + "</a></div>" +
-        "</div></article>";
+        '<div class="pub-actions"><a class="pub-btn pub-btn-primary" href="' + esc(pick.url) + '" target="_blank" rel="noopener noreferrer">' + esc(t("viewWebsite")) + "</a>" +
+        (canPreview ? '<a class="pub-btn pub-btn-outline" href="/preview.html?pid=' + encodeURIComponent(p.pid) + "&market=" + encodeURIComponent(pick.m) + '">' + esc(t("preview")) + "</a>" : "") +
+        "</div></div></article>";
     }).join("");
-    empty.hidden = list.length > 0;
-    if (!list.length && products.length) {
-      // Filtered to zero results (still a clean customer-friendly message, never internal details).
+    empty.hidden = all.length > 0;
+    schedulePreload(visible.slice(6));
+    if (!all.length && products.length) {
       document.getElementById("pub-empty-title").textContent = lang === "bm" ? "Tiada produk sepadan" : "No products match your search";
-      document.getElementById("pub-empty-sub").textContent = lang === "bm" ? "Cuba perkataan carian atau kategori lain." : "Try a different search term or category.";
+      document.getElementById("pub-empty-sub").textContent = lang === "bm" ? "Cuba kata carian atau kategori lain." : "Try a different search term or category.";
     } else {
       document.getElementById("pub-empty-title").textContent = t("emptyTitle");
       document.getElementById("pub-empty-sub").textContent = t("emptySub");
+    }
+    var moreWrap = document.getElementById("pub-more-wrap");
+    if (!moreWrap && grid.parentNode) { moreWrap = document.createElement("div"); moreWrap.id = "pub-more-wrap"; moreWrap.className = "pub-more-wrap"; grid.parentNode.insertBefore(moreWrap, grid.nextSibling); }
+    if (moreWrap) {
+      if (all.length > shown) { moreWrap.hidden = false; moreWrap.innerHTML = '<button type="button" class="pub-btn pub-btn-primary" id="pub-more">' + esc(t("loadMore")) + " <span class=\"pub-more-n\">(" + (all.length - shown) + ")</span></button>"; }
+      else { moreWrap.hidden = true; moreWrap.innerHTML = ""; }
     }
   }
 
@@ -192,6 +256,7 @@
         if (sig === window.__plntPubSig) return false;
         window.__plntPubSig = sig;
         products = next;
+        recentOrder = Array.isArray(body && body.recent) ? body.recent : [];
         enabled = Boolean(body && body.enabled);
         if (isPreview) renderPreview(); else renderHome();
         return true;
@@ -200,6 +265,7 @@
     document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") refreshCatalogue(); });
     fetch("/api/public/catalogue", { cache: "no-store", credentials: "omit" }).then(function (r) { lastEtag = r.headers.get("ETag") || ""; return r.json(); }).then(function (body) {
       products = (body && Array.isArray(body.products)) ? body.products : [];
+      recentOrder = Array.isArray(body && body.recent) ? body.recent : [];
       enabled = Boolean(body && body.enabled);
       window.__plntPubSig = JSON.stringify(products.map(function (x) { return [x.pid, x.name, x.category, x.available, x.image, x.iv || "", x.markets]; }));
       schedulePoll();
@@ -212,12 +278,14 @@
       } else {
         renderHome();
         var qEl = document.getElementById("pub-q"), mEl = document.getElementById("pub-market");
-        if (qEl) qEl.addEventListener("input", function () { q = qEl.value; renderHome(); });
-        if (mEl) mEl.onchange = function () { market = mEl.value; renderHome(); };
+        if (qEl) qEl.addEventListener("input", function () { q = qEl.value; shown = PAGE_SIZE; renderHome(); });
+        if (mEl) mEl.onchange = function () { market = mEl.value; shown = PAGE_SIZE; renderHome(); };
         var sEl = document.getElementById("pub-sort");
-        if (sEl) sEl.onchange = function () { sort = sEl.value === "az" ? "az" : "images"; renderHome(); };
+        if (sEl) sEl.onchange = function () { sort = sEl.value === "az" ? "az" : sEl.value === "recent" ? "recent" : "images"; shown = PAGE_SIZE; renderHome(); };
         var cats = document.getElementById("pub-cats");
-        if (cats) cats.addEventListener("click", function (e) { var b = e.target.closest("[data-cat]"); if (!b) return; cat = b.getAttribute("data-cat"); renderHome(); });
+        if (cats) cats.addEventListener("click", function (e) { var b = e.target.closest("[data-cat]"); if (!b) return; cat = b.getAttribute("data-cat"); shown = PAGE_SIZE; renderHome(); });
+        document.addEventListener("click", function (e) { if (e.target.closest("#pub-more")) { shown += PAGE_SIZE; renderHome(); } });
+        if (sEl) sort = sEl.value === "az" ? "az" : sEl.value === "recent" ? "recent" : "images";
       }
     }).catch(function () {
       if (document.getElementById("pub-empty")) renderHome();

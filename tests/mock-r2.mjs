@@ -11,7 +11,7 @@ function toBytes(value) {
 }
 
 export class MockR2 {
-  constructor() { this.store = new Map(); this.ops = { get: 0, put: 0, list: 0, delete: 0, head: 0 }; this.failPuts = false; }
+  constructor() { this.store = new Map(); this.ops = { get: 0, put: 0, list: 0, delete: 0, head: 0 }; this.failPuts = false; this.failPutPrefix = ""; }
   _object(key, rec, withBody) {
     const bytes = rec.bytes;
     const obj = {
@@ -42,7 +42,7 @@ export class MockR2 {
   async head(key) { this.ops.head += 1; const rec = this.store.get(key); return rec ? this._object(key, rec, false) : null; }
   async put(key, value, options) {
     this.ops.put += 1;
-    if (this.failPuts) throw new Error("Mock R2 put failure");
+    if (this.failPuts || (this.failPutPrefix && String(key).startsWith(this.failPutPrefix))) throw new Error("Mock R2 put failure");
     options = options || {};
     const existing = this.store.get(key);
     if (!this._check(options.onlyIf, existing)) return null;

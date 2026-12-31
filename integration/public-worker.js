@@ -69,7 +69,7 @@ function sanitizeProducts(list, genMatch, imagesMap) {
 }
 async function loadPublished(env) {
   const b = bucketOf(env);
-  if (!b) return { enabled: false, generation: "", imgGeneration: "", products: [], images: {}, updatedAt: null };
+  if (!b) return { enabled: false, generation: "", imgGeneration: "", products: [], recent: [], images: {}, updatedAt: null };
   let doc = await readJson(b, PUBLIC_CAT_KEY);
   let imgsDoc = await readJson(b, PUBLIC_IMG_KEY);
   const docGen = doc && typeof doc.generation === "string" ? doc.generation : "";
@@ -103,11 +103,15 @@ async function loadPublished(env) {
   const enabled = Boolean(activeDoc && activeDoc.enabled !== false);
   const list = enabled && Array.isArray(activeDoc.products) ? activeDoc.products : [];
   const products = sanitizeProducts(list, strictMatch, activeImages);
+  // 2.5.0: top-level recent PID order only; sanitized products keep the exact 2.4.2 key contract.
+  const currentPids = new Set(products.map((p) => p.pid));
+  const recent = (Array.isArray(activeDoc && activeDoc.recent) ? activeDoc.recent : []).filter((pid) => typeof pid === "string" && currentPids.has(pid));
   return {
     enabled,
     generation: activeGen,
     imgGeneration: activeImgGen,
     products,
+    recent,
     images: strictMatch ? activeImages : {},
     updatedAt: activeDoc ? activeDoc.updatedAt || null : null
   };
@@ -132,8 +136,8 @@ export default {
         const pub = await loadPublished(env);
         // 2.4.2 Bug B fix: ETag reflects ALL visible state (enabled, generation, image manifest generation,
         // product names, categories, market URLs and image availability). Never returns 304 when images appear.
-        const payload = { success: true, enabled: pub.enabled, count: pub.products.length, updatedAt: pub.updatedAt, products: pub.products };
-        const validator = await sha16(JSON.stringify({ enabled: pub.enabled, g: pub.generation, ig: pub.imgGeneration, u: pub.updatedAt, p: pub.products, im: pub.products.map((x) => x.image && pub.images[x.pid] ? [x.pid, pub.images[x.pid].key, pub.images[x.pid].hash || ""] : null) }));
+        const payload = { success: true, enabled: pub.enabled, count: pub.products.length, updatedAt: pub.updatedAt, products: pub.products, recent: pub.recent || [] };
+        const validator = await sha16(JSON.stringify({ enabled: pub.enabled, g: pub.generation, ig: pub.imgGeneration, u: pub.updatedAt, p: pub.products, r: pub.recent || [], im: pub.products.map((x) => x.image && pub.images[x.pid] ? [x.pid, pub.images[x.pid].key, pub.images[x.pid].hash || ""] : null) }));
         const etag = 'W/"' + validator + '"';
         if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers: headers({ ETag: etag, "Cache-Control": "public, max-age=30, must-revalidate" }) });
         return json(payload, 200, {

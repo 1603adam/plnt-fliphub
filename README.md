@@ -1,3 +1,7 @@
+# PLNT FlipHub 2.5.0 — Interactive Workspace, Visual Experience & Two-Way ClickUp Integration
+
+**2.5.0 (corrected in-place patch of 2.4.2):** controlled admin-only ClickUp create/edit (server-side write gate, OFF by default), structured filled-first Task Details with safe Markdown, employee portfolio profiles with achievements, real ClickUp status filters, paginated Customer Portal with genuine “Recently added” sorting, full hero-recovery fairness + diagnostics, and a premium token-based visual system while preserving all existing Worker names, R2 keys, Access, cron, routes and theme IDs. See `UPGRADE_2.5.0.md` for root cause, security, deploy/rollback and limitations. No file was deleted or renamed; the existing Next.js preview scaffold is untouched.
+
 # PLNT FlipHub 2.4.2
 
 Internal website directory and live preview platform for **PLNT.co**, built on read-only **ClickUp** data through the existing Cloudflare Worker `plnt-fliphub-api`, protected by **Cloudflare Access** — plus, since 2.3.2, a separate **public customer catalogue** Worker (`plnt-fliphub-public`, no login) that serves only the sanitized RUNNING catalogue the private Worker publishes.
