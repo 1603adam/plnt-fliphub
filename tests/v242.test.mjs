@@ -7,7 +7,8 @@ import vm from "node:vm";
 import { createHarness, authHeaders, assetsBinding } from "./server.mjs";
 import { expectedHeroUrl, landingHtml } from "./mocks.mjs";
 import publicWorker from "../integration/public-worker.js";
-import { canonicalTeamName, migratePeopleDoc, HERO_LOGIC } from "../integration/worker.js";
+import { canonicalTeamName, migratePeopleDoc } from "../integration/worker.js";
+import { HERO_LOGIC } from "../integration/shared.js";
 
 const WORKER = new URL("../integration/worker.js", import.meta.url).pathname;
 const FRONTEND = new URL("../frontend", import.meta.url).pathname;

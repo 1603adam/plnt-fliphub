@@ -180,6 +180,8 @@ export class MockClickUp {
       // without include_closed, closed tasks are left out.
       if (url.searchParams.get("include_timl") !== "true") list = list.filter((t) => !t.list || t.list.id === LIST_ID);
       if (url.searchParams.get("include_closed") !== "true") list = list.filter((t) => t.status.type !== "closed");
+      const born = url.searchParams.get("date_created_gt");
+      if (born) list = list.filter((t) => Number(t.date_created) > Number(born));
       const gt = url.searchParams.get("date_updated_gt");
       if (gt) list = list.filter((t) => Number(t.date_updated) > Number(gt));
       const reverse = url.searchParams.get("reverse") === "true";
@@ -261,7 +263,13 @@ export class MockClickUp {
       if (!field) return Response.json({ err: "field not found" }, { status: 404 });
       if (field.type === "formula") return Response.json({ err: "computed field is read-only" }, { status: 400 });
       let value = body.value;
-      if (field.type === "users") value = (Array.isArray(value) ? value : [value]).filter(Boolean).map(findUser);
+      if (field.type === "users") {
+        // As the real API: People fields take { add: [userId], rem: [userId] }; a plain list is refused.
+        if (!value || typeof value !== "object" || Array.isArray(value) || (!Array.isArray(value.add) && !Array.isArray(value.rem))) return Response.json({ err: "Value is not valid for a People field", ECODE: "FIELD_011" }, { status: 400 });
+        const keep = (Array.isArray(field.value) ? field.value : []).filter((u) => !(value.rem || []).map(String).includes(String(u && u.id)));
+        (value.add || []).forEach((id) => { if (!keep.some((u) => String(u.id) === String(id))) keep.push(findUser(id)); });
+        value = keep;
+      }
       field.value = value;
       this.touch(task);
       return Response.json({ field: { id: field.id, value: field.value } });

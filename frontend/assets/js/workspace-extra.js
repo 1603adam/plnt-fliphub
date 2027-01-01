@@ -23,7 +23,7 @@
 
   /* ---------------- 2.4.2 Team Visual Portfolios ---------------- */
   function mountTeam(root, ctx) {
-    var st = { selected: (ctx.params && (ctx.params.get("person") || ctx.params.get("id"))) || "", formerOpen: false, formerQ: "", projectQ: "", projectStatus: "", error: null };
+    var st = { selected: (ctx.params && (ctx.params.get("person") || ctx.params.get("id"))) || "", formerOpen: false, formerQ: "", projectQ: "", projectStatus: "", projectLimit: 60, error: null };
 
     function normUrl(u) { try { var x = new URL(u); return (x.hostname.toLowerCase().replace(/^www\./, "") + x.pathname.replace(/\/+$/, "")).toLowerCase(); } catch (e) { return String(u || "").toLowerCase(); } }
     function pct(n, d) { return d ? Math.round((n / d) * 100) : 0; }
@@ -69,11 +69,16 @@
           addTask(po, task);
         });
       });
-      return order.map(function (k) { return people[k]; });
+      var recent = Date.now() - 45 * 86400000;
+      return order.map(function (k) {
+        var pp = people[k], decided = (pp.ids || []).some(function (id) { return al[id] && al[id].group; });
+        if (pp.section === "former" && !decided && pp.tasks.length && pp.tasks.every(function (x) { return Date.parse(x.date_created || 0) > recent; })) { pp.section = "new"; pp.labelKey = "team.roleNew"; }
+        return pp;
+      });
     }
 
     function statsFor(pp) {
-      var E = FH.eligibility, tasks = pp.tasks, s = { projects: tasks.length, running: 0, ready: 0, paused: 0, archived: 0, dev: 0, my: 0, sg: 0, websiteUrls: 0, categories: {}, statuses: {}, urls: {} };
+      var E = FH.eligibility, tasks = pp.tasks, s = { built: pp.tasks.filter(function (t) { return E.isBuilt(t) && ((t.markets.MY && t.markets.MY.available) || (t.markets.SG && t.markets.SG.available)); }).length, projects: tasks.length, running: 0, ready: 0, paused: 0, archived: 0, dev: 0, my: 0, sg: 0, websiteUrls: 0, categories: {}, statuses: {}, urls: {} };
       tasks.forEach(function (t) {
         var c = E.classify(t.status);
         if (c === "running") s.running += 1; else if (c === "ready") s.ready += 1; else if (c === "paused") s.paused += 1; else if (c === "archived") s.archived += 1; else if (c === "unbuilt") s.dev += 1;
@@ -95,15 +100,15 @@
     function projectRow(task) {
       var E = FH.eligibility, bm = E.bestHeroMarket(task, "MY").m, pv = E.previewMarket ? E.previewMarket(task, bm) : null;
       return '<article class="pf-project"><a class="pf-project-media" href="' + esc(U.buildUrl("task-details.html", { id: task.id, market: bm })) + '">' + P.heroThumbHtml(task, bm) + '</a><div class="pf-project-b"><a class="pf-project-name" href="' + esc(U.buildUrl("task-details.html", { id: task.id, market: bm })) + '">' + esc(task.name) + '</a><div class="row-xs row-wrap">' + M.status(task) + '<span class="t-meta">' + esc([task.sku, task.niche].filter(Boolean).join(" · ")) + "</span></div>" +
-        '<div class="row-xs row-wrap">' + (pv ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, pv)) + '">' + esc(t("nav.preview")) + "</a>" : "") + '<a class="btn btn-xs btn-secondary" href="' + esc(U.buildUrl("task-details.html", { id: task.id, market: bm })) + '">' + esc(t("common.details")) + "</a></div></div></article>";
+        '<div class="row-xs row-wrap">' + (pv ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, pv)) + '">' + esc(t("nav.preview")) + "</a>" : "") + '<a class="btn btn-xs btn-secondary" href="' + esc(U.buildUrl("task-details.html", { id: task.id, market: bm })) + '">' + esc(t("common.details")) + "</a>" + (P.externalUrl(task.markets[bm]) && E.classify(task.status) !== "archived" ? '<a class="btn btn-xs btn-ghost" data-pf-site href="' + esc(P.externalUrl(task.markets[bm])) + '" target="_blank" rel="noopener noreferrer">' + esc(t("product.openWebsite")) + "</a>" : "") + "</div></div></article>";
     }
     function profileHtml(pp) {
       var E = FH.eligibility, s = statsFor(pp), tasks = pp.tasks.slice().sort(function (a, b) { return b.updatedMs - a.updatedMs; });
       var isWeb = s.isWebsite = pp.kind === "website";
       var metrics = isWeb
-        ? metric(t("teampf.products"), s.projects, t("teampf.assignedNote")) + metric(t("teampf.websites"), s.websiteUrls, t("teampf.websiteNote")) + metric(t("teampf.my"), s.my, "") + metric(t("teampf.sg"), s.sg, "") +
+        ? metric(t("teampf.products"), s.projects, t("teampf.assignedNote")) + metric(t("teampf.built"), s.built, t("teampf.builtNote"), "is-ok") + metric(t("teampf.websites"), s.websiteUrls, t("teampf.websiteNote")) + metric(t("teampf.my"), s.my, "") + metric(t("teampf.sg"), s.sg, "") +
           metric(t("teampf.running"), s.running, "", "is-ok") + metric(t("teampf.ready"), s.ready, "", "is-busy") + metric(t("teampf.paused"), s.paused, "", "is-warn") + metric(t("teampf.archived"), s.archived, "", "") + metric(t("teampf.dev"), s.dev, "", "")
-        : metric(t("teampf.products"), s.projects, t("teampf.managedNote")) + metric(t("teampf.running"), s.running, "", "is-ok") + metric(t("teampf.ready"), s.ready, "", "is-busy") + metric(t("teampf.requests"), s.dev, "") + metric(t("teampf.paused"), s.paused, "", "is-warn") + metric(t("teampf.archived"), s.archived, "") + metric(t("teampf.my"), s.my, "") + metric(t("teampf.sg"), s.sg, "");
+        : metric(t("teampf.products"), s.projects, t("teampf.managedNote")) + metric(t("teampf.built"), s.built, t("teampf.builtNote"), "is-ok") + metric(t("teampf.websites"), s.websiteUrls, t("teampf.websiteNote")) + metric(t("teampf.running"), s.running, "", "is-ok") + metric(t("teampf.ready"), s.ready, "", "is-busy") + metric(t("teampf.requests"), s.dev, "") + metric(t("teampf.paused"), s.paused, "", "is-warn") + metric(t("teampf.archived"), s.archived, "") + metric(t("teampf.my"), s.my, "") + metric(t("teampf.sg"), s.sg, "");
       var catList = Object.keys(s.categories).sort(function (a, b) { return s.categories[b] - s.categories[a] || a.localeCompare(b); }).slice(0, 7);
       var maxCat = catList.length ? s.categories[catList[0]] : 0;
       var catHtml = catList.length ? '<div class="pf-cats">' + catList.map(function (c, i) {
@@ -117,16 +122,17 @@
         if (q && String(t._search || t.name).indexOf(q) < 0) return false;
         return true;
       });
-      var shown = filtered.slice(0, 60).map(projectRow).join("");
+      /* 2.6.0: every project is reachable (Load more), and one unusual record can never take the whole portfolio down. */
+      var shown = filtered.slice(0, st.projectLimit).map(function (x) { try { return projectRow(x); } catch (err) { return '<article class="pf-project"><div class="pf-project-b"><a class="pf-project-name" href="' + esc(U.buildUrl("task-details.html", { id: x.id })) + '">' + esc(x.name || x.id) + "</a></div></article>"; } }).join("");
       var changes = (FH.data.getChanges() || []).filter(function (c) { return tasks.some(function (t) { return t.id === c.id; }); }).slice(0, 8);
       var activity = changes.length ? '<ul class="list pf-activity">' + changes.map(function (c) { return '<li class="list-item"><span class="min-w-0"><strong>' + esc(c.name || c.id) + '</strong><span class="t-meta">' + esc(t("change." + c.kind)) + (c.to ? " → " + esc(c.to) : "") + "</span></span><span class=\"t-meta\">" + esc(U.relativeTime(c.at)) + "</span></li>"; }).join("") + "</ul>" : '<p class="panel-empty">' + esc(t("dash.noChanges")) + "</p>";
       return '<a class="back-link" href="team.html" data-pf-back>' + U.icon("arrowLeft", "icon-sm") + "<span>" + esc(t("teampf.back")) + "</span></a>" +
-        '<section class="panel pf-hero"><div class="pf-hero-in"><span class="pf-avatar">' + esc(U.initials(pp.name)) + '</span><div class="min-w-0"><h2 class="pf-name">' + esc(pp.name) + '</h2><div class="row-xs row-wrap"><span class="chip">' + esc(t(pp.labelKey)) + '</span><span class="t-meta">' + esc(isWeb ? t("teampf.assignedNote") : t("teampf.managedNote")) + '</span></div></div><div class="pf-hero-actions"><a class="btn btn-secondary btn-sm" href="tasks.html?' + (isWeb ? "assignee=" + encodeURIComponent(pp.key) : "marketer=" + encodeURIComponent(pp.key)) + '">' + U.icon("globe", "icon-sm") + "<span>" + esc(t("teampf.openWebsiteList")) + "</span></a></div></div></section>" +
+        '<section class="panel pf-hero"><div class="pf-hero-in"><span class="pf-avatar">' + esc(U.initials(pp.name)) + '</span><div class="min-w-0"><h2 class="pf-name">' + esc(pp.name) + '</h2><div class="row-xs row-wrap"><span class="chip">' + esc(t(pp.labelKey)) + '</span><span class="t-meta">' + esc(isWeb ? t("teampf.assignedNote") : t("teampf.managedNote")) + '</span></div></div><div class="pf-hero-actions"><a class="btn btn-secondary btn-sm" href="tasks.html?' + (isWeb ? "assignee=" + encodeURIComponent(pp.key) : "marketer=" + encodeURIComponent(pp.key)) + '" data-pf-list>' + U.icon("globe", "icon-sm") + "<span>" + esc(t("teampf.openWebsiteList")) + "</span></a>" + (FH.messages && (pp.section === "mkt" || pp.section === "web") ? '<a class="btn btn-primary btn-sm" data-pf-message href="' + esc(FH.messages.hrefFor(pp.key)) + '">' + U.icon("message", "icon-sm") + "<span>" + esc(t("msg.message")) + "</span></a>" : "") + "</div></div></section>" +
         '<section class="dash-sec"><div class="metric-grid pf-metrics">' + metrics + "</div></section>" +
         '<div class="split pf-split"><section class="panel"><div class="panel-head"><h3>' + esc(t("teampf.categories")) + '</h3></div><div class="panel-body">' + catHtml + "</div></section>" +
         '<section class="panel"><div class="panel-head"><h3>' + esc(t("teampf.recent")) + '</h3></div><div class="panel-body">' + (recent || '<p class="panel-empty">' + esc(t("common.noData")) + "</p>") + "</div></section></div>" +
         '<section class="panel pf-projects-panel"><div class="panel-head"><h3>' + esc(t("teampf.projects")) + '<span class="count-pill">' + filtered.length + '</span></h3><div class="row-xs row-wrap"><label class="search pf-search"><span class="sr-only">' + esc(t("filter.search")) + "</span>" + U.icon("search", "icon-sm") + '<input type="search" id="pf-q" value="' + esc(st.projectQ) + '" placeholder="' + esc(t("teampf.searchProjects")) + '"></label><select class="select" id="pf-status" aria-label="' + esc(t("col.status")) + '">' + statusOpts + "</select></div></div>" +
-        '<div class="panel-body"><div class="pf-project-grid">' + (shown || '<p class="panel-empty">' + esc(t("common.noData")) + "</p>") + "</div>" + (filtered.length > 60 ? '<p class="t-meta">' + esc(t("teampf.showing", { n: 60, total: filtered.length })) + "</p>" : "") + "</div></section>" +
+        '<div class="panel-body"><div class="pf-project-grid">' + (shown || '<p class="panel-empty">' + esc(t("common.noData")) + "</p>") + "</div>" + (filtered.length > st.projectLimit ? '<div class="pf-more"><span class="t-meta">' + esc(t("teampf.showing", { n: st.projectLimit, total: filtered.length })) + '</span><button type="button" class="btn btn-secondary btn-sm" data-pf-more>' + esc(t("teampf.loadMore")) + "</button></div>" : "") + "</div></section>" +
         '<div class="split pf-split"><section class="panel"><div class="panel-head"><h3>' + esc(t("teampf.activity")) + '</h3></div><div class="panel-body">' + activity + "</div></section>" +
         '<section class="panel"><div class="panel-head"><h3>' + esc(t("teampf.history")) + '</h3></div><div class="panel-body"><div class="note">' + U.icon("info", "icon-sm") + "<span>" + esc(isWeb ? t("teampf.noHistory") : t("teampf.noRevenue")) + "</span></div></div></section></div>";
     }
@@ -140,10 +146,11 @@
       var people = build(tasks);
       var mList = people.filter(function (x) { return x.section === "mkt"; });
       var wList = people.filter(function (x) { return x.section === "web"; });
+      var nList = people.filter(function (x) { return x.section === "new"; });
       var fAll = people.filter(function (x) { return x.section === "former"; }).sort(function (a, b) { return b.tasks.length - a.tasks.length || a.name.localeCompare(b.name); });
       var q = st.formerQ.trim().toLowerCase(), fList = q ? fAll.filter(function (x) { return x.name.toLowerCase().indexOf(q) >= 0; }) : fAll;
       function section(title, list) { return '<section class="panel"><div class="panel-head"><h3>' + esc(title) + '</h3><span class="count-pill">' + list.length + '</span></div><div class="panel-body"><div class="t-grid">' + (list.length ? list.map(card).join("") : '<p class="t-meta">' + esc(t("common.noData")) + "</p>") + "</div></div></section>"; }
-      return head(t("page.team"), "", "") + '<div class="stack-16 fh23-panel">' + section(t("team.currentMarketers"), mList) + section(t("team.currentWeb"), wList) +
+      return head(t("page.team"), "", "") + '<div class="stack-16 fh23-panel">' + section(t("team.currentMarketers"), mList) + section(t("team.currentWeb"), wList) + (nList.length ? section(t("team.newTitle"), nList) : "") +
         '<section class="panel"><div class="panel-head"><button type="button" class="team-former-btn" id="t-former-toggle" aria-expanded="' + (st.formerOpen ? "true" : "false") + '">' + U.icon(st.formerOpen ? "chevronDown" : "chevronRight", "icon-sm") + "<h3>" + esc(t("team.formerTitle")) + '</h3><span class="count-pill">' + fAll.length + "</span></button>" + (st.formerOpen && fAll.length ? '<label class="search team-former-q"><span class="sr-only">' + esc(t("filter.search")) + "</span>" + U.icon("search", "icon-sm") + '<input type="search" id="t-former-q" value="' + esc(st.formerQ) + '" placeholder="' + esc(t("team.formerSearch")) + '"></label>' : "") + "</div>" + (st.formerOpen ? '<div class="panel-body"><div class="t-grid">' + (fList.length ? fList.map(card).join("") : '<p class="t-meta">' + esc(t("common.noData")) + "</p>") + "</div></div>" : "") + "</section></div>";
     }
     function render() {
@@ -179,21 +186,22 @@
     });
     root.addEventListener("click", function (e) {
       if (e.target.closest("#t-former-toggle")) { st.formerOpen = !st.formerOpen; render(); return; }
-      if (e.target.closest("[data-pf-back]")) { e.preventDefault(); st.selected = ""; st.projectQ = ""; st.projectStatus = ""; if (ctx.navigate) ctx.navigate("team.html", { replace: true }); else history.replaceState({}, "", "team.html"); render(); return; }
+      if (e.target.closest("[data-pf-more]")) { st.projectLimit += 60; render(); return; }
+      if (e.target.closest("[data-pf-back]")) { e.preventDefault(); st.selected = ""; st.projectLimit = 60; st.projectQ = ""; st.projectStatus = ""; if (ctx.navigate) ctx.navigate("team.html", { replace: true }); else history.replaceState({}, "", "team.html"); render(); return; }
     });
     var onProjectSearch = U.debounce(function (val) { st.projectQ = val; render(); var n = root.querySelector("#pf-q"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 160);
     root.addEventListener("input", function (e) {
       if (e.target.id === "pf-q") onProjectSearch(e.target.value);
       if (e.target.id === "t-former-q") { st.formerQ = e.target.value; render(); var n = root.querySelector("#t-former-q"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }
     });
-    root.addEventListener("change", function (e) { if (e.target.id === "pf-status") { st.projectStatus = e.target.value; render(); } });
+    root.addEventListener("change", function (e) { if (e.target.id === "pf-status") { st.projectStatus = e.target.value; st.projectLimit = 60; render(); } });
     waitData(root, ctx, t("page.team"), render);
     return {
       onData: function (e) { if (e.type === "data" && FH.data.getState().loaded) render(); },
       onShow: function (params, info) {
         if (params && params.get) {
           var who = params.get("person") || params.get("id") || "";
-          if (who !== st.selected) { st.selected = who; st.projectQ = ""; st.projectStatus = ""; st.error = null; }
+          if (who !== st.selected) { st.selected = who; st.projectLimit = 60; st.projectQ = ""; st.projectStatus = ""; st.error = null; }
         }
         if (FH.data.getState().loaded) render();
       },
@@ -230,7 +238,7 @@
         tasks.push(FH.data.admin.notifications().then(function (d) { st.notifications = d; }).catch(function () {}));
         tasks.push(FH.data.taskActivity().then(function (d) { st.activity = d; }).catch(function () {}));
       }
-      if (st.tab === "images") tasks.push(FH.data.admin.assetLibrary().then(function (d) { st.library = d; }));
+      if (st.tab === "images") tasks.push(FH.data.admin.assetLibrary().then(function (d) { st.library = d; }), FH.data.admin.heroCoverage().then(function (c) { st.coverage = c; }).catch(function () {}));
       if (st.tab === "team") tasks.push(Promise.all([FH.data.admin.people(), FH.data.admin.marketerMap()]).then(function (r) { st.people = r[0]; st.marketerMap = r[1]; }));
       Promise.all(tasks).catch(function (e) { st.error = e; }).finally(function () { st.loading = false; render(); });
     }
@@ -261,7 +269,7 @@
         '<section class="panel"><div class="panel-head"><h3>' + esc(t("settings.preferences")) + '</h3></div><div class="panel-body stack-8">' +
         '<div class="set-row"><span>' + esc(t("nav.language")) + "</span>" + FH.app.languageButtons() + "</div>" +
         '<div class="set-row"><span>' + esc(t("settings.market")) + '</span><select class="select" id="set-market"><option value="MY">' + esc(t("market.MY")) + '</option><option value="SG">' + esc(t("market.SG")) + "</option></select></div>" +
-        '<div class="set-row"><span>' + esc(t("settings.device")) + '</span><select class="select" id="set-device">' + ["phone", "tablet", "desktop"].map(function (k) { return '<option value="' + k + '">' + esc(t("preview." + k)) + "</option>"; }).join("") + "</select></div>" +
+        '<div class="set-row"><span>' + esc(t("settings.device")) + '</span><select class="select" id="set-device">' + Object.keys(P.DEVICES).map(function (k) { var d = P.DEVICES[k]; return '<option value="' + k + '">' + esc(t(d.key)) + " · " + d.w + " × " + d.h + "</option>"; }).join("") + "</select></div>" +
         '<div class="set-row"><span>' + esc(t("settings.pageSize")) + '</span><select class="select" id="set-size">' + [25, 50, 100].map(function (n) { return '<option value="' + n + '">' + n + "</option>"; }).join("") + "</select></div></div></section></div>" +
         '<div class="stack-12"><section class="panel"><div class="panel-head"><h3>' + esc(t("settings.account")) + '</h3></div><div class="panel-body stack-8"><div class="row-sm"><span class="avatar">' + esc(U.initials(user.name)) + '</span><span class="min-w-0"><strong>' + esc(user.name) + '</strong><span class="t-meta">' + esc(FH.auth.roleLabel(user.role) + (user.email ? " · " + user.email : "")) + '</span></span></div><p class="t-meta">' + esc(t("settings.accessNote")) + '</p><button type="button" class="btn btn-secondary btn-sm" id="set-logout">' + U.icon("logout", "icon-sm") + "<span>" + esc(t("login.logout")) + "</span></button></div></section>" +
         '<section class="panel"><div class="panel-head"><h3>' + esc(t("page.resources")) + '</h3></div><div class="panel-body stack-8">' + resources.map(function (r) {
@@ -374,7 +382,7 @@
         ["review", t("al.review")], ["lkg", t("imgdiag.lkg")], ["cross", t("imgdiag.cross")],
         ["manual", t("imgdiag.manual")], ["available", t("al.available")], ["all", t("filter.allWebsites")]
       ].map(function (o) { return '<option value="' + o[0] + '"' + (st.imgState === o[0] ? " selected" : "") + ">" + esc(o[1]) + "</option>"; }).join("");
-      return diag + '<section class="panel"><div class="panel-head"><h3>' + esc(t("set.tab.images")) + '<span class="count-pill">' + filtered.length + '</span></h3><div class="row-xs row-wrap">' +
+      return (st.coverage ? M.coverageHtml(st.coverage, true) : "") + diag + '<section class="panel"><div class="panel-head"><h3>' + esc(t("set.tab.images")) + '<span class="count-pill">' + filtered.length + '</span></h3><div class="row-xs row-wrap">' +
         '<label class="search"><span class="sr-only">' + esc(t("filter.search")) + '</span>' + U.icon("search", "icon-sm") + '<input type="search" id="im-diag-q" value="' + esc(st.imgQ) + '" placeholder="' + esc(t("al.searchPh")) + '"></label>' +
         '<select class="select select-sm" id="im-diag-state" aria-label="' + esc(t("al.stateFilter")) + '">' + stateOpts + '</select>' +
         '<select class="select select-sm" id="im-diag-market" aria-label="' + esc(t("common.market")) + '"><option value="">' + esc(t("filter.allMarkets")) + '</option><option value="MY"' + (st.imgMarket === "MY" ? " selected" : "") + '>MY</option><option value="SG"' + (st.imgMarket === "SG" ? " selected" : "") + '>SG</option></select>' +

@@ -1,3 +1,40 @@
+# PLNT FlipHub — project state (2.6.1)
+
+Version **2.6.1**, committed locally on `release/2.6.1`. Not deployed, not pushed, no live data changed.
+Verified results, measured hero coverage, open points and readiness table: `UPGRADE_2.6.1.md`. Administrator actions: `TODO.md`.
+
+---
+
+# PLNT FlipHub — project state
+
+_Version **2.6.0**, prepared on 31 December 2026 from revision `6c503d2`. **Not deployed and not pushed. No live ClickUp task and no
+production R2 object was changed.**_
+
+## Verified locally
+| Check | Result |
+|---|---|
+| Node suites (`npm run test:all`, 13 files) | **143 / 143** (126 existing + 17 new) |
+| Existing Chromium suite (`test:browser:251`) | **17 / 17** |
+| New Chromium suite (`test:browser:260`) | **16 / 16**, with separate sign-ins |
+| Bundled private Worker in the local Cloudflare runtime (`workerd` with its R2 simulator) | **12 / 12**: scheduled run, access rules, 30 simultaneous messages, one request ID = one message, 8 simultaneous creations = one task, editing a task from another list |
+| `wrangler deploy --dry-run`, both configurations | pass, same bindings and variables as before |
+| Hero selection against all 296 live products | 281 confident, 7 low confidence, 8 need a person or a website repair |
+
+## Not verified
+- Behaviour on Cloudflare after deployment: CPU use, import speed, real Access logins of several employees.
+- Real ClickUp writes. They stay off until `CLICKUP_WRITE_ENABLED=1`, and the token's write permission is unknown.
+
+## Structure
+- `integration/worker.js` private Worker · `integration/messaging.js` messages · `integration/shared.js` constants · `integration/public-worker.js` customer portal.
+- `frontend/` employee application · `public-portal/` customer application · `tests/` suites.
+- Navigation: Overview, Websites, Compare, Tasks, Team, Messages, Settings, Customer Portal.
+
+Details and open points: `UPGRADE_2.6.0.md`. Actions for the administrator: `TODO.md`.
+
+---
+
+_Earlier state (2.5.0):_
+
 # PLNT FlipHub — project state
 
 _Last updated: 31 December 2026 — version **2.5.0** (final stabilisation & functional completion of the unreleased 2.5.0 in-place patch). Local implementation and automated verification complete; **not deployed, not pushed to GitHub, and zero live ClickUp data modified.**_

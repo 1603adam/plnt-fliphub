@@ -43,3 +43,13 @@ These are local/mocked tests: they do not prove the live Cloudflare deployment. 
   `LD_LIBRARY_PATH` to it.
 - `e2e.mjs`, `e2e-232.mjs` and `e2e-233.mjs` are legacy browser suites written for earlier UI revisions (for example they
   look for a `data-view="visual"` toggle that no longer exists). They are kept, unchanged, and are not part of `test:all`.
+
+## 2.6.0 — suites added
+
+- `npm run test:v260` (part of `npm run test:all`): hero queue with production-sized data on the Free profile, hero selection on structures observed on live pages, messaging access and concurrency across Worker instances, duplicate-task protection, edit scope, coverage numbers, asset versions and Worker exports.
+- `npm run test:browser:260`: real Chromium with separate sign-ins for an administrator, two marketers and the website team. It measures the viewport inside the preview frame and exchanges messages between sessions. Screenshots go to `E2E_SHOTS` (default `/tmp/shots260`).
+- Run `npm install` first. Without `sharp` all mock images are identical, and one hero test fails for that reason.
+
+## 2.6.1
+- `npm run test:v261` (part of `test:all`): create lifecycle including a crash after ClickUp succeeded, editing comparisons, account links, destinations, hero selection.
+- `npm run test:real`: live product websites through the real pipeline (read-only, needs internet); report and contact sheets in `<tmp>/fliphub-real`.

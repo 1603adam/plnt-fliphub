@@ -136,13 +136,18 @@ html[data-color-mode="dark"] .site-url { color: var(--brand); }
 .studio-id > .min-w-0 { display: flex; flex-direction: column; gap: 3px; }
 .studio-title { font-size: 16px; font-weight: 750; }
 .studio-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.studio-stage { display: flex; justify-content: center; align-items: flex-start; overflow: auto; padding: 12px; min-height: 420px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.studio-stage { display: flex; align-items: flex-start; overflow: auto; padding: 16px; min-height: 380px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .studio-stage:fullscreen { background: var(--bg); }
-.studio-canvas { position: relative; flex: 0 0 auto; }
-.device-shell { position: relative; transform-origin: top left; background: #fff; border: 1px solid var(--border-strong); border-radius: 10px; overflow: hidden; }
-.device-shell.is-phone { border-radius: 28px; box-shadow: 0 0 0 7px #1b211d; }
-.device-shell.is-tablet { border-radius: 18px; box-shadow: 0 0 0 7px #1b211d; }
-.device-shell iframe { width: 100%; height: 100%; background: #fff; }
+.studio-canvas { position: relative; flex: 0 0 auto; margin: 0 auto; }   /* auto margins centre it without clipping the left edge when it overflows */
+/* The shell is the device body; .device-view is exactly the website's viewport. Nothing may take space inside the view. */
+.device-shell { position: relative; box-sizing: border-box; transform-origin: top left; background: #1b211d; border: 0; border-radius: 8px; box-shadow: 0 0 0 1px var(--border-strong); }
+.device-shell.is-phone { border-radius: 34px; }
+.device-shell.is-tablet { border-radius: 26px; }
+.device-view { position: relative; box-sizing: content-box; padding: 0; border: 0; overflow: hidden; background: #fff; border-radius: 8px; }
+.is-phone > .device-view { border-radius: 24px; }
+.is-tablet > .device-view { border-radius: 12px; }
+.device-view iframe { display: block; width: 100%; height: 100%; border: 0; margin: 0; background: #fff; }
+.studio-note { padding: 0 4px; }
 .studio-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 4px; }
 
 /* ---------- compare ---------- */

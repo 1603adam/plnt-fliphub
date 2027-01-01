@@ -23,10 +23,10 @@
   --st-pause: #D97706;   --st-pause-ink: #92400E;   --st-pause-bg: #FDF3E3;   --st-pause-bd: #F5D9AE;
   --st-kill: #DC2626;    --st-kill-ink: #991B1B;    --st-kill-bg: #FBEAEA;    --st-kill-bd: #F2C4C4;
   --st-ready: #2563EB;   --st-ready-ink: #1E40AF;   --st-ready-bg: #EAF1FE;   --st-ready-bd: #C4D7FA;
-  --st-request: #9333EA; --st-request-ink: #6B21A8; --st-request-bg: #F5EBFD; --st-request-bd: #E0C7F5;
+  --st-request: #7C3AED; --st-request-ink: #5B21B6; --st-request-bg: #F1EBFD; --st-request-bd: #D9C8FA;
   --st-complete: #0D9488;--st-complete-ink: #0F5F59;--st-complete-bg: #E3F5F3;--st-complete-bd: #B5E3DE;
-  --st-planning: #64748B;--st-planning-ink: #475569;--st-planning-bg: #EEF2F6;--st-planning-bd: #D5DEE7;
-  --st-pending: #BE185D; --st-pending-ink: #9D174D; --st-pending-bg: #FCE9F2; --st-pending-bd: #F4C3DC;
+  --st-planning: #4F46E5;--st-planning-ink: #3730A3;--st-planning-bg: #EBEBFD;--st-planning-bd: #C9C9F8;
+  --st-pending: #E11D48; --st-pending-ink: #9F1239; --st-pending-bg: #FDE8EE; --st-pending-bd: #F8C0CF;
   --st-new: #64748B;     --st-new-ink: #475569;     --st-new-bg: #EEF2F6;     --st-new-bd: #D5DEE7;
 }
 html[data-color-mode="dark"] {
@@ -34,10 +34,10 @@ html[data-color-mode="dark"] {
   --st-pause-ink: #FBBF24;   --st-pause-bg: #33240D;   --st-pause-bd: #5A4216;
   --st-kill-ink: #F87171;    --st-kill-bg: #3A1717;    --st-kill-bd: #642B2B;
   --st-ready-ink: #60A5FA;   --st-ready-bg: #10233D;   --st-ready-bd: #1E3F66;
-  --st-request-ink: #C084FC; --st-request-bg: #2A1A3D; --st-request-bd: #4A2E6B;
+  --st-request-ink: #C4B5FD; --st-request-bg: #231A3D; --st-request-bd: #45327A;
   --st-complete-ink: #2DD4BF;--st-complete-bg: #0D2F2C;--st-complete-bd: #1B4F49;
-  --st-planning-ink: #CBD5E1;--st-planning-bg: #1E293B;--st-planning-bd: #334155;
-  --st-pending-ink: #F472B6; --st-pending-bg: #3A1526; --st-pending-bd: #6B2944;
+  --st-planning-ink: #A5B4FC;--st-planning-bg: #1B1E45;--st-planning-bd: #323780;
+  --st-pending-ink: #FDA4AF; --st-pending-bg: #3A1520; --st-pending-bd: #6E2438;
   --st-new-ink: #CBD5E1;     --st-new-bg: #1E293B;     --st-new-bd: #334155;
 }
 
@@ -809,18 +809,18 @@ html[data-theme="mint"][data-color-mode="dark"] {
    New slate · In Planning violet · Request rose · Pending Form amber · Ready blue · Running emerald · Pause orange · Kill muted red. */
 :root, html[data-color-mode="light"] {
   --st-new: #64748B;      --st-new-ink: #475569;      --st-new-bg: #EEF2F6;      --st-new-bd: #D5DEE7;
-  --st-planning: #6D5BD0; --st-planning-ink: #4C3FA8; --st-planning-bg: #EFECFB; --st-planning-bd: #D3CBF3;
-  --st-request: #D6336C;  --st-request-ink: #A61E4D;  --st-request-bg: #FCE8F0;  --st-request-bd: #F3BDD2;
-  --st-pending: #D97706;  --st-pending-ink: #92400E;  --st-pending-bg: #FDF3E3;  --st-pending-bd: #F5D9AE;
+  --st-planning: #4F46E5; --st-planning-ink: #3730A3; --st-planning-bg: #EBEBFD; --st-planning-bd: #C9C9F8;
+  --st-request: #7C3AED;  --st-request-ink: #5B21B6;  --st-request-bg: #F1EBFD;  --st-request-bd: #D9C8FA;
+  --st-pending: #E11D48;  --st-pending-ink: #9F1239;  --st-pending-bg: #FDE8EE;  --st-pending-bd: #F8C0CF;
   --st-ready: #2563EB;    --st-ready-ink: #1E40AF;    --st-ready-bg: #EAF1FE;    --st-ready-bd: #C4D7FA;
   --st-running: #059669;  --st-running-ink: #047857;  --st-running-bg: #E3F6EE;  --st-running-bd: #B5E4CF;
   --st-pause: #EA580C;    --st-pause-ink: #9A3412;    --st-pause-bg: #FFEDE0;    --st-pause-bd: #FBC9A4;
   --st-kill: #B4373D;     --st-kill-ink: #8B2A2F;     --st-kill-bg: #F8E9EA;     --st-kill-bd: #E8C0C2;
 }
 html[data-color-mode="dark"] {
-  --st-planning-ink: #B9ADFF; --st-planning-bg: #231F45; --st-planning-bd: #3F3880;
-  --st-request-ink: #FF9DBD;  --st-request-bg: #3A1626;  --st-request-bd: #6B2944;
-  --st-pending-ink: #FBBF24;  --st-pending-bg: #33240D;  --st-pending-bd: #5A4216;
+  --st-planning-ink: #A5B4FC; --st-planning-bg: #1B1E45; --st-planning-bd: #323780;
+  --st-request-ink: #C4B5FD;  --st-request-bg: #231A3D;  --st-request-bd: #45327A;
+  --st-pending-ink: #FDA4AF;  --st-pending-bg: #3A1520;  --st-pending-bd: #6E2438;
   --st-pause-ink: #FDBA74;    --st-pause-bg: #3A1D0B;    --st-pause-bd: #6B3A18;
   --st-running-ink: #34D399;  --st-running-bg: #0E2A20;  --st-running-bd: #1B5240;
   --st-kill-ink: #F0A3A8;     --st-kill-bg: #331619;     --st-kill-bd: #5C2A2E;

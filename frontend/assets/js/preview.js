@@ -4,11 +4,19 @@
   var FH = (window.FH = window.FH || {});
   var U = FH.util;
   var CFG = window.FLIPHUB_CONFIG || {};
+  /* 2.6.0: one set of viewports for Preview, Compare and Settings. w × h is the CSS-pixel viewport of the website itself;
+     the device border (bezel) is drawn OUTSIDE it. Before, a 1px border inside a border-box shell made "390 × 844"
+     a 388 × 842 viewport, Compare used other heights, and Fit ignored the available height. */
   var DEVICES = {
-    phone: { key: "preview.phone", w: 390, h: 844, icon: "smartphone" },
-    tablet: { key: "preview.tablet", w: 768, h: 1024, icon: "tablet" },
-    desktop: { key: "preview.desktop", w: 1440, h: 900, icon: "monitor" }
+    phoneS: { key: "preview.phoneS", w: 360, h: 800, icon: "smartphone", bezel: 10 },
+    phone: { key: "preview.phone", w: 390, h: 844, icon: "smartphone", bezel: 10 },
+    phoneL: { key: "preview.phoneL", w: 430, h: 932, icon: "smartphone", bezel: 10 },
+    tablet: { key: "preview.tablet", w: 768, h: 1024, icon: "tablet", bezel: 14 },
+    desktop: { key: "preview.desktop", w: 1280, h: 800, icon: "monitor", bezel: 0 }
   };
+  function deviceTitle(k) { return t(DEVICES[k].key) + " · " + DEVICES[k].w + " × " + DEVICES[k].h; }
+  /* Fit: the largest uniform scale at which the whole device fits both ways (never enlarged, never stretched). */
+  function fitScale(w, h, availW, availH) { return Math.min(1, Math.max(120, availW) / w, Math.max(200, availH) / h); }
   var SANDBOX = "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox";
   function t(key, vars) { return FH.i18n.t(key, vars); }
   function esc(v) { return U.escapeHtml(v); }
@@ -249,15 +257,15 @@
         '<div class="studio-bar"><div class="studio-id"><a class="btn btn-sm btn-ghost" href="websites.html" data-back aria-label="' + esc(t("common.back")) + '">' + U.icon("arrowLeft", "icon-sm") + '</a>' +
           '<div class="min-w-0"><h1 class="studio-title truncate">' + esc(task.name) + '</h1><div class="row-xs row-wrap t-meta">' + (employee ? U.statusPill(task.status, task.status_color) : "") + '<span id="pv-health"></span></div></div></div>' +
         '<div class="studio-tools">' + (valid.length === 2 ? '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '">' + valid.map(function (m) { return '<button type="button" class="seg-btn" data-pv-market="' + m + '">' + m + "</button>"; }).join("") + "</div>" : "") +
-          '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVICES).map(function (k) { return '<button type="button" class="seg-btn" data-pv-device="' + k + '" title="' + esc(t(DEVICES[k].key)) + '">' + U.icon(DEVICES[k].icon, "icon-sm") + '<span class="hide-sm">' + esc(t(DEVICES[k].key)) + "</span></button>"; }).join("") + "</div>" +
-          '<button type="button" class="btn btn-sm btn-secondary" data-pv-fit="' + (st.fit ? "actual" : "fit") + '" title="' + esc(t("preview.fit")) + '">' + esc(t("preview.fit")) + "</button>" +
+          '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVICES).map(function (k) { return '<button type="button" class="seg-btn" data-pv-device="' + k + '" title="' + esc(deviceTitle(k)) + '" aria-label="' + esc(deviceTitle(k)) + '">' + U.icon(DEVICES[k].icon, "icon-sm") + '<span class="t-mono">' + DEVICES[k].w + "</span></button>"; }).join("") + "</div>" +
+          '<div class="seg" role="group" aria-label="' + esc(t("preview.size")) + '"><button type="button" class="seg-btn" data-pv-fit="fit" title="' + esc(t("preview.fitTip")) + '">' + esc(t("preview.fit")) + '</button><button type="button" class="seg-btn" data-pv-fit="actual" title="' + esc(t("preview.actualTip")) + '">100%</button></div>' +
           '<button type="button" class="icon-btn" data-pv-reload title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + "</button>" +
           '<button type="button" class="icon-btn" data-pv-fullscreen title="' + esc(t("preview.fullscreen")) + '" aria-label="' + esc(t("preview.fullscreen")) + '">' + U.icon("maximize", "icon-sm") + "</button>" +
           '<a class="btn btn-sm btn-primary" id="pv-open" href="#" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-sm") + "<span>" + esc(t("product.openWebsite")) + "</span></a>" +
           (cu ? '<a class="btn btn-sm btn-secondary" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("tasks.openInClickUp")) + '" aria-label="' + esc(t("tasks.openInClickUp")) + '">' + U.icon("branch", "icon-sm") + '<span class="hide-md">ClickUp</span></a>' : "") +
         "</div></div>" +
-        '<div class="studio-stage" id="pv-stage"><div class="studio-canvas" id="pv-canvas"><div class="device-shell" id="pv-shell"><iframe id="pv-frame" title="' + esc(task.name) + '" referrerpolicy="strict-origin-when-cross-origin" sandbox="' + SANDBOX + '"></iframe><div class="frame-overlay" id="pv-overlay"></div></div></div></div>' +
-        '<div class="studio-foot t-meta"><span id="pv-dims" class="t-mono"></span><span id="pv-zoom" class="t-mono"></span><span>' + esc(t("preview.sandboxNote")) + "</span></div></div>";
+        '<div class="studio-stage" id="pv-stage"><div class="studio-canvas" id="pv-canvas"><div class="device-shell" id="pv-shell"><div class="device-view" id="pv-view"><iframe id="pv-frame" title="' + esc(task.name) + '" referrerpolicy="strict-origin-when-cross-origin" sandbox="' + SANDBOX + '"></iframe><div class="frame-overlay" id="pv-overlay"></div></div></div></div></div>' +
+        '<div class="studio-foot t-meta"><span id="pv-dims" class="t-mono"></span><span id="pv-zoom" class="t-mono"></span><span>' + esc(t("preview.sandboxNote")) + "</span></div><p class=\"studio-note t-meta\">" + esc(t("preview.viewportNote")) + "</p></div>";
       applyMarket(); applyScale();
     }
     function setOverlay(html) { var o = root.querySelector("#pv-overlay"); if (o) { o.classList.remove("is-note"); o.innerHTML = html; o.hidden = false; } }
@@ -287,7 +295,7 @@
     function applyMarket() {
       root.querySelectorAll("[data-pv-market]").forEach(function (b) { var m = b.getAttribute("data-pv-market"); b.disabled = !task.markets[m].available; b.classList.toggle("is-active", m === st.market); b.setAttribute("aria-pressed", String(m === st.market)); });
       root.querySelectorAll("[data-pv-device]").forEach(function (b) { b.classList.toggle("is-active", b.getAttribute("data-pv-device") === st.device); });
-      var fitBtn = root.querySelector("[data-pv-fit]"); if (fitBtn) fitBtn.classList.toggle("is-active", st.fit);
+      paintFit();
       var h = root.querySelector("#pv-health"); if (h) h.innerHTML = healthBadge(mk());
       var open = root.querySelector("#pv-open"), url = externalUrl(mk());
       if (open) { open.href = url || "#"; open.toggleAttribute("aria-disabled", !url); open.hidden = !url; }
@@ -295,16 +303,21 @@
       if (opts.onMarket) opts.onMarket(st.market);
       loadFrame();
     }
+    function paintFit() { root.querySelectorAll("[data-pv-fit]").forEach(function (b) { var on = (b.getAttribute("data-pv-fit") === "fit") === st.fit; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); }); }
     function applyScale() {
-      var stage = root.querySelector("#pv-stage"), shell = root.querySelector("#pv-shell"), canvas = root.querySelector("#pv-canvas");
-      if (!stage || !shell || !canvas) return;
-      var dev = d(), avail = Math.max(260, stage.clientWidth - 24), scale = st.fit ? Math.min(1, avail / dev.w) : 1;
-      scale = Math.max(0.2, scale);
-      shell.style.width = dev.w + "px"; shell.style.height = dev.h + "px"; shell.style.transform = "scale(" + scale.toFixed(4) + ")";
-      shell.classList.toggle("is-phone", st.device === "phone"); shell.classList.toggle("is-tablet", st.device === "tablet");
-      canvas.style.width = Math.round(dev.w * scale) + "px"; canvas.style.height = Math.round(dev.h * scale) + "px";
+      var stage = root.querySelector("#pv-stage"), shell = root.querySelector("#pv-shell"), canvas = root.querySelector("#pv-canvas"), view = root.querySelector("#pv-view"), frame = root.querySelector("#pv-frame");
+      if (!stage || !shell || !canvas || !view) return;
+      var dev = d(), b = dev.bezel, full = document.fullscreenElement === stage, cs = window.getComputedStyle(stage);
+      var top = stage.getBoundingClientRect().top + window.scrollY, room = full ? window.innerHeight : Math.max(380, window.innerHeight - top - 62);
+      stage.style.maxHeight = st.fit || full ? "" : room + "px";
+      var scale = st.fit ? fitScale(dev.w + b * 2, dev.h + b * 2, stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight), room - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2) : 1;
+      view.style.width = dev.w + "px"; view.style.height = dev.h + "px";
+      shell.style.width = dev.w + b * 2 + "px"; shell.style.height = dev.h + b * 2 + "px"; shell.style.padding = b + "px";
+      shell.style.transform = scale === 1 ? "none" : "scale(" + scale.toFixed(5) + ")";
+      shell.classList.toggle("is-phone", dev.icon === "smartphone"); shell.classList.toggle("is-tablet", st.device === "tablet");
+      canvas.style.width = Math.floor((dev.w + b * 2) * scale) + "px"; canvas.style.height = Math.floor((dev.h + b * 2) * scale) + "px";
       var dims = root.querySelector("#pv-dims"), zoom = root.querySelector("#pv-zoom");
-      if (dims) dims.textContent = dev.w + " × " + dev.h;
+      if (dims) dims.textContent = (frame ? frame.clientWidth + " × " + frame.clientHeight : dev.w + " × " + dev.h) + " CSS px";      // measured, not the preset's label
       if (zoom) zoom.textContent = Math.round(scale * 100) + "%";
       FH.storage.write(FH.storage.KEYS.DEVICE, st.device);
     }
@@ -313,18 +326,19 @@
       var b;
       if ((b = e.target.closest("[data-pv-market]")) && !b.disabled) { st.market = b.getAttribute("data-pv-market"); applyMarket(); return; }
       if ((b = e.target.closest("[data-pv-device]"))) { st.device = b.getAttribute("data-pv-device"); applyMarket(); applyScale(); return; }
-      if ((b = e.target.closest("[data-pv-fit]"))) { st.fit = !st.fit; b.classList.toggle("is-active", st.fit); applyScale(); return; }
+      if ((b = e.target.closest("[data-pv-fit]"))) { st.fit = b.getAttribute("data-pv-fit") === "fit"; paintFit(); applyScale(); return; }
       if (e.target.closest("[data-pv-reload]") || e.target.closest("[data-frame-retry]")) { var f = root.querySelector("#pv-frame"); if (f) f.removeAttribute("src"); loadFrame(); return; }
       if (e.target.closest("[data-pv-fullscreen]")) { requestFullscreen(root.querySelector(".studio-stage")); return; }
       if ((b = e.target.closest("#pv-open")) && b.hasAttribute("aria-disabled")) e.preventDefault();
     };
     window.addEventListener("resize", onResize);
+    document.addEventListener("fullscreenchange", onResize);
     render();
     return {
       market: function () { return st.market; },
       update: function (next) { if (!next) return; var prevUrl = mk().secureUrl; task = next; if (task.markets[st.market].secureUrl !== prevUrl) render(); else { var h = root.querySelector("#pv-health"); if (h) h.innerHTML = healthBadge(mk()); } },
       relayout: applyScale,
-      destroy: function () { clearTimeout(st.timer); window.removeEventListener("resize", onResize); var f = root.querySelector("#pv-frame"); if (f) { f.onload = null; f.removeAttribute("src"); } root.onclick = null; }
+      destroy: function () { clearTimeout(st.timer); window.removeEventListener("resize", onResize); document.removeEventListener("fullscreenchange", onResize); var f = root.querySelector("#pv-frame"); if (f) { f.onload = null; f.removeAttribute("src"); } root.onclick = null; }
     };
   }
 
@@ -378,7 +392,8 @@
       q: "", cat: "", marketer: "",
       timers: {}, loadedUrls: {}, gens: {}
     };
-    var DEVW = { phone: 390, tablet: 768, desktop: 1280 }, DEVH = { phone: 760, tablet: 820, desktop: 840 };
+    var DEVW = {}, DEVH = {};
+    Object.keys(DEVICES).forEach(function (k) { DEVW[k] = DEVICES[k].w; DEVH[k] = DEVICES[k].h; });
 
     function mUrl(item, m) { return item && item.markets[m] ? (item.markets[m].secureUrl || item.markets[m].url || "") : ""; }
     function mkCanEmbed(item, m) {
@@ -444,7 +459,7 @@
             (mktOpts ? '<select id="cmp-mkt" class="select select-sm" aria-label="' + esc(t("col.marketer")) + '"><option value="">' + esc(t("filter.allMarketers")) + "</option>" + mktOpts + "</select>" : "") +
           "</div>" +
           '<div class="cmp2-tools">' +
-            '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVW).map(function (k) { return '<button type="button" class="seg-btn' + (k === st.device ? " is-active" : "") + '" data-cmp-device="' + k + '" title="' + esc(t("preview." + k)) + '">' + U.icon(k === "phone" ? "smartphone" : k === "tablet" ? "tablet" : "monitor", "icon-sm") + "<span>" + esc(t("preview." + k)) + "</span></button>"; }).join("") + "</div>" +
+            '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVW).map(function (k) { return '<button type="button" class="seg-btn' + (k === st.device ? " is-active" : "") + '" data-cmp-device="' + k + '" title="' + esc(deviceTitle(k)) + '" aria-label="' + esc(deviceTitle(k)) + '">' + U.icon(DEVICES[k].icon, "icon-sm") + '<span class="t-mono">' + DEVICES[k].w + "</span></button>"; }).join("") + "</div>" +
             '<div class="seg cmp2-tabs" role="group" aria-label="Panel">' + st.slots.map(function (sl, i) { return '<button type="button" class="seg-btn' + (st.tab === i ? " is-active" : "") + '" data-cmp-tab="' + i + '">#' + (i + 1) + "</button>"; }).join("") + "</div>" +
             (st.slots.length < 3 && tasks.length >= 2 ? '<button type="button" class="btn btn-sm btn-secondary hide-md" id="cmp-add">' + U.icon("plus", "icon-sm") + "<span>" + esc(t("cmp.addPanel")) + "</span></button>" : "") +
             '<button type="button" class="icon-btn" data-cmp-reload-all title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + "</button>" +
@@ -471,7 +486,7 @@
         var stage = wrap.parentElement;
         var dw = DEVW[st.device] || DEVW.desktop, dh = DEVH[st.device] || DEVH.desktop;
         var avail = Math.max(120, (stage.clientWidth || 500) - 16);
-        var scale = st.fit ? Math.min(1, avail / dw) : 1;
+        var scale = st.fit ? fitScale(dw, dh, avail, Math.max(420, window.innerHeight - 240)) : 1;
         wrap.style.width = dw + "px"; wrap.style.height = dh + "px";
         wrap.style.transform = "scale(" + scale.toFixed(4) + ")";
         stage.style.height = Math.round(dh * scale + 18) + "px";

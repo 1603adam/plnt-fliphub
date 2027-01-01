@@ -147,3 +147,15 @@ Writes are **off** until you decide otherwise; nothing else needs to change.
 4. Open a Task Details page → **Edit Details**; change a field on a task you are happy to modify; Save; confirm the change in ClickUp and in Settings → Sync → Activity.
 5. Extra roles are explicit: `CLICKUP_WRITE_ROLES = admin,website_team`. An invalid value (for example a typo) now allows **nobody**; it never widens access. Former employees shown in portfolios never receive access from being displayed.
 To switch writes off again, delete `CLICKUP_WRITE_ENABLED`.
+
+## Messaging accounts (2.6.0)
+
+No new binding, secret or variable is needed. To let an employee use Messages:
+
+1. Add the email to the Cloudflare Access policy of the private Worker.
+2. Add it to `FLIPHUB_EMPLOYEE_ROLES`: marketers with `marketerKey` (`helmi`, `qisaidi`, `zulalif`, `akhmal`), website team members with `teamMemberKey` (their ClickUp user ID, or `hasnul`, `adamiskandar`, `nadeel`, `farah`, `arisha`).
+3. Open **Messages → Accounts** as administrator. If the account is not linked automatically (for example because only a ClickUp ID is configured), choose the employee.
+
+Removing an account from the allowlist ends its access at once. Messages are stored under `messages/` in the private bucket.
+
+Optional: `HERO_LANE_CPU_MS` (default 7.5, allowed 4–9.5) limits the estimated CPU of a hero turn on Workers Free.

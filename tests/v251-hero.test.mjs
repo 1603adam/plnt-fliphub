@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { createHarness, authHeaders } from "./server.mjs";
 import { MockClickUp } from "./mocks.mjs";
 import { MockR2 } from "./mock-r2.mjs";
-import { extractHeroCandidates, chooseHero, commitIndex, heroStaleWrite, heroUsableFor, heroDue, heroCarryOk, decodeH, KEYS } from "../integration/worker.js";
+import { extractHeroCandidates, chooseHero, commitIndex, heroStaleWrite, heroUsableFor, heroDue, heroCarryOk, decodeH } from "../integration/worker.js";
+import { KEYS } from "../integration/shared.js";
 
 const WORKER = new URL("../integration/worker.js", import.meta.url).pathname;
 const FRONTEND = new URL("../frontend", import.meta.url).pathname;

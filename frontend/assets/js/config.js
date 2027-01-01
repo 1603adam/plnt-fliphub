@@ -23,6 +23,8 @@
     listId: "901815189131",
     defaultTheme: "botanical",
     defaultMode: "system",
-    privateScripts: ["assets/js/dashboard.js", "assets/js/workspace-extra.js", "assets/js/shell.js"]
+    /* Same modules and versions as the employee pages. editor.js and insights.js were missing, so an employee who entered
+       through "/" never saw Edit Details or Create Task. */
+    privateScripts: ["assets/js/dashboard.js?v=2.6.1", "assets/js/workspace-extra.js?v=2.6.1", "assets/js/insights.js?v=2.6.1", "assets/js/editor.js?v=2.6.1", "assets/js/messages.js?v=2.6.1", "assets/js/shell.js?v=2.6.1"]
   }, existing);
 })(window);

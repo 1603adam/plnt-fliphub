@@ -174,6 +174,12 @@
     return changes;
   }
 
+  /* 2.6.1: an unconfirmed creation is remembered in this tab (it survives a reload), with its request ID, so that it can be
+     checked or repeated as the SAME request. The server refuses to create a second task for it in any case. */
+  var PENDING_KEY = "fliphub.pendingCreate";
+  function readPending() { try { var p = JSON.parse(window.sessionStorage.getItem(PENDING_KEY) || "null"); return p && p.requestId && Date.now() - p.at < 7 * 86400000 ? p : null; } catch (e) { return null; } }
+  function savePending(p) { try { if (p) window.sessionStorage.setItem(PENDING_KEY, JSON.stringify(p)); else window.sessionStorage.removeItem(PENDING_KEY); } catch (e) {} }
+
   function openForm(taskIn, opts) {
     opts = opts || {};
     var isEdit = Boolean(taskIn && taskIn.id);
@@ -283,6 +289,41 @@
     function onChange() { dirty = !sameJson(formData(body, options), initial); }
     body.addEventListener("input", onChange);
     body.addEventListener("change", onChange);
+    /* 2.6.0: one request ID per form. A retry after a timeout repeats the SAME creation, so the server can recognise it;
+       a new ID per click could create the task twice. */
+    var createId = (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : "req-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+    function opened(res) {
+      finish(); savePending(null);
+      var partial = res.partial && (res.failed || []).length;
+      U.toast(partial ? t("ed.createdPartial", { fields: res.failed.map(function (f) { return f.field; }).join(", ") }) : t("ed.createdToast"), partial ? "warn" : "ok");
+      document.dispatchEvent(new CustomEvent("fh:task-written", { detail: { taskId: res.taskId, created: true, task: res.task } }));
+      if (res.task && FH.data.updateTaskDetailCache) FH.data.updateTaskDetailCache(res.task);
+      if (FH.shell) FH.shell.navigate(U.buildUrl("task-details.html", partial ? { id: res.taskId, edit: 1 } : { id: res.taskId }), { force: true });
+      setTimeout(function () { FH.data.loadSnapshot(true).catch(function () {}); if (FH.data.checkVersion) FH.data.checkVersion(); }, 900);
+    }
+    /* Recovery panel for an attempt whose outcome is unknown: check ClickUp, link the task, or confirm it was not created. */
+    function showRecovery(pending, text) {
+      var box = body.querySelector("#ed-recovery");
+      if (!box) { box = document.createElement("div"); box.id = "ed-recovery"; box.className = "note note-warn ed-recovery"; body.insertBefore(box, body.firstChild); }
+      box.innerHTML = '<div><strong>' + esc(t("ed.rec.title", { name: pending.name || "" })) + "</strong><p>" + esc(text || t("ed.rec.copy")) + '</p></div><div class="row-xs row-wrap"><button type="button" class="btn btn-sm btn-primary" data-rec="check">' + esc(t("ed.rec.check")) + '</button><input class="input input-sm" data-rec-id placeholder="' + esc(t("ed.rec.taskId")) + '" aria-label="' + esc(t("ed.rec.taskId")) + '"><button type="button" class="btn btn-sm btn-secondary" data-rec="link">' + esc(t("ed.rec.link")) + '</button><button type="button" class="btn btn-sm btn-ghost" data-rec="not_created">' + esc(t("ed.rec.notCreated")) + "</button></div>";
+      box.scrollIntoView({ block: "nearest" });
+      box.onclick = function (e) {
+        var b = e.target.closest("[data-rec]");
+        if (!b) return;
+        var action = b.getAttribute("data-rec"), id = (box.querySelector("[data-rec-id]").value || "").trim();
+        if (action === "link" && !id) { box.querySelector("[data-rec-id]").focus(); return; }
+        if (action === "not_created" && !window.confirm(t("ed.rec.confirm"))) return;
+        box.querySelectorAll("button").forEach(function (x) { x.disabled = true; });
+        FH.data.resolveCreate({ requestId: pending.requestId, action: action, taskId: id || undefined }).then(function (res) {
+          if (res.taskId) { opened(res); return; }
+          savePending(null); createId = pending.requestId; box.remove(); showMsg(t("ed.rec.cleared"), "ok");
+        }).catch(function (err) {
+          box.querySelectorAll("button").forEach(function (x) { x.disabled = false; });
+          showRecovery(pending, err && err.code === "CREATE_UNCERTAIN" ? t("ed.rec.notFound") : (err && err.message) || U.errText(err));
+        });
+      };
+    }
+    if (!isEdit && readPending()) showRecovery(readPending());
     saveBtn.addEventListener("click", function () {
       hideMsg();
       var current = formData(body, options);
@@ -295,12 +336,19 @@
       if (touchesPublic && !window.confirm(t("ed.publicConfirm"))) return;
       var payload = { changes: changes };
       if (isEdit) { payload.taskId = task.id; payload.baseUpdatedAt = task.date_updated; payload.baseValues = initial; }
-      else payload.requestId = (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : "req-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+      else {
+        var earlier = readPending();                                    // the same content after a reload is the same request
+        payload.requestId = earlier && JSON.stringify(earlier.changes) === JSON.stringify(changes) ? earlier.requestId : createId;
+        savePending({ requestId: payload.requestId, changes: changes, name: String(changes.name || "").trim(), at: Date.now() });
+      }
+      if (isEdit) payload.tzOffset = -new Date().getTimezoneOffset();
       if (touchesPublic) payload.confirmPublic = true;
       saveBtn.disabled = true; saveBtn.classList.add("is-busy");
       var call = isEdit ? FH.data.updateTask(payload) : FH.data.createTask(payload);
       call.then(function (res) {
         saveBtn.disabled = false; saveBtn.classList.remove("is-busy");
+        // The task exists. Unsaved fields are completed on the real record, never by creating another one.
+        if (!isEdit && res && res.taskId) { opened(res); return; }
         if (res && res.partial) {
           (res.saved || []).forEach(function (k) { initial[k] = current[k]; });
           retryKeys = (res.failed || []).map(function (f) { return f.field; });
@@ -312,11 +360,19 @@
           return;
         }
         finish();
-        U.toast(isEdit ? t("ed.savedToast") : t("ed.createdToast"), "ok");
-        document.dispatchEvent(new CustomEvent("fh:task-written", { detail: { taskId: isEdit ? task.id : res && res.taskId, created: !isEdit, task: res && res.task } }));
+        U.toast(t("ed.savedToast"), "ok");
+        document.dispatchEvent(new CustomEvent("fh:task-written", { detail: { taskId: task && task.id, created: false, task: res && res.task } }));
         setTimeout(function () { FH.data.loadSnapshot(true).catch(function () {}); if (FH.data.checkVersion) FH.data.checkVersion(); }, 900);
       }).catch(function (err) {
         saveBtn.disabled = false; saveBtn.classList.remove("is-busy");
+        var pending = !isEdit && readPending();
+        if (pending && (err.code === "CREATE_UNCERTAIN" || err.code === "CREATE_IN_PROGRESS")) {
+          var other = err.body && err.body.requestId;
+          showRecovery(other && other !== pending.requestId ? { requestId: other, name: err.body.name || pending.name } : pending, err.code === "CREATE_IN_PROGRESS" ? err.message : null);
+          return;
+        }
+        if (pending && (err.code === "TIMEOUT" || err.code === "NETWORK" || err.status >= 500)) { showRecovery(pending, t("ed.rec.noAnswer")); return; }
+        if (pending) savePending(null);                                     // refused before ClickUp was asked
         if (err && err.code === "CONFIRM_REQUIRED") { showMsg(t("ed.publicConfirm"), "warn"); return; }
         if (err && err.code === "CONFLICT") { showMsg(t("ed.conflictMsg"), "warn"); return; }
         var message = err && err.message ? err.message : U.errText(err);

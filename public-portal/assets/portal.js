@@ -180,13 +180,11 @@
       var canShowImg = Boolean(p.image) && imgState[key] !== "failed";
       var prioAttr = idx < 6 ? ' loading="eager" fetchpriority="high"' : (idx < 12 ? ' loading="eager"' : ' loading="lazy"');
       var media = canShowImg ? imgTag(p, key, heroSrc(p), prioAttr) : neutralPlaceholder(p);
-      var canPreview = (p.available || []).some(function (m) { return p.markets && p.markets[m] && p.markets[m].embed !== "restricted"; });
       return '<article class="pub-card" data-pid="' + esc(p.pid) + '">' +
         '<a class="pub-media" href="' + esc(pick.url) + '" target="_blank" rel="noopener noreferrer">' + media + '<span class="pub-mkt-badges">' + badges + "</span></a>" +
         '<div class="pub-card-b">' + (p.category ? '<span class="pub-cat ' + catClass(p.category) + '">' + esc(catLabel(p.category)) + "</span>" : "") +
         '<h2 class="pub-name">' + esc(p.name) + "</h2>" +
         '<div class="pub-actions"><a class="pub-btn pub-btn-primary" href="' + esc(pick.url) + '" target="_blank" rel="noopener noreferrer">' + esc(t("viewWebsite")) + "</a>" +
-        (canPreview ? '<a class="pub-btn pub-btn-outline" href="/preview.html?pid=' + encodeURIComponent(p.pid) + "&market=" + encodeURIComponent(pick.m) + '">' + esc(t("preview")) + "</a>" : "") +
         "</div></div></article>";
     }).join("");
     empty.hidden = all.length > 0;

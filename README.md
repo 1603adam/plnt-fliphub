@@ -1,3 +1,11 @@
+# PLNT FlipHub 2.6.1 — Final Stabilisation
+
+**2.6.1:** task creation can no longer be repeated after a crash; Website Assignee and other fields save correctly; expired websites are not published; more real hero images. Report, deployment and rollback: `UPGRADE_2.6.1.md`.
+
+# PLNT FlipHub 2.6.0 — Hero Recovery, Task Editing & Internal Messages
+
+**2.6.0:** the hero-image queue makes progress on Workers Free again and picks the real opening artwork; tasks are editable from the Tasks list, including products added from other ClickUp lists; Preview uses exact phone, tablet and desktop viewports; employees can message each other in team groups and direct chats; customers see one *View Website* action. Root causes, evidence, deployment and open points: `UPGRADE_2.6.0.md`.
+
 # PLNT FlipHub 2.5.0 — Interactive Workspace, Visual Experience & Two-Way ClickUp Integration
 
 **2.5.0 (corrected in-place patch of 2.4.2):** controlled admin-only ClickUp create/edit (server-side write gate, OFF by default), structured filled-first Task Details with safe Markdown, employee portfolio profiles with achievements, real ClickUp status filters, paginated Customer Portal with genuine “Recently added” sorting, full hero-recovery fairness + diagnostics, and a premium token-based visual system while preserving all existing Worker names, R2 keys, Access, cron, routes and theme IDs. See `UPGRADE_2.5.0.md` for root cause, security, deploy/rollback and limitations. No file was deleted or renamed; the existing Next.js preview scaffold is untouched.
@@ -31,7 +39,7 @@ Internal website directory and live preview platform for **PLNT.co**, built on r
 - Publication is OFF until the administrator sets `PUBLIC_AUTO_PUBLISH=1` on the **private** Worker.
 
 ## Pages
-- Employee: `index.html` (Website Gallery for signed-in employees), `dashboard.html`, `websites.html`, `links.html`, `tasks.html`, `task-details.html`, `team.html`, `compare.html`, `qa.html`, `preview.html`, `customer-view.html`, `resources.html`, `settings.html`; admin: `domains.html`, `integration.html`, `assets.html`.
+- Employee: `index.html` (Website Gallery for signed-in employees), `dashboard.html`, `websites.html`, `links.html`, `tasks.html`, `task-details.html`, `team.html`, `messages.html`, `compare.html`, `qa.html`, `preview.html`, `customer-view.html`, `resources.html`, `settings.html`; admin: `domains.html`, `integration.html`, `assets.html`.
 - Public (private Worker host): `index.html` (employee gallery when signed in; otherwise a short public state), `login.html`, `404.html`, legacy `public-preview.html` / `public-compare.html`.
 - Public customer portal (public Worker host, `public-portal/`): `index.html` (catalogue), `preview.html` (device preview with genuine hero fallback).
 

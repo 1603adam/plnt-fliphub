@@ -15,7 +15,7 @@
     "/": "gallery", "/index.html": "gallery", "/dashboard.html": "dashboard", "/websites.html": "websites", "/tasks.html": "tasks",
     "/task-details.html": "task-details", "/team.html": "team", "/compare.html": "compare", "/preview.html": "preview",
     "/resources.html": "resources", "/settings.html": "settings", "/integration.html": "integration", "/assets.html": "assets",
-    "/links.html": "links", "/customer-view.html": "customer-view", "/domains.html": "domains"
+    "/links.html": "links", "/customer-view.html": "customer-view", "/domains.html": "domains", "/messages.html": "messages"
   };
   var LEGACY_REDIRECTS = {
     assets: { page: "websites", query: { images: "1" }, roles: ["admin"] },
@@ -25,15 +25,16 @@
     resources: { page: "settings", query: { tab: "general" }, roles: ALL },
     "customer-view": { external: PORTAL_URL, roles: ALL }
   };
-  var PATHS = { gallery: "index.html", dashboard: "dashboard.html", websites: "websites.html", tasks: "tasks.html", "task-details": "task-details.html", team: "team.html", compare: "compare.html", preview: "preview.html", resources: "resources.html", settings: "settings.html", integration: "integration.html", assets: "assets.html", links: "links.html", "customer-view": "customer-view.html", domains: "domains.html" };
+  var PATHS = { gallery: "index.html", dashboard: "dashboard.html", websites: "websites.html", tasks: "tasks.html", "task-details": "task-details.html", team: "team.html", messages: "messages.html", compare: "compare.html", preview: "preview.html", resources: "resources.html", settings: "settings.html", integration: "integration.html", assets: "assets.html", links: "links.html", "customer-view": "customer-view.html", domains: "domains.html" };
 
   var NAV = [
     { label: "nav.group.workspace", items: [
       { id: "dashboard", icon: "home", label: "page.dashboard" },
       { id: "websites", icon: "globe", label: "page.websites" },
       { id: "compare", icon: "columns", label: "nav.compare" },
-      { id: "tasks", icon: "layers", label: "nav.clickupTasks" },
-      { id: "team", icon: "users", label: "page.team" }
+      { id: "tasks", icon: "layers", label: "page.tasks" },
+      { id: "team", icon: "users", label: "page.team" },
+      { id: "messages", icon: "message", label: "page.messages" }
     ]},
     { label: "nav.group.admin", items: [
       { id: "settings", icon: "settings", label: "page.settings" }
@@ -73,7 +74,7 @@
         }
         if (!pages[item.id] || !roleOk(item.id)) return "";
         var isAct = active === item.id;
-        return '<a class="side-link' + (isAct ? " is-active" : "") + '" href="' + PATHS[item.id] + '" data-nav="' + item.id + '" title="' + esc(t(item.label)) + '"' + (isAct ? ' aria-current="page"' : "") + ">" + U.icon(item.icon, "icon-sm") + "<span>" + esc(t(item.label)) + "</span></a>";
+        return '<a class="side-link' + (isAct ? " is-active" : "") + '" href="' + PATHS[item.id] + '" data-nav="' + item.id + '" title="' + esc(t(item.label)) + '"' + (isAct ? ' aria-current="page"' : "") + ">" + U.icon(item.icon, "icon-sm") + "<span>" + esc(t(item.label)) + "</span>" + (item.id === "messages" && FH.messages ? FH.messages.badgeHtml() : "") + "</a>";
       }).join("");
       return inner ? '<div class="nav-group"><div class="nav-group-label">' + esc(t(groupLabel)) + "</div>" + inner + "</div>" : "";
     }).join("");
@@ -306,6 +307,7 @@
     window.addEventListener("popstate", function () { shell.depth = Math.max(0, (shell.depth || 0) - 1); var r = routeFor(window.location.href); if (r) show(r, { pop: true }); });
     document.addEventListener("fh:language-changed", onLang);
     shell.unsub = FH.data.subscribe(onData);
+    if (FH.messages) FH.messages.start();
     shell.syncTimer = setInterval(renderSync, 30000);
     try { history.replaceState({ fh: true }, "", window.location.pathname + window.location.search); } catch (e) {}
     var route = routeFor(window.location.href) || { page: page, params: U.params(), url: new URL(window.location.href) };

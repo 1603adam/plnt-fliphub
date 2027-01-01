@@ -150,3 +150,6 @@ html[data-mode="dark"] .pub-cat.c3 { color: #FBBF24; background: #33240D; border
 html[data-mode="dark"] .pub-cat.c4 { color: #F472B6; background: #3A1526; border-color: #6B2944; }
 html[data-mode="dark"] .pub-cat.c5 { color: #2DD4BF; background: #0D2F2C; border-color: #1B4F49; }
 .pub-actions .pub-btn { flex: 1; text-align: center; }
+
+/* 2.6.0: one full-width action per product card */
+.pub-card .pub-actions .pub-btn { width: 100%; flex: 1 1 100%; min-height: 42px; }

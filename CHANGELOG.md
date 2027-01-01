@@ -1,3 +1,23 @@
+# PLNT FlipHub 2.6.1 — final stabilisation
+- **Duplicate tasks:** durable create lifecycle (reserved / executing / completed / rejected / uncertain), content-bound request IDs, name guard, administrator reconciliation with a recovery panel. Fixes the audit case.
+- **Editing:** People fields written as `{add, rem}`; multiple website assignees; no false conflicts for checkboxes, dropdowns, dates, line endings.
+- **Destinations:** expired, parked and unrelated pages are excluded from publication and restored automatically.
+- **Hero:** symptom photos, phone variants, cut-outs, dead sibling hosts and order-form photos handled; queue order by customer impact; 292 of 294 published products have an image on the real websites (local run).
+- **Messaging:** concurrent account linking made safe; quieter polling.
+- Portfolios, website cards, empty-field wording, system figures, status colours. Details: `UPGRADE_2.6.1.md`.
+
+# PLNT FlipHub 2.6.0 — hero recovery, task editing, exact previews and internal messages
+- **Hero queue:** on Workers Free with production-sized data the queue computed a batch of 0 in every run and imported nothing. Each run now serves one queue, and a hero turn always makes progress. Products without any image come first; READY / PAUSE have reserved turns; doubtful live images are reassessed in parallel.
+- **Hero selection:** decorative builder slots, problem photos, package posters and expired-domain pages are no longer chosen; Elementor section posters are read from the page stylesheet. Unclear pages go to review. Nine wrong images live on 31 Dec 2026 are covered.
+- **Hero coverage** on Overview and Settings → Images, with a reason per missing product.
+- **Tasks:** renamed Tasks / Tugasan; View, Edit, Preview and ClickUp actions in every row; `edit=1` links; products added from another ClickUp list are editable; server reason shown to a read-only administrator; buttons also appear after entering through `/`.
+- **ClickUp writes:** a request ID is mandatory for creation, an upstream 5xx is treated as uncertain, first writes are create-only in R2, saved and new tasks are readable at once, and saving no longer damages `meta.recent`.
+- **Messages (new):** team groups, direct messages, replies, unread badge, task cards, account linking. Polling, not realtime.
+- **Preview / Compare:** shared exact viewports (360, 390, 430, 768, 1280), Fit in both directions, true 100%.
+- **Portfolios:** every project reachable; recent unknown identities are not labelled former employees.
+- **Customer Portal:** one full-width View Website action per card.
+- **Release safety:** all pages load `?v=2.6.0` scripts and styles; the Worker starts in the local Workers runtime again. Details: `UPGRADE_2.6.0.md`.
+
 # PLNT FlipHub 2.5.0 — corrective update (in place, version unchanged)
 - **Public portal restored:** the last commit had deleted the portal dictionary, `t()`, `esc()`, `catLabel()` and `catClass()` from `portal.js` (`ReferenceError: t is not defined`, nothing rendered). Restored verbatim; regression-tested.
 - **Hero pipeline:** stale automatic results can no longer overwrite a manual choice or a newer image (conditional commit); a valid hero is carried across a website URL change with persisted backoff; resumable bulk recovery with a persisted cursor and honest counters; fairness slot for READY/PAUSE on the Free profile; inline-CSS hero detection and footer-banner penalty; same-product cross-market public fallback (`altKey`).

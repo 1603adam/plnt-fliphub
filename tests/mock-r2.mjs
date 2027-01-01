@@ -28,6 +28,8 @@ export class MockR2 {
   }
   _check(onlyIf, rec) {
     if (!onlyIf) return true;
+    // Workers R2 also accepts a Headers object with conditional headers (If-None-Match: * = create only).
+    if (typeof Headers !== "undefined" && onlyIf instanceof Headers) { const h = onlyIf; onlyIf = {}; if (h.get("If-Match")) onlyIf.etagMatches = h.get("If-Match"); if (h.get("If-None-Match")) onlyIf.etagDoesNotMatch = h.get("If-None-Match"); }
     if (onlyIf.etagMatches !== undefined) { if (!rec || rec.etag !== String(onlyIf.etagMatches).replace(/"/g, "")) return false; }
     if (onlyIf.etagDoesNotMatch !== undefined) { if (rec && (onlyIf.etagDoesNotMatch === "*" || rec.etag === String(onlyIf.etagDoesNotMatch).replace(/"/g, ""))) return false; }
     return true;

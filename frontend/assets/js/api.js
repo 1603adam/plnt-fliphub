@@ -260,6 +260,7 @@
   function adminCall(path, options) { return request(path, Object.assign({ noRetry: true, timeoutMs: 20000 }, options || {})).catch(function (err) { if (err.status === 401) loseAuth(err); throw err; }); }
   var admin = {
     overview: function () { return adminCall("/private/admin/overview"); },
+    heroCoverage: function () { return adminCall("/private/hero/coverage").then(function (r) { return r.coverage; }); },
     sync: function (mode) { return adminCall("/private/admin/sync", { method: "POST", body: { mode: mode || "incremental" } }); },
     retry: function (queue) { return adminCall("/private/admin/retry", { method: "POST", body: { queue: queue } }); },
     heroCandidates: function (taskId, market) { return adminCall("/private/hero/candidates?taskId=" + encodeURIComponent(taskId) + "&market=" + U.cleanMarket(market), { timeoutMs: 25000 }); },
@@ -306,9 +307,10 @@
     return state.publicResult;
   }
 
-  function taskOptions(refresh) { return adminCall("/private/task/options" + (refresh ? "?refresh=1" : ""), { timeoutMs: 20000 }); }
+  function taskOptions(refresh, taskId) { return adminCall(U.buildUrl("/private/task/options", Object.assign({}, refresh ? { refresh: 1 } : {}, taskId ? { taskId: taskId } : {})), { timeoutMs: 20000 }); }
   function taskActivity(taskId) { return request("/private/activity" + (taskId ? "?taskId=" + encodeURIComponent(U.cleanId(taskId)) : ""), { timeoutMs: 15000 }); }
   function createTask(payload) { return adminCall("/private/task/create", { method: "POST", timeoutMs: 45000, body: payload }); }
+  function resolveCreate(payload) { return adminCall("/private/task/create/resolve", { method: "POST", timeoutMs: 45000, body: payload }); }
   function updateTask(payload) { return adminCall("/private/task/update", { method: "POST", timeoutMs: 45000, body: payload }); }
 
   function getState() {
@@ -331,7 +333,7 @@
       state.details[id + "@" + (state.version || "")] = prepared;
       if (state.byId[id]) { state.byId[id] = prepared; var idx = state.tasks.indexOf(state.byId[id]); if (idx >= 0) state.tasks[idx] = prepared; }
     },
-    getTaskDetail: getTaskDetail, taskOptions: taskOptions, taskActivity: taskActivity, createTask: createTask, updateTask: updateTask, admin: admin, getPublicCatalogue: getPublicCatalogue, getCustomerView: getCustomerView, isAuthError: isAuthError,
+    getTaskDetail: getTaskDetail, taskOptions: taskOptions, taskActivity: taskActivity, createTask: createTask, resolveCreate: resolveCreate, updateTask: updateTask, admin: admin, getPublicCatalogue: getPublicCatalogue, getCustomerView: getCustomerView, isAuthError: isAuthError,
     isAuthenticated: function () { return Boolean(state.user); }
   };
 })(window);

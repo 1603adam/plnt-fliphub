@@ -1,3 +1,24 @@
+# TODO — PLNT FlipHub 2.6.1 (administrator)
+- [ ] Push and deploy both Workers (`UPGRADE_2.6.1.md`), then check `/api/fh/health` and Settings → Images over one or two days.
+- [ ] Repair the expired domains of "i" and "Tanah Subur"; add or upload hero artwork for "Apple Cider Gummy" and "Rempah Ayam Madu".
+- [ ] Repair the dead image addresses on the SG pages of EyeMask Anti Kedut and Spray Sakit Gigi.
+- [ ] Add employee accounts to Cloudflare Access and `FLIPHUB_EMPLOYEE_ROLES`, then link them in Messages → Accounts.
+- [ ] When ready, enable `CLICKUP_WRITE_ENABLED=1` and test create, edit and Website Assignee on one agreed task.
+
+---
+
+# TODO — PLNT FlipHub 2.6.0
+
+## For the administrator (cannot be done from the repository)
+- [ ] Deploy both Workers and follow the 2.6.0 checklist in `DEPLOYMENT_CHECKLIST.md`.
+- [ ] Renew or replace the expired domains of the products "i" and "Tanah Subur", or stop them in ClickUp.
+- [ ] Choose the hero for "Berry Fiber V-Asia 2.0", "Jus Beetroot", "Mr Bentong Hafiz Oon" and "Ubat Gigi Pemutih Dr. Ritta"; upload one for "Apple Cider Gummy" and "Rempah Ayam Madu".
+- [ ] Add employee accounts to Cloudflare Access and `FLIPHUB_EMPLOYEE_ROLES` so that Messages has participants.
+- [ ] Decide when to set `CLICKUP_WRITE_ENABLED=1`, and test it on one agreed task.
+- [ ] After a day, compare the hero numbers on Overview with the estimate in `UPGRADE_2.6.0.md`, and check Cloudflare for CPU-limit errors.
+
+---
+
 # TODO — PLNT FlipHub 2.5.0
 
 ## Completed locally (verified)

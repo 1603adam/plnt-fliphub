@@ -1,3 +1,20 @@
+## 2.6.1 — what to deploy
+Both Workers; no new bindings, secrets or variables; do not delete R2 objects.
+1. `git push origin main`, then `npx wrangler deploy --config wrangler.public.jsonc`.
+2. `/api/fh/health` shows 2.6.1; portal cards show only *View Website*; Settings → Images → System figures moves within 15 minutes.
+3. With ClickUp writes enabled, test one agreed task first.
+
+## 2.6.0 — what to deploy
+
+**Both Workers need a redeploy.** No new bindings, secrets or variables. Do not delete R2 objects.
+
+1. `git push origin main` deploys the private Worker (Workers Builds). Then run `npx wrangler deploy --config wrangler.public.jsonc`.
+2. `/api/fh/health` shows `2.6.0`.
+3. Overview → Genuine hero images: "Last recovered" changes within about 15 minutes and the number of products without a hero falls during the day.
+4. Portal cards show only *View Website*.
+5. Messages opens for the administrator and shows All Teams.
+6. ClickUp editing stays off until `CLICKUP_WRITE_ENABLED=1` is set. Try it on one agreed test task first.
+
 # Deployment Checklist — PLNT FlipHub 2.5.0
 
 > In-place patch of 2.4.2. Same deployment root, Worker names, Wrangler configs, R2 bucket, Access, cron and existing env names. Do not delete R2 objects or reset sync. No automatic deploy was performed by this task.
