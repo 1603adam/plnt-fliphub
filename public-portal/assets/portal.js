@@ -20,6 +20,10 @@
      /i/{pid}/hero       original hero route, used for the single bounded retry
      The version parameter is appended separately so it can never collide with the path. */
   function heroSrc(p) { return "/i/" + encodeURIComponent(p.pid) + (p.iv ? "?v=" + encodeURIComponent(p.iv) : ""); }
+  function heroRetrySrc(p, attempt) {
+    var base = heroSrc(p);
+    return attempt ? base + (base.indexOf("?") >= 0 ? "&" : "?") + "r=" + encodeURIComponent(String(attempt)) : base;
+  }
   function heroOriginalSrc(p) { return "/i/" + encodeURIComponent(p.pid) + "/hero?t=" + Date.now(); }
   function imgTag(p, key, src, prioAttr) {
     return '<img src="' + src + '" alt="' + esc(p.name) + '"' + (prioAttr || "") + ' decoding="async" data-pub-img data-pid="' + esc(p.pid) + '" data-img-key="' + esc(key) + '">';
@@ -67,7 +71,7 @@
       }
       if (preloadSeen[key]) return;
       preloadSeen[key] = 1;
-      preloadQueue.push({ key: key, src: heroSrc(p), original: heroOriginalSrc(p) });
+      preloadQueue.push({ key: key, src: heroRetrySrc(p, imgFails[key] || 0), original: heroOriginalSrc(p) });
     });
     pumpPreload();
   }
@@ -226,7 +230,7 @@
       if (!img && !wantImg) return;                                             // still a genuine placeholder
       var badges = media.querySelector(".pub-mkt-badges");
       var holder = document.createElement("div");
-      holder.innerHTML = wantImg ? imgTag(p, key, heroSrc(p), ' loading="lazy"') : neutralPlaceholder(p);
+      holder.innerHTML = wantImg ? imgTag(p, key, heroRetrySrc(p, imgFails[key] || 0), ' loading="lazy"') : neutralPlaceholder(p);
       var node = holder.firstChild;
       if (!node) return;
       // Replace whatever currently fills the card (a broken/previous image OR the neutral placeholder) so the card
@@ -363,10 +367,21 @@
         if (sig === window.__plntPubSig) return false;
         /* An images-only change (a hero recovered, or a product gained its first genuine image) patches the
            visible cards instead of rebuilding the catalogue. */
+        var prevByPid = Object.create(null);
+        products.forEach(function (x) { prevByPid[x.pid] = x; });
         var imagesOnly = !isPreview && structSig === window.__plntPubStructSig;
         window.__plntPubSig = sig;
         window.__plntPubStructSig = structSig;
         products = next;
+        // 2.6.4: clear stale failed-image state whenever a product newly gains an image or gets a new image version.
+        next.forEach(function (p) {
+          var prev = prevByPid[p.pid];
+          if (p.image && (!prev || !prev.image || prev.iv !== p.iv)) {
+            var k = imgKey(p);
+            delete imgState[k]; delete imgFails[k]; delete imgCooldown[k]; delete preloadSeen[k];
+            if (prev) { var oldK = imgKey(prev); delete imgState[oldK]; delete imgFails[oldK]; delete imgCooldown[oldK]; delete preloadSeen[oldK]; }
+          }
+        });
         recentOrder = Array.isArray(body && body.recent) ? body.recent : [];
         enabled = Boolean(body && body.enabled);
         if (isPreview) renderPreview();

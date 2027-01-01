@@ -1,3 +1,25 @@
+# PLNT FlipHub — project state (2.6.4)
+
+Version **2.6.4**, working tree ready on top of 2.6.3. Nothing committed, pushed or deployed.
+Verified: Node `test:all` 177/177, Chromium suites 17/17, 21/21, 11/11, 14/14, 9/9, both Wrangler dry runs PASS. Full report: `UPGRADE_2.6.4.md`.
+
+---
+
+# PLNT FlipHub — project state (2.6.3)
+
+Version **2.6.3**, changes in the working tree on top of the 2.6.2 work. Nothing committed, pushed or deployed.
+Production already has `CLICKUP_WRITE_ENABLED=1` and `CLICKUP_WRITE_ROLES=admin`.
+Verified: Node 170/170, browser suites 17/17, 21/21, 11/11 and 14/14 (new), `next build` pass. Report, tests and limits: `UPGRADE_2.6.3.md`.
+
+---
+
+# PLNT FlipHub — project state (2.6.2)
+
+Version **2.6.2**, changes in the working tree on top of `6e66a15`. Not deployed, not pushed, no live data changed.
+Measured production state, results and open points: `UPGRADE_2.6.2.md`. Administrator actions: `TODO.md`.
+
+---
+
 # PLNT FlipHub — project state (2.6.1)
 
 Version **2.6.1**, committed locally on `release/2.6.1`. Not deployed, not pushed, no live data changed.

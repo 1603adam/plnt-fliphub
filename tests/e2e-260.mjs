@@ -88,9 +88,10 @@ await step("Tasks: entering through / shows the same actions; Edit details opens
   await admin.evaluate(() => localStorage.setItem("fliphub.lang", "en")); await admin.goto(url + "/"); await admin.waitForSelector('[data-nav="tasks"]', { timeout: 20000 }); await admin.click('[data-nav="tasks"]'); await admin.waitForSelector("tr[data-id]");
   eq((await admin.textContent('[data-nav="tasks"]')).trim(), "Tasks"); assert(await admin.locator("#new-task-btn").isVisible());
   const row = admin.locator("tr[data-id]").first(), id = await row.getAttribute("data-id");
-  assert(await row.getByText("View details").isVisible() && await row.locator("[data-edit-task]").isVisible() && await row.locator("[data-open-clickup]").isVisible());
+  assert(await row.getByText("View details").isVisible() && await row.locator('[data-qe="status"]').isVisible() && await row.locator("[data-open-clickup]").isVisible());
   const inside = await row.evaluate((r) => { const c = r.querySelector(".c-actions").getBoundingClientRect(); return [...r.querySelectorAll(".c-actions a, .c-actions button")].every((b) => { const x = b.getBoundingClientRect(); return x.left >= c.left - 1 && x.right <= c.right + 1; }) && r.getBoundingClientRect().height < 80; }); assert(inside, "actions fit in one row");
-  await shot(admin, "tasks"); await row.locator("[data-edit-task]").click(); await admin.waitForSelector("#td-save-edit"); assert(new URL(admin.url()).searchParams.get("id") === id);
+  await shot(admin, "tasks"); await row.locator("a.product-cell").click(); await admin.waitForSelector(".tw-modal .td-field"); assert(new URL(admin.url()).searchParams.get("task") === id, "2.6.3: opens in the task workspace"); assert(await admin.locator("tr[data-id]").count() > 0, "the list stays behind");
+  await admin.click("#td-bulk-edit"); await admin.waitForSelector("#td-save-edit"); await admin.keyboard.press("Escape"); await admin.waitForSelector(".tw-modal", { state: "detached", timeout: 10000 });
 });
 await step("Editing: text, checkbox, website link and assignees are written to the ClickUp record and shown again", async () => {
   await visit(admin, `/task-details.html?id=${target.id}&edit=1`); await admin.waitForSelector("#td-save-edit");
@@ -111,15 +112,16 @@ await step("Conflicts: a field changed in ClickUp meanwhile is protected and the
 });
 await step("Create task: a double click creates one ClickUp task and opens its page", async () => {
   await go(admin, "/tasks.html"); const before = h.clickup.tasks.length, name = "Produk E2E " + Date.now(); await admin.click("#new-task-btn"); await admin.waitForSelector("#ed-name"); await admin.fill("#ed-name", name);
-  const save = admin.locator(".modal-backdrop .btn-primary, .modal .btn-primary").last(); await save.dblclick(); await admin.waitForURL(/task-details\.html\?id=/, { timeout: 20000 }); await admin.waitForFunction((n) => document.querySelector("#content").textContent.includes(n), name);
-  eq(h.clickup.tasks.length - before, 1); eq(new URL(admin.url()).searchParams.get("id"), String(task((t) => t.name === name).id));
+  const save = admin.locator(".modal-backdrop .btn-primary, .modal .btn-primary").last(); await save.dblclick(); await admin.waitForSelector(".tw-modal .td-field", { timeout: 20000 }); await admin.waitForFunction((n) => document.querySelector(".tw-modal").textContent.includes(n), name);
+  eq(h.clickup.tasks.length - before, 1); eq(new URL(admin.url()).searchParams.get("task"), String(task((t) => t.name === name).id));
+  await admin.keyboard.press("Escape"); await admin.waitForSelector(".tw-modal", { state: "detached", timeout: 10000 });
 });
 await step("Read-only administrator: no edit controls, and the page says why", async () => {
   h.env.CLICKUP_WRITE_ENABLED = "0"; await go(admin, "/tasks.html"); await admin.waitForSelector("#tasks-write-note"); assert(/CLICKUP_WRITE_ENABLED/.test(await admin.textContent("#tasks-write-note"))); eq(await admin.locator("[data-edit-task]").count(), 0); eq(await admin.locator("#new-task-btn").count(), 0); h.env.CLICKUP_WRITE_ENABLED = "1";
 });
 
 /* ---------------------------------------------------------------- preview */
-const PRESETS = { phoneS: [360, 800], phone: [390, 844], phoneL: [430, 932], tablet: [768, 1024], desktop: [1280, 800] };
+const PRESETS = { phone: [390, 844], tablet: [768, 1024], desktop: [1280, 800] };
 const eligible = await admin.evaluate(() => FH.data.getTasks().filter((t) => t.statusKey === "RUNNING" && FH.eligibility.previewMarket(t, "MY") && t.markets.MY.embedPolicy === "allowed").slice(0, 3).map((t) => t.id));
 const inner = async (p, sel) => { const f = await (await p.waitForSelector(sel)).contentFrame(); await f.waitForSelector("#bar"); return f.evaluate(() => [innerWidth, innerHeight, document.documentElement.clientWidth >= innerWidth - 20]); };
 await step("Preview: the website receives exactly the selected viewport; Fit shows the whole device, centred and undistorted", async () => {
@@ -129,12 +131,12 @@ await step("Preview: the website receives exactly the selected viewport; Fit sho
     const g = await admin.evaluate(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(), s = r("#pv-stage"), d = r("#pv-shell"), v = r("#pv-view"); return { vw: v.width, vh: v.height, left: d.left - s.left, right: s.right - d.right, bottom: d.bottom, win: innerHeight, clipped: d.left < s.left || d.right > s.right }; });
     assert(Math.abs(g.vw / g.vh - w / hh) < 0.005, k + " keeps its proportions"); assert(!g.clipped && g.bottom <= g.win + 1, k + " is completely visible: " + JSON.stringify(g)); assert(Math.abs(g.left - g.right) <= 3, k + " is centred"); assert((await admin.textContent("#pv-dims")).startsWith(`${w} × ${hh}`));
   }
-  await admin.click('[data-pv-device="phoneL"]'); await shot(admin, "preview-phone"); await admin.setViewportSize({ width: 700, height: 700 }); await admin.click('[data-pv-device="desktop"]'); await admin.click('[data-pv-fit="actual"]'); await admin.waitForTimeout(250);
+  await admin.click('[data-pv-device="phone"]'); await shot(admin, "preview-phone"); await admin.setViewportSize({ width: 700, height: 700 }); await admin.click('[data-pv-device="desktop"]'); await admin.click('[data-pv-fit="actual"]'); await admin.waitForTimeout(250);
   const a = await admin.evaluate(() => { const s = document.querySelector("#pv-stage"), v = document.querySelector("#pv-view").getBoundingClientRect(); s.scrollLeft = 0; return { w: v.width, reach: s.scrollWidth > s.clientWidth, left: document.querySelector("#pv-shell").getBoundingClientRect().left - s.getBoundingClientRect().left }; });
   eq(a.w, 1280, "100% is one CSS pixel per pixel"); assert(a.reach && a.left >= 0, "the left edge stays reachable"); await admin.setViewportSize({ width: 1440, height: 900 });
 });
 await step("Compare uses the same viewport definitions", async () => {
-  await go(admin, `/compare.html?ids=${eligible[0]},${eligible[1]}`); for (const k of ["phoneS", "phone", "desktop"]) { await admin.click(`[data-cmp-device="${k}"]`); await admin.waitForTimeout(200); for (const i of [0, 1]) eq((await inner(admin, `#cmp-frame-${i}`)).slice(0, 2), PRESETS[k], `panel ${i} ${k}`); }
+  await go(admin, `/compare.html?ids=${eligible[0]},${eligible[1]}`); for (const k of ["phone", "tablet", "desktop"]) { await admin.click(`[data-cmp-device="${k}"]`); await admin.waitForTimeout(200); for (const i of [0, 1]) eq((await inner(admin, `#cmp-frame-${i}`)).slice(0, 2), PRESETS[k], `panel ${i} ${k}`); }
 });
 
 /* ---------------------------------------------------------------- messages */
@@ -147,8 +149,9 @@ await step("Messages: Marketers, Website Team and All Teams exchange messages be
   await Promise.all([openMessages(helmi), openMessages(qi), openMessages(arisha), openMessages(admin)]);
   await pickChat(helmi, "Marketers"); await say(helmi, "Harga baharu untuk marketer sahaja"); await pickChat(qi, "Marketers"); await sees(qi, "Harga baharu untuk marketer sahaja"); await say(qi, "Diterima"); await sees(helmi, "Diterima");
   await pickChat(arisha, "Website Team"); await say(arisha, "Laman siap diuji"); await pickChat(arisha, "All Teams"); await say(arisha, "Salam semua"); await pickChat(admin, "All Teams"); await sees(admin, "Salam semua");
-  for (const p of [arisha, admin]) { await openMessages(p); const text = await p.textContent("#msg-list"); assert(!/marketer sahaja|Diterima/.test(text)); assert(!(await p.locator(".msg-row", { hasText: /^Marketers/ }).count())); }
-  assert(!/Laman siap/.test(await admin.textContent("#msg-list")), "the administrator is not a member of the Website Team group"); await shot(helmi, "messages-group");
+  await openMessages(admin); assert(/Diterima/.test(await admin.textContent("#msg-list")), "2.6.2: the administrator sees the Marketers group");
+  for (const p of [arisha]) { await openMessages(p); const text = await p.textContent("#msg-list"); assert(!/marketer sahaja|Diterima/.test(text)); assert(!(await p.locator(".msg-row", { hasText: /^Marketers/ }).count())); }
+  assert(/Laman siap/.test(await admin.textContent("#msg-list")), "2.6.2: the administrator sees the Website Team group"); await openMessages(helmi); assert(!/Laman siap/.test(await helmi.textContent("#msg-list")), "a marketer does not"); await shot(helmi, "messages-group");
 });
 await step("Messages: direct chat, reply, unread badge, reload, and typing survives polling", async () => {
   await openMessages(helmi); await pickChat(helmi, "Arisha"); await say(helmi, "Boleh semak laman ini?"); await arisha.goto(url + "/websites.html"); await ready(arisha); await arisha.waitForFunction(() => { const b = document.querySelector("[data-msg-badge]"); return b && !b.hidden && Number(b.textContent) >= 1; }, null, { timeout: 15000 });
@@ -166,7 +169,8 @@ await step("Messages: a failed send can be retried and appears once; a quick dou
 });
 await step("Messages: a task is shared from Task Details; the card opens it, and hides it from people without access", async () => {
   const id = await helmi.evaluate(async () => { await FH.data.start(); return FH.data.getTasks().filter((t) => t.markets.MY.hero.state === "available" && t.marketers.length === 1)[0].id; }); await visit(helmi, "/task-details.html?id=" + id); await helmi.click("#td-share"); await helmi.waitForSelector(".msg-row"); await pickChat(helmi, "Marketers"); await helmi.waitForSelector("[data-share-preview]"); await helmi.click("#msg-send");
-  await helmi.waitForSelector(".msg-item:not(.is-sending) .msg-task img"); await helmi.locator(".msg-task-name").last().click(); await helmi.waitForURL(new RegExp("task-details\\.html\\?id=" + id)); await openMessages(qi); await pickChat(qi, "Marketers"); await qi.waitForSelector(".msg-task.is-restricted");
+  await helmi.waitForSelector(".msg-item:not(.is-sending) .msg-task img"); await helmi.locator(".msg-task-name").last().click(); await helmi.waitForSelector(".tw-modal .td-field"); assert(new URL(helmi.url()).searchParams.get("task") === id, "2.6.3: the shared task opens in the workspace");
+  await helmi.keyboard.press("Escape"); await helmi.waitForSelector(".tw-modal", { state: "detached", timeout: 10000 }); await openMessages(qi); await pickChat(qi, "Marketers"); await qi.waitForSelector(".msg-task.is-restricted");
 });
 await step("Messages: portfolio shortcut, inactive accounts, onboarding by the administrator, and removal of access", async () => {
   await go(admin, "/team.html?person=t%3Aarisha"); await admin.click("[data-pf-message]"); await admin.waitForSelector("#msg-text"); assert(/Arisha/.test(await admin.textContent(".msg-head"))); await openMessages(admin, "?to=t:farah"); await admin.waitForSelector('[data-state="person-not-activated"]');
@@ -188,7 +192,8 @@ await step("Create recovery: a lost answer shows the recovery panel, and checkin
   const name = "Pemulihan " + Date.now(), before = h.clickup.tasks.length; await openCreate(); await admin.fill("#ed-name", name);
   const restore = createPosts("lost"); await admin.click("#ed-save"); await admin.waitForSelector("#ed-recovery"); eq(restore(), 1);
   assert((await admin.textContent("#ed-recovery")).includes(name)); await shot(admin, "create-recovery"); await admin.click('#ed-recovery [data-rec="check"]');
-  await admin.waitForURL(/task-details\.html\?id=/, { timeout: 20000 }); await admin.waitForFunction((n) => document.querySelector("#content").textContent.includes(n), name); eq(h.clickup.tasks.length - before, 1);
+  await admin.waitForSelector(".tw-modal .td-field", { timeout: 20000 }); await admin.waitForFunction((n) => document.querySelector(".tw-modal").textContent.includes(n), name); eq(h.clickup.tasks.length - before, 1);
+  await admin.keyboard.press("Escape"); await admin.waitForSelector(".tw-modal", { state: "detached", timeout: 10000 });
 });
 await step("Create recovery after a reload: the same request is resumed and no second task can be created", async () => {
   const name = "Muat Semula " + Date.now(), before = h.clickup.tasks.length; await openCreate(); await admin.fill("#ed-name", name);
@@ -211,7 +216,7 @@ await step("Editing: dropdown, checkbox that was never set and two website assig
 await step("Websites: a marketer filter with All Markets keeps results, and cards offer details and editing", async () => {
   await go(admin, "/websites.html"); await admin.waitForSelector(".g-card"); const value = await admin.locator("#f-marketer option").evaluateAll((o) => o.map((x) => x.value).filter(Boolean)[0]);
   await admin.selectOption("#f-marketer", value); await admin.waitForTimeout(400); assert(await admin.locator(".g-card").count() > 0, "results with All Markets");
-  const card = admin.locator(".g-card").first(); assert(await card.locator(".d-details-btn").isVisible()); assert(await card.locator("[data-edit-task]").count() === 1);
+  const card = admin.locator(".g-card").first(); assert(await card.locator(".d-details-btn").isVisible()); assert(await card.locator("a.g-title").count() === 1, "the product name opens the task workspace");
 });
 await step("Portfolio figures and system figures are shown from measured data", async () => {
   await go(admin, "/team.html?person=t%3Ahasnul"); await admin.waitForSelector(".pf-hero"); assert(/Currently built/.test(await admin.textContent(".pf-metrics"))); assert(await admin.locator("[data-pf-site]").count() > 0);

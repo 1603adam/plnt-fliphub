@@ -28,7 +28,7 @@ import { createMessaging } from "./messaging.js";
 import { HERO_LOGIC, KEYS } from "./shared.js";
 
 const SERVICE = "plnt-fliphub-api";
-const VERSION = "2.6.1";
+const VERSION = "2.6.4";
 const CLICKUP_BASE = "https://api.clickup.com/api/v2";
 const MAX_RETRIES = 2;
 const CLICKUP_TIMEOUT_MS = 15000;
@@ -1597,7 +1597,21 @@ function isApprovedApiUrl(raw, env) {
 async function fetchPageData(landingUrl, env) {
   let host;
   try { host = new URL(landingUrl).hostname.toLowerCase(); } catch (err) { return { found: false, reason: "INVALID_URL" }; }
-  const apiUrl = pageDataApiBase(env) + encodeURIComponent(host);
+  /* 2.6.2: the page behind a domain is NOT always the one whose ID equals the host name. A copied or renamed order form keeps its
+     old ID, so asking for the host returned an empty or outdated page (Apple Cider Gummy, Rempah Ayam Madu and others were
+     reported as "no artwork" that way). Luxana's own resolver gives the current ID first, exactly as the browser asks for it. */
+  const base = pageDataApiBase(env);
+  let slug = host;
+  if (/\/slug\/$/.test(base)) {
+    const resolver = base.replace(/slug\/$/, "resolve-domain?host=") + encodeURIComponent(host);
+    try {
+      const { res } = await fetchManual(resolver, { method: "GET", timeoutMs: 8000, headers: { Accept: "application/json", "User-Agent": "PLNT-FlipHub/2.2 (hero discovery)" } }, (u) => isApprovedApiUrl(u, env));
+      const answer = JSON.parse(await readLimitedText(res, 20000));
+      if (res.ok && answer && answer.data && typeof answer.data.slug === "string" && /^[A-Za-z0-9._-]{1,300}$/.test(answer.data.slug)) slug = answer.data.slug;
+      else if (res.status === 404 && /domain not found/i.test(String(answer && answer.message))) return { found: false, reason: "PAGE_DATA_NOT_FOUND" };   // not a Luxana website
+    } catch (err) { /* resolver unavailable: the host name is the ID of most pages */ }
+  }
+  const apiUrl = base + encodeURIComponent(slug);
   if (!isApprovedApiUrl(apiUrl, env)) return { found: false, reason: "PAGE_DATA_API_NOT_APPROVED" };
   const { res } = await fetchManual(apiUrl, { method: "GET", timeoutMs: 10000, headers: { Accept: "application/json", "User-Agent": "PLNT-FlipHub/2.2 (hero discovery)" } }, (u) => isApprovedApiUrl(u, env));
   if (res.status === 404) { try { if (res.body) await res.body.cancel(); } catch (err) {} return { found: false, reason: "PAGE_DATA_NOT_FOUND" }; }
@@ -1654,7 +1668,10 @@ function builderSlotName(attrs) {
   return named ? named.split("/").pop() : "";
 }
 const EXCLUDE_ANY = /(^|[\W_])(logo|icon|favicon|sprite|pixel|tracking|avatar|whatsapp|flag|badge|payment|courier|duitnow|fpx|qr|stripe|testimonial|review|certificate|certification|halal|kkm|sijil)([\W_]|$)/i;
-const EXCLUDE_CONTEXT = /(^|[\W_])(alert|notif|notification|popup|pop|modal|toast|pakej|package|bundle|cart|testimoni|testimonial|review|ulasan|avatar|logo|icon|badge|payment)([\W_]|$)/i;
+const PURCHASE_NOTICE = /buyer(?!s?[-_ ]?(?:love|review))|recent[-_]?(?:order|sale|purchase)|sales?[-_]?(?:pop|notif|alert)|baru[-_]?beli|social[-_]?proof/i;
+/* 2.6.2: a bare "pop" is usually an entrance animation ("pvb-hero-img pvb-rv pvb-pop"), not a popup. It threw away the real
+   opening artwork of several pages. Only names that really mean a popup count. */
+const EXCLUDE_CONTEXT = /(^|[\W_])(alert|notif|notification|popup|pop[-_](?:up|over|box|wrap|modal|img|ic|card|inner|content)|modal|toast|pakej|package|bundle|cart|testimoni|testimonial|review|ulasan|avatar|logo|icon|badge|payment)([\W_]|$)/i;
 /* 2.6.0 — HERO SELECTION EVIDENCE (measured on the 296 live products of 31 Dec 2026).
    Three selection errors were confirmed on real landing pages:
    1. builder slots such as hero-background.jpg / hero-latar.jpg / hero-lebah-1.png only decorate the opening section,
@@ -1712,16 +1729,28 @@ function parseElementorBackgrounds(css, html) {
   const out = [], seen = new Set(), elements = new Set();
   for (const m of String(css || "").matchAll(/\.elementor-element-([a-z0-9]{4,12})\b[^{}]*\{([^{}]*)\}/gi)) {
     const bg = m[2].match(/background-image\s*:\s*url\(\s*["']?([^)"']+?)["']?\s*\)/i);
-    // One element, one artwork: a later media-query rule is the phone variant of the same poster, not a second candidate.
-    if (!bg || seen.has(bg[1]) || elements.has(m[1]) || /^data:/i.test(bg[1])) continue;
+    if (!bg || seen.has(bg[1]) || /^data:/i.test(bg[1])) continue;
+    /* One element, one artwork. 2.6.2: a later rule for phones REPLACES the desktop picture, because these pages are phone pages
+       and the two can differ completely (Mr Bentong: factory promotion on desktop, the product poster on phones). */
+    if (elements.has(m[1])) {
+      const before = css.slice(0, m.index), media = before.slice(Math.max(0, before.lastIndexOf("@media")));
+      const phone = /^@media/.test(media) && (media.match(/\{/g) || []).length > (media.match(/\}/g) || []).length && Number((media.slice(0, media.indexOf("{")).match(/max-width\s*:\s*(\d+)/) || [])[1]) <= 1024;
+      const same = phone && out.find((o) => o.element === m[1]);
+      if (same) { seen.add(bg[1]); same.url = bg[1]; }
+      continue;
+    }
     const at = html.search(new RegExp("elementor-element-" + m[1] + "\\b"));
     if (at < 0) continue;
-    seen.add(bg[1]); elements.add(m[1]); out.push({ url: bg[1], at });
+    seen.add(bg[1]); elements.add(m[1]); out.push({ url: bg[1], at, element: m[1] });
     if (out.length >= 16) break;
   }
   return out.sort((a, b) => a.at - b.at);
 }
 async function loadElementorBackgrounds(page, env) {
+  /* Elementor prints the same rules inline on some websites (As-Syifa): read those first, they need no request. */
+  const inline = [...page.html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).filter((css) => css.indexOf("elementor-element-") >= 0 && /background-image/i.test(css)).join("\n");
+  const own = inline ? parseElementorBackgrounds(inline, page.html) : [];
+  if (own.length) return own;
   const url = elementorStylesheet(page.html, page.baseUrl, env);
   if (!url) return [];
   try {
@@ -1734,8 +1763,9 @@ async function loadElementorBackgrounds(page, env) {
 function heroNeedsStyles(choice) {
   const p = choice && choice.pick;
   if (!p || choice.decision !== "auto") return true;
-  if (p.heroSlot || (p.heroSection && p.relevance)) return false;
-  return Boolean(p.problem || p.lead > 0 || choice.confidence < 0.8);
+  /* 2.6.2: an ordinary first <img> does not prove that nothing opens the page before it. Without a builder slot the page's own
+     Elementor stylesheet is always read (pages without one cost nothing: elementorStylesheet returns no address). */
+  return !p.heroSlot;
 }
 /* One discovery path for the background queue and the administrator's candidate list. */
 async function discoverHero(landing, env, tick) {
@@ -1808,7 +1838,7 @@ function extractHeroCandidates(html, baseUrl, env, extra) {
     if (!isApprovedImageUrl(resolved, env)) { excluded.push("host-not-approved"); return; }
     const existing = candidates.get(resolved);
     if (!existing) candidates.set(resolved, Object.assign({ url: resolved, order: order++ }, info));
-    else if (existing.score < info.score) Object.assign(existing, info);
+    else { const seen = [existing, info].filter((c) => c.at !== undefined), flow = seen.filter((c) => c.flow), at = Math.min(...(flow.length ? flow : seen).map((c) => c.at)); if (existing.score < info.score) Object.assign(existing, info); existing.flow = flow.length > 0; if (Number.isFinite(at)) existing.at = at; }
   }
   const identity = pageIdentity(html, baseUrl);
   const marks = sectionMarks(html);
@@ -1847,12 +1877,14 @@ function extractHeroCandidates(html, baseUrl, env, extra) {
     const context = [slot, attrs.alt, attrs.class, attrs.id, attrs.title].join(" ").toLowerCase();
     if (EXCLUDE_ANY.test(fileName) || EXCLUDE_ANY.test(context)) { excluded.push("logo-icon-or-badge"); continue; }
     if (EXCLUDE_CONTEXT.test(slot) || EXCLUDE_CONTEXT.test([attrs.alt, attrs.class, attrs.id].join(" "))) { excluded.push("popup-package-or-review"); continue; }
+    // 2.6.2: "someone just bought this" notices are often the first <img> of the markup, but never the opening of the page.
+    if (!HERO_SLOT_MAIN.test(slot) && PURCHASE_NOTICE.test([attrs.class, attrs.id, slot, html.slice(Math.max(0, m.index - 160), m.index).split(/[<>]/).slice(-4).join(" ")].join(" "))) { excluded.push("purchase-notice"); continue; }
     // Images inside a popup/notification container (e.g. the sales alert) are never the hero.
     const before = html.slice(Math.max(0, m.index - 700), m.index);
     // (Luxana toast alerts use <span class="tsm-al-ic"><span class="tsm-al-img" data-set="Set Jimat"><img ...>.)
     const openers = [...before.matchAll(/<(div|section|aside|span)\b[^>]*class\s*=\s*["']([^"']*)["'][^>]*>/gi)];
     const lastOpener = openers.length ? openers[openers.length - 1][2] : "";
-    const inPopup = /(^|[\s_-])(pop|popup|modal|toast|notif|alert|al|overlay|drawer)([\s_-]|$)/i.test(lastOpener) && !/<\/(div|section|aside|span)>[\s\S]*$/i.test(before.slice(before.lastIndexOf(lastOpener)));
+    const inPopup = !HERO_SLOT_MAIN.test(slot) && /(^|[\s_-])(popup|pop[-_](?:up|over|box|wrap|modal|img|ic|card|inner|content)|modal|toast|notif|alert|al|overlay|drawer)([\s_-]|$)/i.test(lastOpener) && !/<\/(div|section|aside|span)>[\s\S]*$/i.test(before.slice(before.lastIndexOf(lastOpener)));
     if (inPopup) { excluded.push("inside-popup"); continue; }
     const enclosing = enclosingContext(html.slice(Math.max(0, m.index - 1500), m.index));
     const heroNamed = /^hero([\W_]|\d|$)/i.test(slot);
@@ -1883,9 +1915,9 @@ function extractHeroCandidates(html, baseUrl, env, extra) {
     if (/(banner|poster|utama|main|wp-post-image|featured)/i.test(context)) score += 6;
     if (decor) score += 0; else if (eligibleImages === 1) score += 5; else if (eligibleImages === 2) score += 2;
     if (/^high$/i.test(attrs.fetchpriority || "")) score += 3;
-    if (w && w >= 600) score += 3;
-    if (h && h >= 600) score += 2;
-    if (w && w < 300) score -= 4;
+    // 2.6.2: dimensions reject icons and strips only. Square, portrait, landscape, very tall and very wide artwork are equal.
+    const tiny = Boolean((w && w < 120) || (h && h < 70));
+    if (tiny) score -= 6;
     let resolved = "";
     try { resolved = new URL(decodeEntities(src), baseUrl).toString(); } catch (err) {}
     if (ogUrl && resolved === ogUrl) score += 6;
@@ -1898,25 +1930,35 @@ function extractHeroCandidates(html, baseUrl, env, extra) {
     if (offerSection) score -= 12;
     if (belowBoundary) score -= 8;
     if (/(^|[\W_])(footer|sidebar|widget|checkout|order-?form|cta|bottom)([\W_]|$)/i.test(fileName)) score -= 8;
-    if (w && h && (w / h > 3.2 || w / h < 0.3)) score -= 4;
     if (relevance) score += relevance >= 2 ? 7 : 4;
     if (PRODUCT_SLOT.test(slot)) score += 6;
     if (problem) score -= 10;
     if (decor) score = Math.min(score, 4) - 12;
-    addCandidate(src, { decor, problem, solutionFirst, relevance, lead: eligibleImages === 1 ? leadHeadings : 0, mainSlot: heroSlot && HERO_SLOT_MAIN.test(slot), label: slot ? `slot ${slot}` : `${safeText(attrs.alt || attrs.class, 60) || "img"} · image`, score, kind: "img", width: w && w > 2 ? w : null, height: h && h > 2 ? h : null, heroSlot, slot: slot || null, heroSection: sectionHero, firstScreen });
+    addCandidate(src, { at: m.index, flow: !decor && !tiny && !belowBoundary && !offerSection && !(looksOfferPoster && !heroSlot), decor, problem, solutionFirst, relevance, lead: eligibleImages === 1 ? leadHeadings : 0, mainSlot: heroSlot && HERO_SLOT_MAIN.test(slot), label: slot ? `slot ${slot}` : `${safeText(attrs.alt || attrs.class, 60) || "img"} · image`, score, kind: "img", width: w && w > 2 ? w : null, height: h && h > 2 ? h : null, heroSlot, slot: slot || null, heroSection: sectionHero, firstScreen });
   }
   for (const m of [...html.matchAll(/<source\b[^>]*>/gi)].slice(0, 30)) {
     const tag = m[0];
     const sm = tag.match(/srcset\s*=\s*("([^"]*)"|'([^']*)')/i) || [];
     const url = pickSrcset(sm[2] || sm[3] || "");
-    if (url && !EXCLUDE_ANY.test(url.split("/").pop())) addCandidate(url, { label: "picture source", score: /hero|banner|poster/i.test(tag) ? 10 : 3, kind: "picture" });
+    if (url && !EXCLUDE_ANY.test(url.split("/").pop())) addCandidate(url, { at: m.index, label: "picture source", score: /hero|banner|poster/i.test(tag) ? 10 : 3, kind: "picture" });
   }
   let bgCount = 0;
   for (const m of html.matchAll(/background(?:-image)?\s*:[^;"'{}]*url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi)) {
     if (bgCount >= 12) break;
     const around = html.slice(Math.max(0, m.index - 200), m.index);
-    const bgFirst = boundary > contentStart && m.index < boundary && (m.index - contentStart) / (boundary - contentStart) <= 0.4;
-    if (/hero|banner|masthead/i.test(around) && !/(^|[\W_])(pattern|texture|overlay|noise|divider|shape|dots)([\W_]|$)/i.test(String(m[2]).split("/").pop())) { bgCount += 1; addCandidate(m[2], { label: "hero background image", score: 13 + (bgFirst ? 3 : 0), kind: "background", heroSection: true, firstScreen: bgFirst }); continue; }
+    /* 2.6.2: a rule inside <style> is placed where its ELEMENT is, and it is the opening artwork only when that section has
+       no picture of its own (otherwise it is scenery behind that picture). */
+    let at = m.index, scenery = false;
+    const inStyle = html.lastIndexOf("<style", m.index) > html.lastIndexOf("</style", m.index);
+    if (inStyle) {
+      const rule = html.slice(Math.max(html.lastIndexOf("}", m.index), html.lastIndexOf("<style", m.index)), html.lastIndexOf("{", m.index));
+      const name = (rule.match(/\.([A-Za-z_][\w-]{2,60})(?![\s\S]*\.[A-Za-z_])/) || [])[1];
+      const el = name ? html.slice(m.index).search(new RegExp("class\\s*=\\s*[\"'][^\"']*(?<![\\w-])" + name + "(?![\\w-])")) : -1;
+      at = el >= 0 ? m.index + el : Infinity;
+    }
+    if (Number.isFinite(at)) { const end = html.slice(at, at + 12000).search(/<\/section>|<section\b/i); scenery = /<img\b/i.test(html.slice(at, at + (end >= 0 ? end : 3000))); }
+    const bgFirst = boundary > contentStart && at < boundary && (at - contentStart) / (boundary - contentStart) <= 0.4;
+    if (/hero|banner|masthead/i.test(around) && !/(^|[\W_])(pattern|texture|overlay|noise|divider|shape|dots)([\W_]|$)/i.test(String(m[2]).split("/").pop())) { bgCount += 1; addCandidate(m[2], { at, flow: Number.isFinite(at) && (boundary < 0 || at < boundary) && !scenery && !HERO_DECOR.test(decorName(String(m[2]).split("?")[0].split("/").pop())), label: "hero background image", score: 13 + (bgFirst ? 3 : 0), kind: "background", heroSection: true, firstScreen: bgFirst }); continue; }
     if (EXCLUDE_ANY.test(m[2]) || EXCLUDE_CONTEXT.test(around.slice(-80))) continue;
     bgCount += 1; addCandidate(m[2], { label: "CSS background image", score: 3 + (bgFirst ? 3 : 0), kind: "background", firstScreen: bgFirst });
   }
@@ -1929,7 +1971,7 @@ function extractHeroCandidates(html, baseUrl, env, extra) {
     const between = firstImg > bg.at ? html.slice(bg.at, firstImg) : "";
     const ownSection = firstImg < 0 || /class\s*=\s*["'][^"']*(?:\be-parent\b|elementor-top-section)/i.test(between);
     const opens = beforeFirst && ownSection && (boundary < 0 || bg.at < boundary);
-    addCandidate(bg.url, { label: opens ? "Opening section background" : "Section background", score: opens ? 30 : 4, kind: "background", heroSection: opens, firstScreen: opens, relevance: relevanceOf(identity, file), order: -1 });
+    addCandidate(bg.url, { at: bg.at, flow: opens, label: opens ? "Opening section background" : "Section background", score: opens ? 30 : 4, kind: "background", heroSection: opens, firstScreen: opens, relevance: relevanceOf(identity, file), order: -1 });
   }
   // Elementor builder data-settings JSON background images.
   for (const em of [...html.matchAll(/data-settings\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)].slice(0, 24)) {
@@ -1937,7 +1979,8 @@ function extractHeroCandidates(html, baseUrl, env, extra) {
       const parsed = JSON.parse(decodeEntities(em[1] || em[2] || ""));
       const bgUrl = parsed && parsed.background_image && parsed.background_image.url;
       if (bgUrl && typeof bgUrl === "string" && !EXCLUDE_ANY.test(bgUrl.split("?")[0].split("/").pop())) {
-        addCandidate(bgUrl, { label: "Elementor background image", score: 6, kind: "background" });
+        const close = html.slice(em.index).search(/<\/section>/i), own = !/<img\b/i.test(html.slice(em.index, em.index + (close >= 0 ? close : 3000)));
+        addCandidate(bgUrl, { at: em.index, flow: own && (boundary < 0 || em.index < boundary) && !HERO_DECOR.test(decorName(bgUrl.split("?")[0].split("/").pop()).replace(/[-_]?bg(?=\.)/i, "")), label: "Elementor background image", score: 6, kind: "background" });
       }
     } catch (err) {}
   }
@@ -1962,8 +2005,14 @@ function extractHeroCandidates(html, baseUrl, env, extra) {
   const contentImages = [...candidates.values()].filter((c) => c.kind === "img" && !c.decor);
   const shared = contentImages.length > 1 ? Math.min(...contentImages.map((c) => c.relevance || 0)) : 0;
   if (shared) contentImages.forEach((c) => { c.score -= (c.relevance >= 2 ? 7 : 4) - (c.relevance - shared >= 2 ? 7 : c.relevance - shared === 1 ? 4 : 0); c.relevance -= shared; });
-  const list = [...candidates.values()].sort((a, b) => b.score - a.score || a.order - b.order).slice(0, 8)
-    .map((c) => ({ url: c.url, label: c.label, score: c.score, width: c.width || null, height: c.height || null, kind: c.kind, order: c.order, heroSlot: Boolean(c.heroSlot), slot: c.slot || null, heroSection: Boolean(c.heroSection), firstScreen: Boolean(c.firstScreen), decor: Boolean(c.decor), problem: Boolean(c.problem), solutionFirst: Boolean(c.solutionFirst), relevance: c.relevance || 0, lead: c.lead || 0, mainSlot: Boolean(c.mainSlot) }));
+  /* 2.6.2 — company definition: the hero is the first principal picture of the page. `flow` marks content pictures in front of
+     the order form (no icons, strips, popups, package posters or scenery); the first of them in the markup is the opening. */
+  const opening = [...candidates.values()].filter((c) => c.flow && c.at !== undefined).sort((a, b) => a.at - b.at)[0] || null;
+  const ranked = [...candidates.values()].sort((a, b) => b.score - a.score || a.order - b.order);
+  const kept = ranked.slice(0, 8);
+  if (opening && kept.indexOf(opening) < 0) kept[kept.length - 1] = opening;
+  const list = kept
+    .map((c) => ({ opening: c === opening, url: c.url, label: c.label, score: c.score, width: c.width || null, height: c.height || null, kind: c.kind, order: c.order, heroSlot: Boolean(c.heroSlot), slot: c.slot || null, heroSection: Boolean(c.heroSection), firstScreen: Boolean(c.firstScreen), decor: Boolean(c.decor), problem: Boolean(c.problem), solutionFirst: Boolean(c.solutionFirst), relevance: c.relevance || 0, lead: c.lead || 0, mainSlot: Boolean(c.mainSlot) }));
   list.excluded = excluded.length;
   return list;
 }
@@ -1981,12 +2030,23 @@ function enclosingContext(before) {
    is confident enough to replace an existing image; weaker choices are kept for review instead of guessing. */
 function chooseHero(candidates) {
   const real = candidates.filter((c) => !c.decor);
+  /* 2.6.2: position decides. The builder's own opening slot is the opening of the page (it agreed with the rendered page on every
+     live page that has one); a picture that is only NAMED hero.jpg has no such standing. */
   const slots = real.filter((c) => c.heroSlot).sort((a, b) => (b.mainSlot ? 1 : 0) - (a.mainSlot ? 1 : 0) || a.order - b.order);
   if (slots.length) return { decision: "auto", pick: slots[0], rule: "builder-hero-slot", confidence: 0.95 };
   const primary = real.filter((c) => c.kind !== "og");
   const pool = primary.length ? primary : real;
   // Only decoration was found: show it to a reviewer, never publish it.
   if (!pool.length) return candidates.length ? { decision: "ambiguous", candidates: candidates.slice(0, 6), confidence: 0 } : { decision: "none", confidence: 0 };
+  /* A first picture that only illustrates the customer's problem can mean that the real artwork above it was not readable from
+     the markup. It is still the first one, but with low confidence: it never replaces an image and the browser check looks at it. */
+  /* No builder slot: the first principal picture of the page is the hero, whatever its name, shape or subject (lifestyle,
+     before/after, promotional text). Ranking agrees with it on most pages; where it does not, position wins. */
+  const opening = real.find((c) => c.opening);
+  if (opening) {
+    const ranked = (primary.length ? primary : real)[0], agrees = ranked === opening, sure = Boolean(opening.heroSection || opening.firstScreen);
+    return { decision: "auto", pick: opening, rule: "opening-visual", confidence: opening.problem ? 0.6 : agrees ? (sure ? 0.9 : 0.85) : sure ? 0.85 : 0.8 };   // measured: right on 541 of 544 rendered live pages
+  }
   /* After a block of symptom photos, the first picture of the solution is the product artwork, unless the page has a clear
      opening poster of its own. */
   const intro = pool.find((c) => c.solutionFirst && !c.problem);
@@ -2092,7 +2152,7 @@ function heroView(task, market, hIndex, verify, env) {
   if (entry && entry.state === "available" && entry.key) {
     const v = entry.updated_at ? Date.parse(entry.updated_at) || 0 : 0;
     const base = `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}`;
-    return { state: eligibleNow ? "available" : "stored", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, last_success_at: entry.last_success_at || entry.updated_at || null, landing_url: entry.landing_url || null, source_url: entry.source_url || null, width: entry.width || null, height: entry.height || null, confidence: Math.round(heroConfidence(entry) * 100) / 100, manual: heroIsManual(entry), suspect: Boolean(entry.suspect), last_known_good: Boolean(entry.last_known_good), method: entry.method || null, has_previous: Boolean(entry.previous_key), status_not_auto_eligible: !eligibleNow };
+    return { state: eligibleNow ? "available" : "stored", hero_url: `${base}/hero?v=${v}`, thumb_url: `${base}/${entry.thumb_key ? "thumbnail" : "hero"}?v=${v}`, thumb_kind: entry.thumb_key ? "derivative" : "original-fallback", updated_at: entry.updated_at || null, last_success_at: entry.last_success_at || entry.updated_at || null, landing_url: entry.landing_url || null, source_url: entry.source_url || null, width: entry.width || null, height: entry.height || null, confidence: Math.round(heroConfidence(entry) * 100) / 100, manual: heroIsManual(entry), suspect: Boolean(entry.suspect), last_known_good: Boolean(entry.last_known_good), method: entry.method || null, screenshot_fallback: String(entry.method || "") === "browser-screenshot", has_previous: Boolean(entry.previous_key), status_not_auto_eligible: !eligibleNow };
   }
   if (!eligibleNow) return { state: "not_applicable", reason: "STATUS_NOT_ELIGIBLE", stored: false };
   if (verify.status === "domain_pending") return { state: "not_applicable", reason: "DOMAIN_NOT_APPROVED" };
@@ -2442,6 +2502,16 @@ function imageDimensions(bytes) {
       o += 2 + len;
     }
   }
+  // AVIF ISOBMFF: scan for 'ispe' box (width u32 at +8 after box type, height u32 at +12)
+  if (b.length > 24 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    const cap = Math.min(b.length - 20, 8192);
+    for (let o = 8; o < cap; o += 1) {
+      if (b[o] === 0x69 && b[o + 1] === 0x73 && b[o + 2] === 0x70 && b[o + 3] === 0x65) {
+        const w = u32(o + 8), h = u32(o + 12);
+        if (w > 0 && w < 30000 && h > 0 && h < 30000) return { width: w, height: h };
+      }
+    }
+  }
   return { width: null, height: null };
 }
 async function shaBinary(bytes) {
@@ -2530,11 +2600,14 @@ function mirrorOnPageHost(imageUrl, pageUrl) {
 const httpsUrl = (u) => String(u || "").replace(/^http:\/\//i, "https://");
 const HERO_RETRY_MS = [30 * 60000, 6 * 3600000, 24 * 3600000];
 /* Confidence model (0–1). Images stored before 2.3.3 get the value implied by the rule that selected them. */
-const HERO_CONF = { "builder-hero-slot": 0.95, "dominant-hero": 0.75, "first-large-image": 0.6, "product-intro": 0.6, "solution-intro": 0.65, "single-candidate": 0.55, "open-graph-only": 0.4, "alternate-candidate": 0.3, "same-creative": 0.7, "legacy-import": 0.5 };
+const HERO_CONF = { "builder-hero-slot": 0.95, "opening-visual": 0.8, "browser-render": 0.97, "dominant-hero": 0.75, "first-large-image": 0.6, "product-intro": 0.6, "solution-intro": 0.65, "single-candidate": 0.55, "open-graph-only": 0.4, "alternate-candidate": 0.3, "same-creative": 0.7, "legacy-import": 0.5 };
 const HERO_STORE_MIN = 0.5, HERO_REPLACE_MIN = 0.8;
 /* The stored builder slot already proves that the older logic picked decoration (hero-background, hero-latar, …). */
 function heroKnownWrong(e) { return Boolean(e && e.state === "available" && !heroIsManual(e) && (e.logic || 0) < HERO_LOGIC && e.slot && /^hero/i.test(e.slot) && HERO_DECOR.test(String(e.slot).replace(/^hero/i, ""))); }
-function heroOutdated(e) { return Boolean(e && e.state === "available" && !heroIsManual(e) && (e.logic || 0) < HERO_LOGIC); }
+/* 2.6.2: chosen from the rendered page in a real browser. Stronger than any reading of the markup: the background queue keeps it
+   until the website itself changes, and it is not an administrator's manual choice either. */
+function heroRendered(e) { return Boolean(e && /^browser-render/.test(String(e.method || ""))); }
+function heroOutdated(e) { return Boolean(e && e.state === "available" && !heroIsManual(e) && !heroRendered(e) && (e.logic || 0) < HERO_LOGIC); }
 function heroIsManual(e) { return Boolean(e && (e.manual || /^admin-/.test(String(e.method || "")))); }
 function heroConfidence(e) {
   if (!e) return 0;
@@ -2648,7 +2721,7 @@ async function heroPhase(tick) {
       // Websites that already passed the HTTPS check come first, because only those can be published. A never-checked one is
       // not blocked: it uses the capacity that is left (it is normally checked within a few runs).
       if (!verify.https_url && cls >= 1 && cls < 7.5) cls = 7.5;
-      due.push({ task, market, url, landing, entry, repair: isRepair, cls, doubt, noImage: !hasImage, qkey: key, recent: st === "RUNNING" && task.updated_ms && now - task.updated_ms < 7 * 86400000 ? 0 : 1, last: entry ? Date.parse(entry.assessed_at || entry.checked_at || 0) || 0 : 0 });
+      due.push({ task, market, url, landing, entry, repair: isRepair, cls, doubt, st, primary: !hasImage && cls !== 7.6, noImage: !hasImage, qkey: key, recent: st === "RUNNING" && task.updated_ms && now - task.updated_ms < 7 * 86400000 ? 0 : 1, last: entry ? Date.parse(entry.assessed_at || entry.checked_at || 0) || 0 : 0 });
     }
   }
   due.sort((a, b) => a.cls - b.cls || a.recent - b.recent || (a.entry ? 1 : 0) - (b.entry ? 1 : 0) || ((a.qkey > heroCursor ? 0 : 1) - (b.qkey > heroCursor ? 0 : 1)) || a.last - b.last || (b.task.updated_ms || 0) - (a.task.updated_ms || 0));
@@ -2676,8 +2749,28 @@ async function heroPhase(tick) {
      - otherwise the item that has waited longest. A second market never takes the place of a product without any image. */
   const place = limit - 1, more = limit >= 1 && orderedDue.length > limit;
   const swapIn = (index) => { if (index >= limit) orderedDue[place] = orderedDue[index]; return index >= limit; };
-  if (more && limit < 3 && heroTurn % 4 === 3) swapIn(orderedDue.findIndex((x, i) => i >= limit && x.cls >= 5 && x.cls <= 7));
-  else if (more && (limit >= 2 || heroTurn % 2 === 1) && swapIn(orderedDue.findIndex((x, i) => i >= limit && x.doubt))) { /* reassessing a doubtful image */ }
+  /* 2.6.2: READY and PAUSE products were starved in production. They got one turn in four, and not even that while their link had
+     not been verified yet (class 7.5 was outside the reserved range), which is the normal state of a website that was just
+     built. Now: every second free turn belongs to a READY / PAUSE / other built product without an image, newest first,
+     alternating with the one that has waited longest. RUNNING keeps the other turns. Larger batches reserve a quarter. */
+  const builtMissing = (from, newest) => {
+    let best = -1;
+    for (let i = from; i < orderedDue.length; i += 1) {
+      const x = orderedDue[i];
+      if (!x.primary || x.st === "RUNNING") continue;
+      if (best < 0) { best = i; continue; }
+      const y = orderedDue[best], ready = (x.st === "READY" ? 0 : 1) - (y.st === "READY" ? 0 : 1);
+      if (newest ? ready < 0 || (ready === 0 && (x.task.updated_ms || 0) > (y.task.updated_ms || 0)) : (x.last || x.task.updated_ms || 0) < (y.last || y.task.updated_ms || 0)) best = i;
+    }
+    return best;
+  };
+  const servesBuilt = more && limit < 3 && heroTurn % 2 === 1;
+  if (more && limit >= 3) {
+    const share = Math.max(1, Math.floor(limit / 4)), have = orderedDue.slice(0, limit).filter((x) => x.primary && x.st !== "RUNNING").length;
+    for (let k = have; k < share; k += 1) { const i = builtMissing(limit, true); if (i < 0) break; const at = place - 1 - k; if (at < 0) break; const moved = orderedDue[at]; orderedDue[at] = orderedDue[i]; orderedDue[i] = moved; }
+  }
+  if (servesBuilt && swapIn(builtMissing(limit, heroTurn % 4 === 1))) { /* a READY / PAUSE product */ }
+  else if (more && (limit >= 2 || heroTurn % 4 === 2) && swapIn(orderedDue.findIndex((x, i) => i >= limit && x.doubt))) { /* reassessing a doubtful image */ }
   else if (more && limit >= 3) {
     let oldest = -1;
     const waitedSince = (x) => x.last || x.task.updated_ms || 0;
@@ -2787,7 +2880,7 @@ async function heroPhase(tick) {
         const stillOnPage = Boolean(keepImage.source_url) && candidates.some((c) => c.url === keepImage.source_url);
         const different = choice.decision === "auto" && choice.pick.url !== keepImage.source_url;
         const onPage = candidates.find((c) => c.url === keepImage.source_url);
-        const suspect = !stillOnPage || Boolean(onPage && (onPage.decor || onPage.problem)) || heroConfidence(keepImage) < HERO_STORE_MIN || (different && heroConfidence(keepImage) < HERO_REPLACE_MIN);
+        const suspect = !heroRendered(keepImage) && (!stillOnPage || Boolean(onPage && (onPage.decor || onPage.problem)) || heroConfidence(keepImage) < HERO_STORE_MIN || (different && heroConfidence(keepImage) < HERO_REPLACE_MIN));
         changes[key] = Object.assign({}, keepImage, { checked_at: stamp, last_verify_at: stamp, assessed_at: stamp, website_url: item.url, last_known_good: suspect, suspect, retry_requested: false, candidates: suspect ? mapCands(choice.candidates || candidates) : null });
         return;
       }
@@ -3098,7 +3191,8 @@ function queuePlan(tick, opts) {
   const hasWork = hq ? hq.backlog > 0 || now - (Date.parse(hq.at || 0) || 0) > 30 * 60000 : (last.heroBacklog === undefined || last.heroBacklog === null || last.heroBacklog > 0);
   if (!hasWork || tick.heavyDone) return "verify";
   const turn = meta.queueTurn || 0;
-  if (meta.verifyQueue && meta.verifyQueue.left > 0) return turn % 3 === 2 ? "hero" : "verify";
+  // 2.6.2: while products show no image, heroes get two of five runs even if links still wait for their check (was one in three).
+  if (meta.verifyQueue && meta.verifyQueue.left > 0) return (hq && hq.missing > 0 ? turn % 5 === 1 || turn % 5 === 3 : turn % 3 === 2) ? "hero" : "verify";
   return (hq && hq.missing > 0 ? turn % 3 !== 0 : turn % 2 === 1) ? "hero" : "verify";
 }
 /* During office hours almost every run rebuilds views, which used to leave no room for any queue. When heroes have waited
@@ -3230,7 +3324,7 @@ async function handleHeroUpload(request, env, ctx) {
   assertRecordRoleMapping(user);
   const bucket = assetBucket(env);
   if (!bucket) throw new WorkerError(503, "R2_NOT_CONFIGURED", "Storage is not configured.");
-  let taskId = "", market = "MY", bytes = null, label = "admin-upload";
+  let taskId = "", market = "MY", bytes = null, label = "admin-upload", rendered = null;
   const ct = String(request.headers.get("Content-Type") || "").toLowerCase();
   if (ct.indexOf("multipart/form-data") >= 0) {
     const fd = await request.formData();
@@ -3241,8 +3335,15 @@ async function handleHeroUpload(request, env, ctx) {
     if (f.size > 8 * 1024 * 1024) throw new WorkerError(413, "IMAGE_TOO_LARGE", "Image exceeds the 8 MB limit.");
     bytes = new Uint8Array(await f.arrayBuffer());
     label = "admin-upload:" + safeText(f.name || "", 120);
+    if (fd.get("source") === "browser") rendered = { method: fd.get("method") === "browser-screenshot" ? "browser-screenshot" : "browser-render", sourceUrl: String(fd.get("sourceUrl") || "").slice(0, 1200), websiteUrl: String(fd.get("websiteUrl") || ""), sha256: String(fd.get("sha256") || "").toLowerCase(), evidence: String(fd.get("evidence") || "").slice(0, 4000), more: fd.get("more") === "1" };
   } else {
     let body = {}; try { body = await request.json(); } catch (err) {}
+    // 2.6.2: end of a browser recovery run: show everything that was imported with "more" (one rebuild instead of hundreds).
+    if (body.refresh === true && user.role === "admin") {
+      await appendActivity(env, { kind: "hero.recovery_run", actor: { name: user.name, email: user.email, role: user.role }, taskId: null, taskName: `Browser recovery: ${Math.min(5000, Math.max(0, Number(body.imported) || 0))} images`, fields: [], changes: [], result: "success" });
+      await rebuildViewsLater(env, ctx);
+      return json({ success: true, refreshed: true }, 202);
+    }
     taskId = String(body.taskId || "").trim();
     market = String(body.market || "MY").toUpperCase() === "SG" ? "SG" : "MY";
     const b64 = String(body.dataBase64 || "").replace(/^data:image\/[a-z0-9.+-]+;base64,/, "");
@@ -3256,6 +3357,7 @@ async function handleHeroUpload(request, env, ctx) {
   if (!marketUrl(task, market)) throw new WorkerError(422, "NO_WEBSITE", "Add a MY or SG website URL before managing a hero.");
   const hIndex = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero");
   const prev = hIndex.entries ? hIndex.entries[`${task.id}::${market}`] : null;
+  if (rendered) return await importRenderedHero({ request, env, ctx, user, bucket, task, market, bytes, prev, rendered });
   const stored = await saveHeroBytes(env, bucket, bytes, task.id, market, "", marketUrl(task, market), label, prev, false, "task");
   stored.manual = true; stored.confidence = 1; stored.assessed_at = stored.checked_at;
   await commitIndex(bucket, KEYS.heroIndex, { [`${task.id}::${market}`]: stored }, env);
@@ -3265,6 +3367,39 @@ async function handleHeroUpload(request, env, ctx) {
   const job = runTick(env, { source: "admin-hero-upload", queuesOnly: true });
   if (ctx && ctx.waitUntil) ctx.waitUntil(job.catch(() => {}));
   return json({ success: true, state: "available", url: `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}/hero`, key: stored.key, format: stored.format, width: stored.width, height: stored.height, size: stored.size }, 200);
+}
+
+/* 2.6.2: result of the administrator's browser recovery utility (tests/hero-recover.mjs). Same route, same sign-in and same origin
+   check as a manual upload, administrator only. It is stored as an AUTOMATIC image with its own method, so it never counts as a
+   manual choice and never replaces one. The previous file stays in R2 and can be restored. */
+async function importRenderedHero({ env, ctx, user, bucket, task, market, bytes, prev, rendered }) {
+  if (user.role !== "admin") throw new WorkerError(403, "ADMIN_ONLY", "Only an administrator can import browser-recovered images.");
+  const key = `${task.id}::${market}`, url = marketUrl(task, market);
+  if (!heroEligible(env).has(normStatus(task.status)) || isUnbuiltStatus(task.status)) throw new WorkerError(422, "STATUS_NOT_ELIGIBLE", "This product's status is not eligible for hero images.");
+  if (!sameWebsite(rendered.websiteUrl || "-", url)) throw new WorkerError(409, "WEBSITE_CHANGED", "The website link of this product changed since it was inspected. Run the recovery again.");
+  if (heroIsManual(prev)) throw new WorkerError(409, "MANUAL_OVERRIDE_KEPT", "An administrator chose this image by hand. It is not replaced automatically.");
+  const sum = await shaBinary(bytes);
+  if (rendered.sha256 && rendered.sha256 !== sum) throw new WorkerError(422, "IMAGE_DAMAGED", "The image was damaged during the transfer. Retry.");
+  const shot = rendered.method === "browser-screenshot", source = shot ? "" : sanitizeLinkUrl(rendered.sourceUrl) || "";
+  // Same image as the index says, but the stored file is not that image any more: write it again instead of keeping the damaged file.
+  const held = prev && prev.state === "available" && prev.key && prev.hash === sum.slice(0, 24) ? await bucket.head(prev.key) : null;
+  const damaged = Boolean(held && held.size !== undefined && held.size !== bytes.byteLength);
+  const stored = Object.assign({}, await saveHeroBytes(env, bucket, bytes, task.id, market, source, url, rendered.method, prev, damaged));
+  const stamp = new Date().toISOString();
+  Object.assign(stored, { method: rendered.method, markup_source: "browser", source_url: source || null, slot: null, manual: false, suspect: false, last_known_good: false, retry_requested: false, confidence: shot ? 0.6 : 0.97, assessed_at: stamp, checked_at: stamp, logic: HERO_LOGIC });
+  let evidence = null; try { evidence = JSON.parse(rendered.evidence || "null"); } catch (err) {}
+  if (evidence && evidence.crossMarketFrom && evidence.crossMarketFrom !== market) stored.shared_from = String(evidence.crossMarketFrom).slice(0, 8);
+  if (prev && prev.key && prev.key !== stored.key) stored.previous_key = prev.key;
+  let skipped = false;
+  await commitIndex(bucket, KEYS.heroIndex, { [key]: stored }, env, null, { [key]: prev }, () => { skipped = true; });
+  if (skipped) throw new WorkerError(409, "CHANGED_MEANWHILE", "This image was changed by someone else at the same moment. Nothing was replaced.");
+  await writeJson(bucket, `state/hero-evidence/${task.id}-${market}.json`, { at: stamp, by: user.name, method: rendered.method, screenshotFallback: shot, crossMarketFrom: evidence && evidence.crossMarketFrom || null, sourceUrl: source || null, websiteUrl: url, sha256: sum, width: stored.width, height: stored.height, replaced: prev && prev.key !== stored.key ? prev.key || null : null, evidence });
+  memoClear("idx:"); memoClear("hero-coverage");
+  if (!rendered.more) {
+    await appendActivity(env, { kind: "hero.recovered", actor: { name: user.name, email: user.email, role: user.role }, taskId: task.id, taskName: task.name, fields: [`hero:${market}`], changes: [{ field: `hero:${market}`, previousValue: prev && prev.key ? prev.key : null, newValue: stored.key }], result: "success" });
+    await rebuildViewsLater(env, ctx);
+  }
+  return json({ success: true, state: "available", method: rendered.method, sha256: sum, replaced: Boolean(prev && prev.key && prev.key !== stored.key), url: `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}/hero?v=${Date.parse(stored.updated_at)}`, width: stored.width, height: stored.height, size: stored.size }, 200);
 }
 
 /* Trigger one bounded background recovery step for one item (admin "Retry" button in Asset Library) and mark it due now. */
@@ -3518,7 +3653,7 @@ async function handleHeroBulkRecover(request, env, ctx) {
   const bucket = assetBucket(env);
   if (!bucket) throw new WorkerError(503, "R2_NOT_CONFIGURED", "Storage is not configured.");
   const body = await request.json().catch(() => ({}));
-  const mode = ["missing_and_failed", "failed_only", "verify_r2"].indexOf(body.mode) >= 0 ? body.mode : "missing_and_failed";
+  const mode = ["missing_and_failed", "failed_only", "verify_r2", "audit_existing"].indexOf(body.mode) >= 0 ? body.mode : "missing_and_failed";
   const limit = Math.max(1, Math.min(Number(body.limit) || 30, 50));
   const links = await loadLinks({ bucket });
   const index = await loadHeroIndex(bucket, null);
@@ -3561,6 +3696,11 @@ async function handleHeroBulkRecover(request, env, ctx) {
       if (!failing) { stats.notApplicable += 1; continue; }
       if (queued) { stats.alreadyQueued += 1; continue; }
       t.reason = entry.reason || "FAILED"; targets.push(t);
+    } else if (mode === "audit_existing") {
+      if (!(entry && entry.state === "available" && entry.key)) { stats.notApplicable += 1; continue; }
+      if (heroRendered(entry) && entry.logic >= HERO_LOGIC && !entry.suspect) { stats.alreadyValid += 1; continue; }
+      if (queued) { stats.alreadyQueued += 1; continue; }
+      t.reason = entry.suspect ? "SUSPECT_HERO" : "AUDIT_REASSESS"; targets.push(t);
     } else if (mode === "verify_r2") {
       if (!(entry && entry.state === "available" && entry.key)) { stats.notApplicable += 1; continue; }
       let head = null;
@@ -3789,6 +3929,39 @@ function enforceWriteRate(user, bucketName) {
   arr.push(now); WRITE_RATE.set(key, arr);
   if (WRITE_RATE.size > 500) for (const [k, v] of WRITE_RATE) if (!v.length || now - v[v.length - 1] > 300000) WRITE_RATE.delete(k);
 }
+/* 2.6.2: what ClickUp actually answered to the last write. A configured token proves nothing about its permission, so the
+   administrator is told "confirmed" only after ClickUp accepted a real write, and "refused" after a 401/403. */
+let writeOutcome = null;
+async function rememberWriteOutcome(env, work) {
+  writeOutcome = null;
+  try { return await work(); }
+  finally {
+    const seen = writeOutcome, state = seen && (seen.ok ? "confirmed" : seen.code ? "refused" : null);
+    if (state) {
+      try {
+        const bucket = assetBucket(env), old = (await readJson(bucket, KEYS.writeCapability)).data;
+        if (!old || old.state !== state || old.code !== seen.code || Date.parse(seen.at) - Date.parse(old.at || 0) > 86400000) await writeJson(bucket, KEYS.writeCapability, { state, code: seen.code, status: seen.status, at: seen.at });
+      } catch (err) {}
+    }
+  }
+}
+/* The permission state shown to an administrator. Every line is measured separately; nothing is inferred. */
+async function writeDiagnostics(env, user, taskId) {
+  const enabled = clickupWriteEnabled(env), tokenConfigured = Boolean(env.CLICKUP_API_TOKEN && env.CLICKUP_LIST_ID);
+  const roles = clickupWriteRoles(env), bucket = assetBucket(env);
+  const out = { version: VERSION, role: user.role, writesEnabled: enabled, writeRoles: roles, administratorAuthorized: enabled ? roles.indexOf("admin") >= 0 : null, tokenConfigured, tokenWrite: { state: "unconfirmed", at: null, code: null }, schema: { available: false, fields: 0, code: null }, task: null };
+  try { const cap = bucket ? (await readJson(bucket, KEYS.writeCapability)).data : null; if (cap && cap.state) out.tokenWrite = { state: cap.state, at: cap.at || null, code: cap.code || null }; } catch (err) {}
+  if (!tokenConfigured) { out.schema.code = "TOKEN_NOT_CONFIGURED"; return out; }
+  try { const defs = await fetchFieldDefs(env); out.schema.fields = Object.keys(defs.defs).length; out.schema.available = out.schema.fields > 0; if (!out.schema.available) out.schema.code = "NO_APPROVED_FIELDS"; }
+  catch (err) { out.schema.code = err instanceof WorkerError ? err.code : "SCHEMA_FAILED"; }
+  if (taskId) {
+    try {
+      const raw = await clickupFetch(env, `/task/${encodeURIComponent(taskId)}`), ok = await taskInScope(env, raw);
+      out.task = { id: taskId, accessible: true, editable: Boolean(ok && canWriteClickUp(user, env)), code: !ok ? "OUT_OF_LIST" : !enabled ? "WRITE_DISABLED" : canWriteClickUp(user, env) ? null : "WRITE_ROLE_NOT_ALLOWED" };
+    } catch (err) { out.task = { id: taskId, accessible: false, editable: false, code: err instanceof WorkerError ? err.code : "TASK_UNAVAILABLE" }; }
+  }
+  return out;
+}
 async function clickupRequest(env, path, options) {
   options = options || {};
   const method = String(options.method || "GET").toUpperCase();
@@ -3800,7 +3973,9 @@ async function clickupRequest(env, path, options) {
     clearTimeout(timer);
     // The upstream status tells a definitive refusal (4xx) from an unknown outcome.
     const refused = (status, code, message) => Object.assign(new WorkerError(status, code, message), { upstream: res.status });
-    if (res.status === 401 || res.status === 403) throw refused(403, "CLICKUP_WRITE_FORBIDDEN", "ClickUp refused this write. The API token needs write permission for this Workspace and List.");
+    if (method !== "GET") writeOutcome = { ok: res.ok, status: res.status, code: res.status === 401 ? "CLICKUP_TOKEN_INVALID" : res.status === 403 ? "CLICKUP_WRITE_FORBIDDEN" : null, at: new Date().toISOString() };
+    if (res.status === 401) throw refused(403, "CLICKUP_TOKEN_INVALID", "ClickUp rejected the API token. It is invalid, expired or was revoked. Replace the CLICKUP_API_TOKEN secret.");
+    if (res.status === 403) throw refused(403, "CLICKUP_WRITE_FORBIDDEN", "ClickUp refused this write. The API token needs write permission for this Workspace and List.");
     if (res.status === 429) throw refused(429, "CLICKUP_RATE_LIMITED", "ClickUp rate limit reached. Retry shortly.");
     if (res.status === 404) throw refused(404, "CLICKUP_NOT_FOUND", "The ClickUp task or list was not found.");
     if (res.status >= 500) throw refused(502, "CLICKUP_UPSTREAM", "ClickUp request failed.");
@@ -4091,9 +4266,12 @@ async function handleTaskOptions(request, env) {
   const tokenConfigured = Boolean(env.CLICKUP_API_TOKEN && env.CLICKUP_LIST_ID);
   const can = canWriteClickUp(user, env);
   const roles = clickupWriteRoles(env);
+  if (user.role === "admin" && url.searchParams.get("diagnose") === "1") {
+    return json({ success: true, writeEnabled: enabled, canWrite: can, role: user.role, state: await writeDiagnostics(env, user, String(url.searchParams.get("taskId") || "").replace(/[^0-9A-Za-z_-]/g, "").slice(0, 80)) }, 200);
+  }
   if (!can) {
     const reason = !enabled
-      ? "ClickUp write access is disabled on the server. An administrator must set CLICKUP_WRITE_ENABLED=1 on the private Worker and confirm the API token has write scope."
+      ? "Task editing is disabled in production settings. An administrator must set CLICKUP_WRITE_ENABLED=1 on the private Worker and confirm the API token has write scope."
       : !tokenConfigured
         ? "ClickUp API token or List ID is not configured on the Worker."
         : `Role "${user.role}" is read-only. Configured write roles: ${roles.join(", ")}.`;
@@ -4153,6 +4331,45 @@ async function handleTaskOptions(request, env) {
     fieldsAllowed: Object.keys(fields), writableFields,
     nativeAllowed: user.role === "admin" ? [...WRITE_NATIVE_KEYS] : [...(allowedKeys || [])].filter((k) => WRITE_NATIVE_KEYS.has(k))
   }, 200);
+}
+/* 2.6.4: on-demand ClickUp task comments (never stored in R2 snapshots, kept separate from employee Messages).
+   POST requires CLICKUP_WRITE_ENABLED=1 and admin role. Refused token scopes report an honest unsupported state. */
+async function handleTaskComments(request, env) {
+  const method = request.method.toUpperCase();
+  const user = method === "POST" ? await assertWriter(request, env) : await authed(request, env);
+  assertRecordRoleMapping(user);
+  if (method === "POST" && user.role !== "admin") throw new WorkerError(403, "ADMIN_ONLY", "Only administrators can post ClickUp task comments.");
+  const url = new URL(request.url);
+  const body = method === "POST" ? (await request.json().catch(() => ({}))) : {};
+  const taskId = String(method === "POST" ? body.taskId || "" : url.searchParams.get("id") || url.searchParams.get("taskId") || "").replace(/[^0-9A-Za-z_-]/g, "").slice(0, 80);
+  if (!taskId) throw new WorkerError(400, "TASK_REQUIRED", "A ClickUp task ID is required.");
+  const task = await getTaskRecord(env, taskId);
+  if (!task || !canReadTask(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted for this employee role.");
+  if (!env.CLICKUP_API_TOKEN || !env.CLICKUP_LIST_ID) return json({ success: true, supported: false, reason: "TOKEN_NOT_CONFIGURED", canPost: false, comments: [] }, 200);
+  if (method === "GET") {
+    try {
+      const data = await clickupRequest(env, `/task/${encodeURIComponent(taskId)}/comment`, { method: "GET" });
+      const list = Array.isArray(data && data.comments) ? data.comments : [];
+      const comments = list.slice(0, 50).map((cm) => ({
+        id: safeText(cm.id, 80),
+        text: safeText(cm.comment_text || "", 2000),
+        author: safeText((cm.user && (cm.user.username || cm.user.initials)) || "ClickUp user", 80),
+        at: safeIsoFromMs(cm.date)
+      })).filter((cm) => cm.text);
+      return json({ success: true, supported: true, canPost: user.role === "admin" && canWriteClickUp(user, env), comments }, 200);
+    } catch (err) {
+      if (err instanceof WorkerError && (err.code === "CLICKUP_WRITE_FORBIDDEN" || err.code === "CLICKUP_TOKEN_INVALID" || err.code === "CLICKUP_NOT_FOUND")) {
+        return json({ success: true, supported: false, reason: err.code, canPost: false, comments: [] }, 200);
+      }
+      throw err;
+    }
+  }
+  enforceWriteRate(user, "comment");
+  const text = safeText(body.text || "", 2000);
+  if (!text) throw new WorkerError(400, "COMMENT_EMPTY", "Write a comment before posting.");
+  const created = await clickupRequest(env, `/task/${encodeURIComponent(taskId)}/comment`, { method: "POST", body: { comment_text: text, notify_all: false } });
+  await appendActivity(env, { kind: "task.comment_added", actor: { name: user.name, email: user.email, role: user.role }, taskId: task.id, taskName: task.name, fields: ["comment"], changes: [{ field: "comment", previousValue: null, newValue: text.slice(0, 80) }], result: "success" });
+  return json({ success: true, comment: { id: safeText(created && created.id, 80) || ("c-" + Date.now()), text, author: user.name || "Administrator", at: new Date().toISOString() } }, 201);
 }
 async function handleActivity(request, env) {
   const user = await authed(request, env);
@@ -5337,20 +5554,55 @@ async function heroCoverageReport(env) {
     c.items.push({ id: t.id, name: t.name, status: t.status, market, reason, next_attempt_at: next });
   }
   c.items.sort((a, b) => (normStatus(a.status) === "RUNNING" ? 0 : 1) - (normStatus(b.status) === "RUNNING" ? 0 : 1) || (a.name < b.name ? -1 : 1));
+  const stageOf = (r) => {
+    if (/^(IMAGE_|INVALID_IMAGE|IMPORT_FAILED)/.test(r)) return "download";
+    if (/^(R2_|STORAGE_|WRITE_|MISSING_R2_OBJECT)/.test(r)) return "storage";
+    if (/^(NO_CANDIDATES|CLIENT_RENDERED|PAGE_DATA_EMPTY|LOW_CONFIDENCE|AMBIGUOUS|NEEDS_REVIEW)/.test(r)) return "discovery";
+    if (EXTERNAL_REASON.test(r)) return "website";
+    if (/^DOMAIN_/.test(r)) return "domain";
+    return "queue";
+  };
+  const byStage = { candidateNotDownloaded: 0, downloadedNotStored: 0, staticFailures: 0 }, missingByStatus = {};
+  for (const x of c.items) {
+    const st = normStatus(x.status); missingByStatus[st] = (missingByStatus[st] || 0) + 1;
+    const stg = stageOf(x.reason);
+    if (stg === "download") byStage.candidateNotDownloaded += 1;
+    else if (stg === "storage") byStage.downloadedNotStored += 1;
+    else if (stg === "discovery") byStage.staticFailures += 1;
+  }
+  const unresolvedItems = c.items.slice(0, 60).map((x) => {
+    const tObj = ((data && data.tasks) || []).find((t) => t.id === x.id);
+    return { id: x.id, name: x.name, status: x.status, market: x.market || "", landingUrl: tObj && x.market ? (marketUrl(tObj, x.market) || "") : "", stage: stageOf(x.reason), reason: x.reason, next_attempt_at: x.next_attempt_at || null };
+  });
   c.items = c.items.slice(0, 60);
+  c.unresolvedItems = unresolvedItems;
   const products = Array.isArray(pub.products) ? pub.products : [], queue = meta.heroQueue || {}, every = syncIntervalMs(env);
-  /* 2.6.1: measured system figures. "Readable" checks that the file behind each published image really exists in R2. */
   const stored = new Set();
   for (const prefix of ["products/", "heroes/"]) { let cursor; for (let i = 0; i < 5; i += 1) { const page = await bucket.list(cursor ? { prefix, limit: 1000, cursor } : { prefix, limit: 1000 }); (page.objects || []).forEach((o) => stored.add(o.key)); if (!page.truncated) break; cursor = page.cursor; } }
   const manifest = ((await readJson(bucket, KEYS.publicImages)).data || {}).images || {};
   const all = (data && data.tasks) || [], day = now - 86400000, recent = (list, field) => Object.values(list || {}).filter((e) => e && Date.parse(e[field] || 0) > day).length;
-  const heroes = Object.values(hIndex.entries || {}).filter((e) => e.state === "available");
+  const allHeroEntries = Object.values(hIndex.entries || {});
+  const heroes = allHeroEntries.filter((e) => e.state === "available");
+  const screenshotFallbacks = heroes.filter((e) => String(e.method || "") === "browser-screenshot").length;
+  const processing = allHeroEntries.filter((e) => e.state === "importing").length;
+  const websiteNotBuilt = all.filter((t) => isUnbuiltStatus(t.status) && !t.my_link && !t.sg_link).length;
   c.system = {
     tasks: all.length, productsWithWebsite: all.filter((t) => t.my_link || t.sg_link).length, myWebsites: all.filter((t) => t.my_link).length, sgWebsites: all.filter((t) => t.sg_link).length,
     eligibleRunning: all.filter((t) => normStatus(t.status) === "RUNNING" && (t.my_link || t.sg_link)).length, publishedReadable: Object.values(manifest).filter((m) => stored.has(m.key)).length,
     awaitingHttps: (meta.verifyQueue && meta.verifyQueue.left) || 0, checked24h: recent(vIndex.entries, "checked_at"), imported24h: heroes.filter((e) => Date.parse(e.updated_at || 0) > day).length,
-    lastSync: meta.syncedAt || null, lastImport: heroes.map((e) => e.updated_at || "").sort().pop() || null, lastPublication: pub.updatedAt || null
+    lastSync: meta.syncedAt || null, lastImport: heroes.map((e) => e.updated_at || "").sort().pop() || null, lastPublication: pub.updatedAt || null,
+    websiteNotBuilt
   };
+  const withHero = new Set(); for (const k in hIndex.entries) if (hIndex.entries[k].state === "available" && hIndex.entries[k].key) withHero.add(k.split("::")[0]);
+  const ids = new Map(); for (const t of all) if (normStatus(t.status) === "RUNNING" && withHero.has(t.id)) ids.set(await publicPid(t.id), t.id);
+  c.stages = Object.assign(byStage, {
+    eligible: c.products, verified: Math.max(0, c.usable - new Set(c.suspiciousItems.map((x) => x.id)).size),
+    screenshotFallbacks, processing, websiteNotBuilt,
+    suspicious: c.suspicious, missing: c.missing, missingByStatus,
+    brokenReferences: heroes.filter((e) => e.key && !stored.has(e.key)).length, notPublished: products.filter((p) => !p.image && ids.has(p.pid)).length,
+    routeErrors: Object.values(manifest).filter((m) => !stored.has(m.key) && !(m.altKey && stored.has(m.altKey)) && !(m.prev && stored.has(m.prev))).length,
+    browserRecovered: heroes.filter((e) => /^browser-/.test(String(e.method || ""))).length, external: c.externalFailures, review: c.review, oldRules: heroes.filter(heroOutdated).length
+  });
   return Object.assign(c, {
     published: products.length, publishedWithImage: products.filter((p) => p.image).length, publishedWithoutImage: products.filter((p) => !p.image).length, publishedAt: pub.updatedAt || null, publicationEnabled: publicEnabled(env),
     queue: { remaining: queue.backlog === undefined ? null : queue.backlog, lastRunAt: queue.ranAt || null, lastSuccessAt: queue.lastOkAt || null, nextRunAt: new Date(Math.ceil((now + 1000) / every) * every).toISOString(), plan: planMode(env) }
@@ -5446,7 +5698,7 @@ async function handleAdminOverview(request, env) {
 
   // 2.5.0 hero recovery diagnostics (recorded values only; no simulated coverage).
   const heroDiag = {
-    eligibleProducts: 0, heroesAvailable: 0, heroesMissing: 0,
+    eligibleProducts: 0, heroesAvailable: 0, heroesMissing: 0, verifiedScreenshotFallbacks: 0, websiteNotBuilt: 0,
     usingLastKnownGood: 0, crossMarketFallbacks: 0, manualOverrides: 0,
     pendingJobs: 0, activeJobs: 0, failedJobs: 0, requiresManualAttention: 0,
     invalidOrWrong: 0, awaitingHttpsVerification: 0, temporaryFailures: 0, permanentlyUnavailable: 0, needsAdminReview: 0,
@@ -5459,6 +5711,7 @@ async function handleAdminOverview(request, env) {
   let oldestPendingMs = 0;
   for (const t of (data && data.tasks) || []) {
     const st = normStatus(t.status);
+    if (isUnbuiltStatus(t.status) && !t.my_link && !t.sg_link) { heroDiag.websiteNotBuilt += 1; continue; }
     if (!diagEligible.has(st) || isUnbuiltStatus(t.status)) continue;
     const urls = ["MY", "SG"].map((m) => ({ m, url: marketUrl(t, m) })).filter((x) => x.url);
     if (!urls.length) continue;
@@ -5473,6 +5726,7 @@ async function handleAdminOverview(request, env) {
         productAvailable = true;
         if (he.last_known_good || he.last_error) productLkg = true;
         if (heroIsManual(he)) productManual = true;
+        if (String(he.method || "") === "browser-screenshot") heroDiag.verifiedScreenshotFallbacks += 1;
       }
       if (mv.hero && mv.hero.cross_market_fallback) productCross = true;
       if (he && (he.suspect || (he.state === "available" && heroWeak(he)))) productWrong = true;
@@ -5622,9 +5876,10 @@ export default {
         if (path === "/api/fh/private/snapshot" && method === "GET") return await handleSnapshot(request, env, ctx, url);
         if (path === "/api/fh/private/task" && method === "GET") return await handleTaskDetail(request, env, url);
         if (path === "/api/fh/private/task/options" && method === "GET") return await handleTaskOptions(request, env);
-        if (path === "/api/fh/private/task/create" && method === "POST") return await handleTaskCreate(request, env, ctx);
+        if (path === "/api/fh/private/task/create" && method === "POST") return await rememberWriteOutcome(env, () => handleTaskCreate(request, env, ctx));
         if (path === "/api/fh/private/task/create/resolve" && method === "POST") return await handleTaskCreateResolve(request, env, ctx);
-        if (path === "/api/fh/private/task/update" && method === "POST") return await handleTaskUpdate(request, env, ctx);
+        if (path === "/api/fh/private/task/update" && method === "POST") return await rememberWriteOutcome(env, () => handleTaskUpdate(request, env, ctx));
+        if (path === "/api/fh/private/task/comments" && (method === "GET" || method === "POST")) return await handleTaskComments(request, env);
         if (path === "/api/fh/private/activity" && method === "GET") return await handleActivity(request, env);
         if (path === "/api/fh/private/meta" && method === "GET") return await handleMeta(request, env);
         if (path === "/api/fh/private/assets" && method === "GET") return await handleAssetLibrary(request, env);
@@ -5685,4 +5940,4 @@ export default {
 };
 /* Only functions may be exported here: a number or string stops the Worker from starting in `wrangler dev`. Constants shared
    with the tests live in shared.js. */
-export { websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, canonicalTeamName, migratePeopleDoc, extractHeroCandidates, chooseHero, parkedPage, parseElementorBackgrounds, heroNeedsStyles, updatedValueMs, fetchFieldDefs, detectImageFormat, saveHeroBytes, commitIndex, heroStaleWrite, heroStamp, heroUsableFor, heroDue, heroCarryOk, heroKnownWrong, heroOutdated, queuePlan, decodeH, unrelatedDestination };
+export { websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, canonicalTeamName, migratePeopleDoc, extractHeroCandidates, chooseHero, parkedPage, parseElementorBackgrounds, heroNeedsStyles, updatedValueMs, fetchFieldDefs, detectImageFormat, saveHeroBytes, commitIndex, heroStaleWrite, heroStamp, heroUsableFor, heroDue, heroCarryOk, heroKnownWrong, heroOutdated, queuePlan, decodeH, unrelatedDestination, heroRendered, discoverHero };

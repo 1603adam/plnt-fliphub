@@ -126,7 +126,7 @@ test("hero selection: an expired-domain page is a website failure, and older wro
 /* ------------------------------------------------ messaging */
 test("messaging: real router and roles — admin, marketer and website team work; outsiders get exact statuses, never 500", async () => {
   offset = 0; const h = await harness(); await h.cron();
-  for (const [who, groups] of [[ADMIN, ["g-all"]], [HELMI, ["g-all", "g-marketers"]], [ARISHA, ["g-all", "g-website"]]]) {
+  for (const [who, groups] of [[ADMIN, ["g-all", "g-marketers", "g-website"]], [HELMI, ["g-all", "g-marketers"]], [ARISHA, ["g-all", "g-website"]]]) {
     const r = await api(h, M + "summary?full=1", who); assert.equal(r.status, 200, who + " " + r.text); assert.deepEqual(r.body.me.groups, groups);
     assert.ok(!/@plnt\.test/.test(r.text), "emails are not disclosed");
   }
@@ -146,7 +146,9 @@ test("messaging: groups and direct messages persist, unread counts follow, and p
   assert.equal(first.body.message.name, "Helmi");
   const qi = await summary(h, QI); assert.equal(conv(qi, "g-marketers").unread, 1); assert.equal(conv(qi, "g-marketers").last.text, "Rahsia marketer 991");
   assert.equal(conv(await summary(h, HELMI), "g-marketers").unread, 0, "own messages are not unread");
-  for (const who of [ARISHA, ADMIN]) {                                        // not members, including the administrator
+  // 2.6.2: the administrator is a member of every official group by requirement, so the outsiders here are both website accounts.
+  assert.equal(conv(await summary(h, ADMIN), "g-marketers").last.text, "Rahsia marketer 991");
+  for (const who of [ARISHA, HASNUL]) {
     const s = await api(h, M + "summary?full=1", who); assert.ok(!/Rahsia|991/.test(s.text), who + " must not see the preview"); assert.equal(conv(s.body, "g-marketers"), undefined);
     const hist = await api(h, M + "history?c=g-marketers", who); assert.equal(hist.status, 403); assert.ok(!/Rahsia/.test(hist.text));
     assert.equal((await send(h, who, "g-marketers", "x")).status, 403); assert.equal((await api(h, M + "read", who, { conversation: "g-marketers", id: first.body.message.id })).status, 403);
@@ -178,9 +180,13 @@ test("messaging: access follows the CURRENT allowlist and mapping", async () => 
   assert.equal((await api(h, M + "accounts", ADMIN, { id: aina.id, employee: "t:arisha" }, "PUT")).body.code, "EMPLOYEE_ALREADY_LINKED");
   assert.equal((await api(h, M + "accounts", ADMIN, { id: "u-" + "0".repeat(20), employee: "t:farah" }, "PUT")).status, 404, "unknown accounts cannot be created here");
   assert.equal((await api(h, M + "accounts", ADMIN, { id: admin.id, employee: "t:adamiskandar" }, "PUT")).status, 200);
-  assert.deepEqual((await summary(h, ADMIN)).me.groups, ["g-all", "g-website"]); assert.equal((await summary(h, ADMIN)).me.name, "Adam Iskandar");
+  assert.deepEqual((await summary(h, ADMIN)).me.groups, ["g-all", "g-marketers", "g-website"]); assert.equal((await summary(h, ADMIN)).me.name, "Adam Iskandar");
   await api(h, M + "accounts", ADMIN, { id: admin.id, employee: null }, "PUT");
-  assert.equal((await api(h, M + "history?c=g-website", ADMIN)).status, 403, "unlinking removes the group at once");
+  assert.equal((await api(h, M + "history?c=g-website", ADMIN)).status, 200, "2.6.2: the administrator's group access does not depend on an employee link");
+  // The rule itself (a link grants the group, unlinking removes it at once) is checked on an employee account.
+  assert.equal((await api(h, M + "accounts", ADMIN, { id: aina.id, employee: "t:farah" }, "PUT")).status, 200); assert.equal((await api(h, M + "history?c=g-website", AINA)).status, 200);
+  await api(h, M + "accounts", ADMIN, { id: aina.id, employee: null }, "PUT");
+  assert.equal((await api(h, M + "history?c=g-website", AINA)).status, 403, "unlinking removes the group at once");
   const left = Object.assign({}, ROLES); delete left[ARISHA]; h.env.FLIPHUB_EMPLOYEE_ROLES = JSON.stringify(left);
   assert.equal((await api(h, M + "history?c=g-website", ARISHA)).status, 403, "a removed account loses access immediately");
   assert.ok(!(await summary(h, HASNUL)).directory.find((p) => p.name === "Arisha").activated);

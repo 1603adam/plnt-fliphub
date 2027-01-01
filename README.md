@@ -1,3 +1,15 @@
+# PLNT FlipHub 2.6.4 — Final Stabilization, Visual Hero Recovery & Repository Cleanup
+
+**2.6.4:** multi-stage visual hero recovery engine (security validation, desktop fallback, bounded network inventory, perceptual dHash+SSIM verification, labelled composite screenshot fallback, MY↔SG market fallback), public portal auto-recovery without reload, fixed inline retry payloads & unsaved-changes guard, separated URL click-to-edit vs open icon, full task modal Back/Forward/Refresh history, on-demand ClickUp task comments panel, Settings → Images 4 recovery actions & unresolved breakdown, and unused SVG cleanup. Full report: `UPGRADE_2.6.4.md`.
+
+# PLNT FlipHub 2.6.3 — Interactive Task Workspace
+
+**2.6.3:** a task opens in a floating workspace above the page (filters, sorting and scroll position stay), and every editable field is changed in place — no Edit Mode button. Status, marketers and website assignees can also be changed straight in the Tasks table. Report: `UPGRADE_2.6.3.md`.
+
+# PLNT FlipHub 2.6.2 — Production Functionality Fix
+
+**2.6.2:** the website assignee filter lists the whole team; Preview has Phone, Tablet and Desktop; the administrator sees all three group conversations; disabled task editing explains itself; hero images follow the first principal picture of the page, and a browser utility recovers the backlog (`cd tests && npm run heroes -- --help`). Report, activation, deployment and rollback: `UPGRADE_2.6.2.md`.
+
 # PLNT FlipHub 2.6.1 — Final Stabilisation
 
 **2.6.1:** task creation can no longer be repeated after a crash; Website Assignee and other fields save correctly; expired websites are not published; more real hero images. Report, deployment and rollback: `UPGRADE_2.6.1.md`.

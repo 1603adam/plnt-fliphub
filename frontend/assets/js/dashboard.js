@@ -45,7 +45,136 @@
     var list = M.websitePeople(task);
     return list.length ? list.map(function (p) { return '<span class="person"' + (p.fullName ? ' title="' + esc(p.fullName) + '"' : "") + ">" + esc(p.name) + "</span>"; }).join("") : '<span class="t-muted">' + esc(t("common.unassigned")) + "</span>";
   };
+  /* ---------------- 2.6.3 quick-edit pickers (shared by the task view, the task modal and the lists) ---------------- */
+  var pk = { close: null };
+  M.closePicker = function () { if (pk.close) { try { pk.close(false); } catch (e) {} pk.close = null; } };
+  M.openPicker = function (anchor, spec) {
+    spec = spec || {}; M.closePicker();
+    var opts = (spec.options || []).map(function (o) { return { value: String(o.value), label: o.label || String(o.value), html: o.html || "", badge: o.badge || "", color: o.color || "" }; });
+    var chosen = {}; (spec.selected || []).forEach(function (v) { chosen[String(v)] = true; });
+    var multiple = Boolean(spec.multiple), el = document.createElement("div");
+    el.className = "pick-pop"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", spec.title || "");
+    el.innerHTML = '<div class="pick-in">' + (spec.title ? '<div class="pick-title">' + esc(spec.title) + "</div>" : "") +
+      (spec.search ? '<label class="search pick-search">' + U.icon("search", "icon-sm") + '<input type="search" class="pick-q" autocomplete="off" placeholder="' + esc(spec.searchPlaceholder || t("pick.search")) + '" aria-label="' + esc(t("pick.search")) + '"></label>' : "") +
+      '<div class="pick-list" role="listbox"' + (multiple ? ' aria-multiselectable="true"' : "") + "></div>" +
+      '<div class="pick-foot t-meta">' + esc(multiple ? (spec.freeAdd ? t("pick.tagsHint") : t("pick.multiHint")) : t("pick.singleHint")) + "</div></div>";
+    var listEl = el.querySelector(".pick-list"), qEl = el.querySelector(".pick-q");
+    function values() { return Object.keys(chosen).filter(function (k) { return chosen[k]; }); }
+    function paint() {
+      var q = qEl ? qEl.value.trim().toLowerCase() : "";
+      var rows = opts.filter(function (o) { return !q || o.label.toLowerCase().indexOf(q) >= 0; });
+      listEl.innerHTML = rows.length ? rows.map(function (o) {
+        var on = Boolean(chosen[o.value]);
+        return '<button type="button" class="pick-opt' + (on ? " is-on" : "") + '" role="option" aria-selected="' + (on ? "true" : "false") + '" data-pick="' + esc(o.value) + '">' +
+          (o.badge ? '<span class="pick-badge" aria-hidden="true">' + o.badge + "</span>" : o.html ? "" : '<span class="pick-dot"' + (o.color ? ' style="--c:' + esc(o.color) + '"' : "") + "></span>") +
+          '<span class="pick-lbl">' + (o.html || esc(o.label)) + "</span>" + (multiple ? '<span class="pick-check" aria-hidden="true">' + (on ? U.icon("check", "icon-xs") : "") + "</span>" : "") + "</button>";
+      }).join("") : '<div class="pick-empty t-meta">' + esc(t("pick.none")) + "</div>";
+    }
+    /* 2.6.3: the picker is measured first, then clamped so it always ends up fully inside the window, and only then shown. */
+    function place() {
+      var r = { left: 20, top: 80, bottom: 100 };
+      try { if (anchor && anchor.getBoundingClientRect) { var box0 = anchor.getBoundingClientRect(); if (box0.bottom - box0.top > 0) r = box0; } } catch (e) {}
+      var vw = window.innerWidth || 1024, vh = window.innerHeight || 768, pad = 8;
+      document.body.appendChild(el);
+      el.style.visibility = "hidden";
+      var w = Math.max(220, Math.min(340, vw - pad * 2));
+      el.style.width = w + "px"; el.style.left = pad + "px"; el.style.top = pad + "px"; el.style.maxHeight = "none";
+      var natural = el.scrollHeight || 260, room = Math.max(160, vh - pad * 2), h = Math.min(natural, room);
+      var left = Math.max(pad, Math.min(vw - w - pad, r.left));
+      var below = r.bottom + 6, above = r.top - h - 6;
+      var top = (below + h <= vh - pad) ? below : (above >= pad ? above : Math.max(pad, Math.min(vh - h - pad, below)));
+      el.style.maxHeight = h + "px"; el.style.left = Math.round(left) + "px"; el.style.top = Math.round(Math.max(pad, top)) + "px";
+      el.style.visibility = "visible"; el.setAttribute("data-placed", "1");
+    }
+    function finish(focusBack) {
+      document.removeEventListener("mousedown", onDoc, true); document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", onResize); window.removeEventListener("scroll", onResize, true);
+      if (el.parentNode) el.parentNode.removeChild(el); if (pk.close === finish) pk.close = null;
+      if (focusBack && anchor && anchor.focus) { try { anchor.focus(); } catch (e) {} }
+    }
+    function onDoc(e) { if (!el.contains(e.target) && !(anchor && (e.target === anchor || (anchor.contains && anchor.contains(e.target))))) finish(false); }
+    function onKey(e) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(true); return; }
+      if (e.key === "Tab") { var f = el.querySelectorAll("button, input"); if (!f.length) return; var first = f[0], last = f[f.length - 1]; if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); } else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); } }
+    }
+    var openedAt = Date.now();
+    function onResize(e) {
+      if (e && e.type === "scroll") {
+        if (el.contains(e.target) || Date.now() - openedAt < 180) return;
+      }
+      finish(false);
+    }
+    el.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-pick]"); if (!b) return;
+      var v = b.getAttribute("data-pick");
+      if (multiple) { chosen[v] = !chosen[v]; paint(); var again = listEl.querySelector('[data-pick="' + v.replace(/"/g, "") + '"]'); if (again) again.focus(); }
+      else { chosen = {}; chosen[v] = true; finish(false); }
+      if (typeof spec.onApply === "function") spec.onApply(values());
+    });
+    if (qEl) {
+      qEl.addEventListener("input", paint);
+      qEl.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" && spec.freeAdd) {
+          e.preventDefault(); var text = qEl.value.trim().replace(/\s+/g, " "); if (!text) return;
+          var hit = opts.filter(function (o) { return o.label.toLowerCase() === text.toLowerCase(); })[0];
+          if (!hit) { hit = { value: text, label: text, html: "", badge: "", color: "" }; opts.push(hit); }
+          chosen[hit.value] = true; qEl.value = ""; paint();
+          if (typeof spec.onApply === "function") spec.onApply(values());
+        } else if (e.key === "Enter") { var first = listEl.querySelector(".pick-opt"); if (first) { e.preventDefault(); first.click(); } }
+      });
+    }
+    paint(); place(); pk.close = finish;
+    document.addEventListener("mousedown", onDoc, true); document.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", onResize); window.addEventListener("scroll", onResize, true);
+    var f = qEl || listEl.querySelector(".pick-opt"); if (f) f.focus();
+    return finish;
+  };
+  /* Options of one field. ClickUp option IDs, user IDs and field types are used, never a label in place of an ID. */
+  M.pickerSpec = function (task, key, options) {
+    var o = options || {}, fields = o.fields || {}, def = fields[key] || null, type = def ? String(def.type || "").toLowerCase() : "";
+    if (key === "status") return { title: t("col.status"), selected: [task.status], options: (o.statuses || []).map(function (x) { return { value: x.status, label: x.status, html: U.statusPill(x.status, x.color) }; }) };
+    if (key === "priority") return { title: t("ed.priority"), selected: [task.priority !== null && task.priority !== undefined ? String(task.priority) : ""], options: [{ value: "1", label: "Urgent", color: "#d64545" }, { value: "2", label: "High", color: "#e08a1e" }, { value: "3", label: "Normal", color: "#3f9142" }, { value: "4", label: "Low", color: "#7a8794" }] };
+    if (key === "marketerIds") return { title: t("col.marketer"), multiple: true, search: true, selected: (task.marketers || []).filter(function (m) { return m.confirmed !== false; }).map(function (m) { return m.key; }), options: (o.marketers || []).map(function (m) { return { value: m.key, label: m.name }; }) };
+    if (key === "website_assignee") return { title: t("col.websiteAssignee"), multiple: true, search: true, selected: (task.website_assignees || []).map(function (u) { return String(u.id); }), options: (o.websiteUsers || []).map(function (u) { return { value: String(u.id), label: u.name }; }) };
+    if (key === "tags") return { title: t("ed.tags"), multiple: true, search: true, freeAdd: true, selected: task.tags || [], options: (o.tags || []).map(function (x) { return { value: x, label: x }; }) };
+    if (type === "users") {
+      var cur = Array.isArray(task[key]) ? task[key] : [], list = (def.options || []).map(function (u) { return { value: String(u.id !== undefined ? u.id : u), label: u.name || String(u.id !== undefined ? u.id : u) }; });
+      cur.forEach(function (u) { if (u && u.id && !list.some(function (x) { return x.value === String(u.id); })) list.unshift({ value: String(u.id), label: u.name || String(u.id) }); });
+      return { title: def.name, multiple: true, search: true, selected: cur.map(function (u) { return String(u && u.id !== undefined ? u.id : u); }), options: list };
+    }
+    if (type === "labels") {
+      var have = Array.isArray(task[key]) ? task[key].map(function (x) { return String(x).toLowerCase(); }) : [];
+      return { title: def.name, multiple: true, search: true, selected: (def.options || []).filter(function (x) { return have.indexOf(String(x.name).toLowerCase()) >= 0 || have.indexOf(String(x.id).toLowerCase()) >= 0; }).map(function (x) { return String(x.id); }), options: (def.options || []).map(function (x) { return { value: String(x.id), label: x.name }; }) };
+    }
+    if (type === "drop_down" || type === "select") {
+      var hit = (def.options || []).filter(function (x) { return String(x.id) === String(task[key]) || String(x.name) === String(task[key]); })[0];
+      return { title: def.name, selected: hit ? [String(hit.id)] : [], options: (def.options || []).map(function (x) { return { value: String(x.id), label: x.name }; }) };
+    }
+    return null;
+  };
+  /* The value sent to ClickUp for a picker choice. */
+  M.pickerValue = function (task, key, values, options) {
+    var o = options || {}, def = (o.fields || {})[key] || null, type = def ? String(def.type || "").toLowerCase() : "";
+    if (key === "status") return String(values[0] || "UNKNOWN");
+    /* ClickUp people are written as its own user IDs, never as our keys or display names. */
+    if (key === "marketerIds") {
+      var byKey = {}; (o.marketers || []).forEach(function (m) { byKey[m.key] = m; });
+      var out = [];
+      values.forEach(function (k) { var m = byKey[k]; if (m && m.ids && m.ids.length) m.ids.forEach(function (id) { if (out.indexOf(String(id)) < 0) out.push(String(id)); }); else if (/^\d+$/.test(String(k))) out.push(String(k)); });
+      return out;
+    }
+    if (key === "priority") return values[0] ? Number(values[0]) : null;
+    if (type === "drop_down" || type === "select") return values[0] ? String(values[0]) : null;
+    return values.slice();
+  };
+  /* A list cell that opens a compact picker anchored to itself. */
+  M.qeBtn = function (task, key, html, label) {
+    var user = FH.data && FH.data.getState ? FH.data.getState().user : null;
+    if (!(FH.editor && FH.editor.canEditTask(user, task)) || task.can_edit_task === false) return html;
+    return '<button type="button" class="qe" data-qe="' + esc(key) + '" data-id="' + esc(task.id) + '" title="' + esc(t("inline.editLabel", { label: label })) + '" aria-haspopup="listbox">' + html + '<span class="qe-pen" aria-hidden="true">' + U.icon("edit", "icon-xs") + "</span></button>";
+  };
   M.status = function (task) { return U.statusPill(task.status, task.status_color); };
+  M.statusRaw = function (task) { return task; };
   M.marketPills = function (task) {
     return '<span class="mkt">' + ["MY", "SG"].map(function (m) {
       var mk = task.markets[m], h = P.health(mk), det = P.healthDetail(mk);
@@ -300,6 +429,16 @@
   function optionList(values, selected, placeholder) {
     return '<option value="">' + esc(placeholder) + "</option>" + values.map(function (v) { var val = typeof v === "object" ? v.value : v, label = typeof v === "object" ? v.label : v; return '<option value="' + esc(val) + '"' + (String(val) === String(selected) ? " selected" : "") + ">" + esc(label) + "</option>"; }).join("");
   }
+  /* Groups keep the order of the values; values without a group stay outside. */
+  function groupedOptionList(values, selected, placeholder, labels) {
+    var html = '<option value="">' + esc(placeholder) + "</option>", open = "";
+    values.forEach(function (v) {
+      var g = v.group || "";
+      if (g !== open) { html += (open ? "</optgroup>" : "") + (g ? '<optgroup label="' + esc(labels[g] || g) + '">' : ""); open = g; }
+      html += '<option value="' + esc(v.value) + '"' + (String(v.value) === String(selected) ? " selected" : "") + ">" + esc(v.label) + "</option>";
+    });
+    return html + (open ? "</optgroup>" : "");
+  }
   function distinct(list) { var seen = Object.create(null); return list.filter(function (v) { if (!v || seen[v]) return false; seen[v] = true; return true; }).sort(function (a, b) { return String(a).localeCompare(String(b)); }); }
   function initialLoading(root, title) { root.innerHTML = '<div class="page-head"><h2 class="page-title">' + esc(title) + "</h2></div>" + U.skeletonRows(8); }
   function waitForData(root, ctx, title, render) {
@@ -404,11 +543,10 @@
     return opts;
   }
   function assigneeOptions(tasks) {
-    var opts = FH.people && FH.people.optionsFromTasks ? FH.people.optionsFromTasks(tasks).map(function (p) {
-      return { value: p.id ? ("w:" + p.id) : ("t:" + p.canonicalKey), searchValue: p.id ? ("w:" + p.id) : ("t:" + p.canonicalKey), label: p.displayWithId || p.name, search: p.search };
-    }) : [];
-    opts.push({ value: "__none", label: t("common.unassigned") });
-    return opts;
+    return FH.eligibility.assigneeOptions(tasks, aliases()).concat([{ value: "__none", label: t("common.unassigned") }]);
+  }
+  function assigneeOptionsHtml(options, selected) {
+    return groupedOptionList(options, selected, t("filter.allAssignees"), { current: t("filter.teamCurrent"), former: t("filter.teamFormer"), other: t("filter.teamOther") });
   }
   function normOther(s) { return String(s || "").trim().toLowerCase().replace(/\s+/g, " "); }
   function statusOptions(tasks, selected, extras, firstLabel) {
@@ -478,22 +616,22 @@
     if (!isWeb) {
       var availCell = cls === "unbuilt" ? '<span class="t-meta">' + esc(t("ph.unbuilt")) + "</span>" : (M.links(task) ? M.marketPills(task) : '<span class="t-meta">' + esc(t("health.noUrl")) + "</span>");
       return '<tr data-id="' + esc(task.id) + '"><td class="c-product" data-label="' + esc(t("col.product")) + '"><a class="product-cell" href="' + esc(M.taskHref(task.id, m)) + '">' + P.heroThumbHtml(task, m) + '<span class="min-w-0"><span class="product-name">' + esc(task.name) + '</span><span class="product-sub">' + esc([task.niche, task.sku].filter(Boolean).join(" · ")) + "</span></span></a></td>" +
-        '<td class="c-status" data-label="' + esc(t("col.status")) + '">' + M.status(task) + "</td>" +
-        '<td class="c-people" data-label="' + esc(t("col.marketer")) + '">' + M.marketerHtml(task) + "</td>" +
-        '<td class="c-people" data-label="' + esc(t("col.websiteAssignee")) + '">' + M.websiteHtml(task) + "</td>" +
+        '<td class="c-status" data-label="' + esc(t("col.status")) + '">' + M.qeBtn(task, "status", M.status(task), t("col.status")) + "</td>" +
+        '<td class="c-people" data-label="' + esc(t("col.marketer")) + '">' + M.qeBtn(task, "marketerIds", M.marketerHtml(task), t("col.marketer")) + "</td>" +
+        '<td class="c-people" data-label="' + esc(t("col.websiteAssignee")) + '">' + M.qeBtn(task, "website_assignee", M.websiteHtml(task), t("col.websiteAssignee")) + "</td>" +
         '<td class="c-mkt" data-label="' + esc(t("tasks.availCol")) + '">' + availCell + "</td>" +
         '<td class="c-date" data-label="' + esc(t("col.updated")) + '">' + esc(M.updated(task)) + "</td>" +
         '<td class="c-actions" data-label="' + esc(t("common.actions")) + '"><div class="row-xs">' + '<a class="btn btn-xs btn-secondary" href="' + esc(M.taskHref(task.id, m)) + '">' + esc(t("tasks.viewDetails")) + "</a>" +
-        (FH.editor && FH.editor.canEditTask(FH.data.getState().user, task) ? '<a class="btn btn-xs btn-primary" data-edit-task="' + esc(task.id) + '" href="' + esc(U.buildUrl("task-details.html", { id: task.id, market: m, edit: 1 })) + '">' + U.icon("edit", "icon-xs") + esc(t("ed.editDetails")) + "</a>" : "") +
+        "" +
         (FH.eligibility.previewMarket && FH.eligibility.previewMarket(task, m) ? '<a class="icon-btn" data-open-preview href="' + esc(M.previewHref(task.id, FH.eligibility.previewMarket(task, m))) + '" title="' + esc(t("nav.preview")) + '" aria-label="' + esc(t("nav.preview")) + '">' + U.icon("maximize", "icon-sm") + "</a>" : "") +
         (cu ? '<a class="icon-btn" data-open-clickup href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("tasks.openInClickUp")) + '" aria-label="' + esc(t("tasks.openInClickUp")) + '">' + U.icon("external", "icon-sm") + "</a>" : "") + '<button type="button" class="icon-btn" data-more="' + esc(task.id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="' + esc(t("common.more")) + '">' + U.icon("more", "icon-sm") + "</button></div></td></tr>";
     }
     var linksHtml = [urlCell(task, "MY"), urlCell(task, "SG")].filter(Boolean).join("") || '<span class="t-meta">' + esc(t("health.noUrl")) + "</span>";
     var cmpOk = FH.eligibility.compareItemEligible(task).ok, picked = cmpSel.has(task.id);
     return '<tr data-id="' + esc(task.id) + '"><td class="c-product" data-label="' + esc(t("col.product")) + '"><a class="product-cell" href="' + esc(M.taskHref(task.id, m)) + '">' + P.heroThumbHtml(task, m) + '<span class="min-w-0"><span class="product-name">' + esc(task.name) + '</span><span class="product-sub">' + esc([task.niche, task.sku].filter(Boolean).join(" · ")) + "</span></span></a></td>" +
-      '<td class="c-status" data-label="' + esc(t("col.status")) + '">' + M.status(task) + "</td>" +
-      '<td class="c-people" data-label="' + esc(t("col.marketer")) + '">' + M.marketerHtml(task) + "</td>" +
-      '<td class="c-people" data-label="' + esc(t("col.websiteAssignee")) + '">' + M.websiteHtml(task) + "</td>" +
+      '<td class="c-status" data-label="' + esc(t("col.status")) + '">' + M.qeBtn(task, "status", M.status(task), t("col.status")) + "</td>" +
+      '<td class="c-people" data-label="' + esc(t("col.marketer")) + '">' + M.qeBtn(task, "marketerIds", M.marketerHtml(task), t("col.marketer")) + "</td>" +
+      '<td class="c-people" data-label="' + esc(t("col.websiteAssignee")) + '">' + M.qeBtn(task, "website_assignee", M.websiteHtml(task), t("col.websiteAssignee")) + "</td>" +
       '<td class="c-urls" data-label="' + esc(t("links.url")) + '">' + linksHtml + "</td>" +
       '<td class="c-date" data-label="' + esc(t("col.updated")) + '">' + esc(M.updated(task)) + "</td>" +
       '<td class="c-actions" data-label="' + esc(t("common.actions")) + '"><div class="row-xs">' + '<a class="btn btn-xs btn-secondary" href="' + esc(M.taskHref(task.id, m)) + '">' + esc(t("common.details")) + "</a>" + (mk && mk.available && cls !== "archived" ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, FH.eligibility.previewMarket ? (FH.eligibility.previewMarket(task, m) || m) : m)) + '">' + esc(t("nav.preview")) + "</a>" : "") +
@@ -522,7 +660,7 @@
         '<div class="g-foot d-foot">' +
           '<a class="btn btn-sm btn-primary d-details-btn" href="' + esc(M.taskHref(task.id, m)) + '">' + esc(t("common.details")) + "</a>" + (canGoPv ? '<a class="btn btn-sm btn-secondary d-preview-btn" href="' + esc(M.previewHref(task.id, pv)) + '">' + esc(t("nav.preview")) + "</a>" : '<span class="d-state-text t-meta">' + esc(cls === "archived" ? t("ph.archived") : cls === "unbuilt" ? t("ph.unbuilt") : t("health.noUrl")) + "</span>") +
           '<span class="row-xs">' +
-          (FH.editor && FH.editor.canEditTask(FH.data.getState().user, task) ? '<a class="icon-btn" data-edit-task="' + esc(task.id) + '" href="' + esc(U.buildUrl("task-details.html", { id: task.id, market: m, edit: 1 })) + '" title="' + esc(t("ed.editDetails")) + '" aria-label="' + esc(t("ed.editDetails")) + '">' + U.icon("edit", "icon-sm") + "</a>" : "") +
+          "" +
           (cmpOk ? '<button type="button" class="btn btn-xs ' + (picked ? "btn-primary" : "btn-secondary") + '" data-cmp-pick="' + esc(task.id) + '" title="' + esc(picked ? t("cmp.selected") : t("cmp.selectBtn")) + '">' + esc(picked ? "✓ " + t("nav.compare") : "+ " + t("nav.compare")) + "</button>" : "") +
           (ext && cls !== "archived" ? '<a class="icon-btn" href="' + esc(ext) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(t("product.openWebsite")) + '">' + U.icon("external", "icon-sm") + "</a>" : "") +
           (cu ? '<a class="icon-btn" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("tasks.openInClickUp")) + '" aria-label="' + esc(t("tasks.openInClickUp")) + '">' + U.icon("branch", "icon-sm") + "</a>" : "") +
@@ -574,6 +712,24 @@
     if (!o.canWrite) return t("writecfg.why.role", { role: o.role || "", roles: (o.writeRoles || []).join(", ") || "—" });
     return "";
   };
+  /* Administrator only: the exact server settings that turn editing on. */
+  M.writeHelpHtml = function (o) {
+    if (!o || o.writeEnabled || o.role !== "admin") return "";
+    return '<span class="write-help">' + esc(t("writecfg.help")) + ' <code>CLICKUP_WRITE_ENABLED=1</code> <code>CLICKUP_WRITE_ROLES=admin</code>' + (o.here ? "" : ' <a class="link" href="settings.html?tab=sync">' + esc(t("writecfg.openState")) + "</a>") + "</span>";
+  };
+  /* The actual permission state, one line per question, as reported by the server. */
+  M.writeStateHtml = function (s) {
+    if (!s) return "";
+    function li(ok, key, vars) { return '<li class="wr-row ' + (ok === true ? "is-ok" : ok === false ? "is-bad" : "is-unknown") + '">' + U.icon(ok === true ? "checkCircle" : ok === false ? "x" : "clock", "icon-sm") + "<span>" + esc(t(key, vars)) + "</span></li>"; }
+    var w = s.tokenWrite || {};
+    return '<ul class="wr-state" id="write-state">' +
+      li(s.writesEnabled, s.writesEnabled ? "wr.enabled" : "wr.disabled") +
+      li(s.administratorAuthorized, s.administratorAuthorized ? "wr.admin" : s.writesEnabled ? "wr.adminNo" : "wr.adminWait", { roles: (s.writeRoles || []).join(", ") || "—" }) +
+      li(s.tokenConfigured, s.tokenConfigured ? "wr.token" : "wr.tokenNo") +
+      (w.state === "confirmed" ? li(true, "wr.tokenWrite", { time: U.formatDateTime(w.at) }) : w.state === "refused" ? li(false, w.code === "CLICKUP_TOKEN_INVALID" ? "wr.tokenInvalid" : "wr.tokenRefused", { time: U.formatDateTime(w.at) }) : li(null, "wr.tokenUnknown")) +
+      li(s.schema && s.schema.available, s.schema && s.schema.available ? "wr.schema" : "wr.schemaNo", { n: (s.schema && s.schema.fields) || 0, code: (s.schema && s.schema.code) || "" }) +
+      (s.task ? li(s.task.editable, s.task.editable ? "wr.task" : "wr.taskNo", { code: s.task.code || "" }) : "") + "</ul>";
+  };
   M.messageLink = function (key, name, task, market) {
     if (!FH.messages || !/^(m:(helmi|qisaidi|zulalif|akhmal)|t:(hasnul|adamiskandar|nadeel|farah|arisha))$/.test(key)) return "";
     var label = t("msg.messagePerson", { name: name });
@@ -588,6 +744,11 @@
       m("cov.usable", c.usable + " / " + c.products, t("cov.usableFoot"), "is-ok") + m("cov.missing", c.missing, t("cov.missingFoot"), c.missing ? "is-warn" : "") +
       m("cov.published", c.publishedWithImage + " / " + c.published, t("cov.publishedFoot", { n: c.publishedWithoutImage }), "") + m("cov.remaining", q.remaining === null || q.remaining === undefined ? "—" : q.remaining, q.lastSuccessAt ? t("cov.lastOk", { time: U.relativeTime(q.lastSuccessAt) }) : t("cov.noneYet"), "") +
       (full ? m("cov.markets", c.markets, "", "") + m("cov.suspicious", c.suspicious, t("cov.suspiciousFoot"), c.suspicious ? "is-warn" : "") + m("cov.broken", c.broken, "", c.broken ? "is-warn" : "") + m("cov.waiting", c.waiting, "", "") + m("cov.review", c.review, "", "") + m("cov.external", c.externalFailures, t("cov.externalFoot"), "") + m("cov.nextRun", U.formatTime(q.nextRunAt), "", "") + m("cov.nextRetry", c.nextRetryAt ? U.formatDateTime(c.nextRetryAt) : "—", "", "") : "") + "</div>";
+    if (full && c.stages) {
+      var g = c.stages, line = [["stage.eligible", g.eligible], ["stage.verified", g.verified], ["stage.screenshot", g.screenshotFallbacks || 0], ["stage.processing", g.processing || 0], ["stage.suspicious", g.suspicious], ["stage.oldRules", g.oldRules], ["stage.missing", g.missing], ["stage.candidate", g.candidateNotDownloaded], ["stage.notStored", g.downloadedNotStored], ["stage.broken", g.brokenReferences], ["stage.notPublished", g.notPublished], ["stage.route", g.routeErrors], ["stage.browser", g.browserRecovered], ["stage.static", g.staticFailures], ["stage.external", g.external], ["stage.review", g.review], ["stage.unbuilt", g.websiteNotBuilt || 0]];
+      var by = Object.keys(g.missingByStatus || {}).map(function (k) { return k + " " + g.missingByStatus[k]; }).join(" · ");
+      html += '<div class="cov-stages" id="cov-stages"><h4>' + esc(t("stage.title")) + '</h4><dl class="field-grid compact">' + line.map(function (r) { return "<div><dt>" + esc(t(r[0])) + "</dt><dd>" + esc(String(r[1])) + "</dd></div>"; }).join("") + "</dl>" + (by ? '<p class="t-meta">' + esc(t("stage.byStatus", { list: by })) + "</p>" : "") + '<p class="t-meta">' + esc(t("stage.tool")) + " <code>cd tests && npm run heroes -- --only all --apply</code></p></div>";
+    }
     if (full && c.system) {
       var s = c.system, rows = [["cov.sys.tasks", s.tasks], ["cov.sys.products", s.productsWithWebsite], ["cov.sys.my", s.myWebsites], ["cov.sys.sg", s.sgWebsites], ["cov.sys.running", s.eligibleRunning], ["cov.sys.published", c.published], ["cov.sys.readable", s.publishedReadable], ["cov.sys.https", s.awaitingHttps], ["cov.sys.checked", s.checked24h], ["cov.sys.imported", s.imported24h], ["cov.sys.sync", s.lastSync ? U.formatDateTime(s.lastSync) : "—"], ["cov.sys.import", s.lastImport ? U.formatDateTime(s.lastImport) : "—"], ["cov.sys.publication", s.lastPublication ? U.formatDateTime(s.lastPublication) : "—"]];
       html += '<details class="cov-system"><summary>' + esc(t("cov.system")) + '</summary><dl class="field-grid compact">' + rows.map(function (r) { return "<div><dt>" + esc(t(r[0])) + "</dt><dd>" + esc(String(r[1])) + "</dd></div>"; }).join("") + "</dl></details>";
@@ -635,6 +796,7 @@
       function renderFrame() {
         if (queue) queue.pause();
         var tasks = FH.data.getTasks(), user = ctx.user;
+        if (tasks.length) f.assignee = FH.eligibility.normalizeAssigneeFilter(f.assignee, tasks, aliases());
         var assignees = assigneeOptions(tasks);
         var niches = distinct(tasks.map(function (x) { return x.niche; }));
         var domains = distinct(tasks.reduce(function (l, x) { ["MY", "SG"].forEach(function (m) { if (x.markets[m] && x.markets[m].available && x.markets[m].domain) l.push(x.markets[m].domain.split(".").slice(-2).join(".")); }); return l; }, []));
@@ -649,7 +811,7 @@
           noteHtml + '<div class="filterbar" role="search">' +
             '<label class="search"><span class="sr-only">' + esc(t("filter.search")) + "</span>" + U.icon("search", "icon-sm") + '<input type="search" id="f-q" value="' + esc(f.q) + '" placeholder="' + esc(t("filter.searchPlaceholder")) + '" autocomplete="off"></label>' +
             '<select id="f-marketer" class="select" aria-label="' + esc(t("col.marketer")) + '">' + optionList(marketerOptions(tasks, true, user), f.marketer, t("filter.allMarketers")) + "</select>" +
-            '<select id="f-assignee" class="select" aria-label="' + esc(t("col.websiteAssignee")) + '">' + optionList(assignees, f.assignee, t("filter.allAssignees")) + "</select>" +
+            '<select id="f-assignee" class="select" aria-label="' + esc(t("col.websiteAssignee")) + '">' + assigneeOptionsHtml(assignees, f.assignee) + "</select>" +
             '<select id="f-status" class="select" aria-label="' + esc(t("col.status")) + '">' + (isWeb ? websiteFilterOptions(tasks, f.status) : statusOptions(tasks, f.status, [{ value: "__active", label: t("filter.activeOnly") }, { value: "__dev", label: t("filter.underDev") }, { value: "__archived", label: t("filter.archivedWebsites") }], t("filter.allStatuses"))) + "</select>" +
             (isWeb ? '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '"><button type="button" class="seg-btn" data-market-filter="">' + esc(t("filter.allMarkets")) + '</button><button type="button" class="seg-btn" data-market-filter="MY">MY</button><button type="button" class="seg-btn" data-market-filter="SG">SG</button></div>' : "") +
             '<button type="button" class="btn btn-secondary btn-sm" id="f-adv" aria-expanded="' + (advancedOpen ? "true" : "false") + '" aria-controls="f-advanced">' + U.icon("sliders", "icon-sm") + "<span>" + esc(t("filter.advanced")) + '</span><span class="count-pill" id="f-adv-count"' + (advancedCount() ? "" : " hidden") + ">" + advancedCount() + "</span></button>" +
@@ -676,13 +838,56 @@
         drawCompareBar();
         if (queue) queue.resume();
       }
+      /* New data can bring a new person: rebuild the list in place and keep the selection (never while it is open). */
+      function refreshAssignees() {
+        var sel = root.querySelector("#f-assignee");
+        if (!sel || document.activeElement === sel) return;
+        var html = assigneeOptionsHtml(assigneeOptions(FH.data.getTasks()), f.assignee);
+        if (sel._html === html) return;
+        sel._html = html; sel.innerHTML = html; sel.value = f.assignee || "";
+      }
+      /* 2.6.3: edit status, marketers or website assignees straight in the list; the row keeps its old value until ClickUp confirms. */
+      function quickEditSave(anchor, taskId, key, values, opts) {
+        var task = FH.data.getTaskById(taskId); if (!task) return;
+        var spec = M.pickerSpec(task, key, opts) || { selected: [] };
+        var a = (spec.selected || []).map(String).sort(), b = (values || []).map(String).sort();
+        if (JSON.stringify(a) === JSON.stringify(b)) return;
+        var value = M.pickerValue(task, key, values, opts);
+        var before = U.statusKey(task.status), after = U.statusKey(key === "status" ? value : task.status);
+        if (Boolean((key === "status" || key === "my_link" || key === "sg_link") && (before === "RUNNING" || after === "RUNNING")) && !window.confirm(t("ed.publicConfirm"))) return;
+        var base = {}; base[key] = key === "marketerIds" ? (task.marketers || []).filter(function (m) { return m.confirmed !== false; }).map(function (m) { return m.key; }) : key === "website_assignee" ? (task.website_assignees || []).map(function (u) { return String(u.id); }) : key === "status" ? task.status : serverValueFor(task, key);
+        var payload = { taskId: taskId, inline: true, baseValues: base, changes: {}, tzOffset: -new Date().getTimezoneOffset() };
+        payload.changes[key] = value;
+        if (Boolean((key === "status" || key === "my_link" || key === "sg_link") && (before === "RUNNING" || after === "RUNNING"))) payload.confirmPublic = true;
+        anchor.classList.add("is-saving"); anchor.setAttribute("aria-busy", "true");
+        FH.data.updateTask(payload).then(function (res) {
+          anchor.classList.remove("is-saving"); anchor.removeAttribute("aria-busy");
+          if (res && res.task) {
+            if (FH.data.updateTaskDetailCache) FH.data.updateTaskDetailCache(res.task);
+            var cached = FH.data.getTasks ? FH.data.getTasks() : [];
+            for (var i2 = 0; i2 < cached.length; i2 += 1) if (cached[i2].id === res.task.id) { /* snapshot refresh below replaces the row */ break; }
+          }
+          if (res && res.partial) { U.toast(t("ed.partialMsg", { fields: (res.failed || []).map(function (f) { return f.field; }).join(", ") || "—" }), "warn"); }
+          document.dispatchEvent(new CustomEvent("fh:task-written", { detail: { taskId: taskId, created: false, task: res && res.task } }));
+          FH.data.loadSnapshot(true).catch(function () {}); if (FH.data.checkVersion) FH.data.checkVersion();
+        }).catch(function (err) {
+          anchor.classList.remove("is-saving"); anchor.removeAttribute("aria-busy");
+          anchor.classList.add("is-error"); setTimeout(function () { anchor.classList.remove("is-error"); }, 2500);
+          U.toast(err && err.code === "CONFLICT" ? t("ed.conflictMsg") : (err && err.message) || U.errText(err) || t("ed.saveFailed"), "error");
+          FH.data.loadSnapshot(true).catch(function () {});
+        });
+      }
+      function serverValueFor(task, key) {
+        if (key === "my_link" || key === "sg_link") { var mk = task.markets && task.markets[key === "my_link" ? "MY" : "SG"]; return mk ? mk.url || "" : ""; }
+        var v = task[key]; return v === undefined ? null : v;
+      }
       function titleForKind() { return isWeb ? t("page.websites") : t("page.tasks"); }
       /* A read-only administrator sees WHY editing is unavailable (reported by the server), not just missing buttons. */
       function explainReadOnly() {
         if (isWeb || noteHtml || !ctx.user || ctx.user.role !== "admin" || (FH.editor && FH.editor.canEdit(ctx.user))) return;
         FH.data.taskOptions().then(function (o) {
           if (!o || o.canWrite) return;
-          noteHtml = '<div class="note tasks-write-note" id="tasks-write-note">' + U.icon("lock", "icon-sm") + "<span><strong>" + esc(t("writecfg.whyTitle")) + "</strong> " + esc(M.writeReason(o)) + "</span></div>";
+          noteHtml = '<div class="note tasks-write-note" id="tasks-write-note">' + U.icon("lock", "icon-sm") + "<span><strong>" + esc(t("writecfg.whyTitle")) + "</strong> " + esc(M.writeReason(o)) + M.writeHelpHtml(o) + "</span></div>";
           var bar = root.querySelector(".filterbar");
           if (bar && !root.querySelector("#tasks-write-note")) bar.insertAdjacentHTML("beforebegin", noteHtml);
         }).catch(function () {});
@@ -800,6 +1005,18 @@
         if ((b = e.target.closest("[data-view]"))) { if (!isWeb) return; f.view = b.getAttribute("data-view"); f.page = 1; drawResults(); return; }
         if (e.target.closest("#f-adv")) { advancedOpen = !advancedOpen; var adv = root.querySelector("#f-advanced"); adv.hidden = !advancedOpen; root.querySelector("#f-adv").setAttribute("aria-expanded", String(advancedOpen)); return; }
         if (e.target.closest("#new-task-btn")) { if (FH.editor) FH.editor.openCreate(); return; }
+        if ((b = e.target.closest("[data-qe]"))) {
+          e.preventDefault(); e.stopPropagation();
+          var qtask = FH.data.getTaskById(b.getAttribute("data-id"));
+          if (!qtask || !(FH.editor && FH.editor.canEditTask(ctx.user, qtask))) return;
+          var qkey = b.getAttribute("data-qe");
+          FH.data.taskOptions(false, qtask.id).then(function (opts) {
+            if (!opts || !opts.canWrite) { U.toast(M.writeReason(opts), "warn"); return; }
+            var spec = M.pickerSpec(qtask, qkey, opts); if (!spec) return;
+            M.openPicker(b, Object.assign({}, spec, { onApply: function (values) { quickEditSave(b, qtask.id, qkey, values, opts); } }));
+          }).catch(function (err) { U.toast(U.errText(err), "error"); });
+          return;
+        }
         if (e.target.closest("#f-clear") || e.target.closest("[data-clear]")) { clearAll(); return; }
         if ((b = e.target.closest("[data-tbl-export]"))) { exportTable(b.getAttribute("data-tbl-export")); return; }
         if ((b = e.target.closest("[data-copy-url]"))) {
@@ -832,7 +1049,7 @@
       waitForData(root, ctx, titleForKind(), renderFrame);
       explainReadOnly();
       return {
-        onData: function (evt) { if (evt.type === "data" && refs.results && !root.querySelector("#f-q:focus")) { drawResults(); drawCompareBar(); } },
+        onData: function (evt) { if (evt.type === "data" && refs.results) { refreshAssignees(); if (!root.querySelector("#f-q:focus")) { drawResults(); drawCompareBar(); } } },
         onShow: function (params, info) {
           if (params && params.toString && params.toString()) {
             var next = Object.assign({}, defaults);
@@ -1005,13 +1222,14 @@
   }
 
   /* ---------------- task details (2.5.0 structured workspace + intentional in-page edit mode) ---------------- */
-  function mountTaskDetails(root, ctx) {
+  function mountTaskDetails(root, ctx, inst) {
+    var mod = inst || {}, inModal = Boolean(mod.modal);
     var id = U.cleanId(ctx.params.get("id") || "");
     var st = {
       task: FH.data.getTaskById(id), detail: null, activity: [], market: "", error: null, showAll: false,
       editing: false, options: null, draft: null, initial: null, saving: false,
       saveMsg: null, fieldErrors: {}, conflicts: null, retryOnlyFields: null,
-      inlineKey: null, inlineValue: null, inlineOriginal: null, inlineSaving: false, inlineError: null, addFieldOpen: false
+      inlineKey: null, inlineValue: null, inlineOriginal: null, inlineSaving: {}, inlineStatuses: Object.create(null), inlineStatus: null, inlineError: null, addFieldOpen: false, reloadPending: false, savedTimers: Object.create(null), alive: true, saveSeq: Object.create(null), unsavedPrompt: null, comments: null, commentsOpen: false, commentsLoading: false, commentDraft: "", commentSaving: false, commentError: null
     };
     var E = FH.eligibility;
     var wantEdit = ctx.params.get("edit") === "1";      // "Edit Details" links open this page directly in edit mode
@@ -1096,139 +1314,230 @@
       var v = task[key];
       return v === null || v === undefined ? "" : (Array.isArray(v) ? v : String(v));
     }
+    /* ---- 2.6.3 inline field editing: click the value itself; no separate Edit Mode is needed ---- */
+    function fieldDef(key) { return (st.options && st.options.fields && st.options.fields[key]) || null; }
+    function inlineMode(key) {
+      var def = fieldDef(key), type = def ? String(def.type || "").toLowerCase() : "";
+      if (key === "status" || key === "priority" || key === "marketerIds" || key === "website_assignee" || key === "tags") return "picker";
+      if (type === "users" || type === "drop_down" || type === "select" || type === "labels") return "picker";
+      if (type === "checkbox" || key === "html_order_form" || key === "pixel_order_form" || key === "request_sample") return "toggle";
+      if (type === "long_text" || type === "textarea" || key === "description" || key === "remarks" || key === "content_brief") return "area";
+      return "text";
+    }
+    function inlineBusy(key) { return Boolean(st.inlineSaving && st.inlineSaving[key]); }
+    function inlineDateKey(key) { var d = fieldDef(key), ty = d ? String(d.type || "").toLowerCase() : ""; return ty === "date" || key === "start_date" || key === "due_date"; }
+    function inlineNumberKey(key) { var d = fieldDef(key), ty = d ? String(d.type || "").toLowerCase() : ""; return ty === "number" || ty === "currency" || key === "total_variants"; }
     function inlineControlHtml(key, val) {
-      var def = st.options && st.options.fields && st.options.fields[key];
-      var type = def ? String(def.type || "text").toLowerCase() : "text";
-      if (key === "status") {
-        return '<select class="select" id="fh-inline-input" data-inline-input="' + esc(key) + '">' + (st.options.statuses || []).map(function (s) {
-          return '<option value="' + esc(s.status) + '"' + (U.statusKey(s.status) === U.statusKey(val) ? " selected" : "") + ">" + esc(s.status) + "</option>";
-        }).join("") + "</select>";
-      }
-      if (key === "priority") {
-        return '<select class="select" id="fh-inline-input" data-inline-input="' + esc(key) + '"><option value="">—</option><option value="1"' + (String(val) === "1" ? " selected" : "") + '>Urgent</option><option value="2"' + (String(val) === "2" ? " selected" : "") + '>High</option><option value="3"' + (String(val) === "3" ? " selected" : "") + '>Normal</option><option value="4"' + (String(val) === "4" ? " selected" : "") + '>Low</option></select>';
-      }
-      if (key === "start_date" || key === "due_date" || type === "date") {
-        return '<input class="input" type="date" id="fh-inline-input" data-inline-input="' + esc(key) + '" value="' + esc(val || "") + '">';
-      }
-      if (key === "marketerIds") {
-        var active = Array.isArray(val) ? val : [];
-        return '<div class="ed-checks">' + (st.options.marketers || []).map(function (m) {
-          return '<label class="ed-check"><input type="checkbox" data-inline-multi="' + esc(key) + '" value="' + esc(m.key) + '"' + (active.indexOf(m.key) >= 0 ? " checked" : "") + '><span>' + esc(m.name) + "</span></label>";
-        }).join("") + "</div>";
-      }
-      if (key === "website_assignee" || type === "users") return peopleChecks(key, Array.isArray(val) ? val : [], "data-inline-multi");
-      if (type === "drop_down" || type === "select") {
-        var chosen = FH.editor && FH.editor.optionValue ? FH.editor.optionValue(def && def.options, val) : "";
-        return '<select class="select" id="fh-inline-input" data-inline-input="' + esc(key) + '"><option value="">—</option>' + ((def && def.options) || []).map(function (o) {
-          return '<option value="' + esc(o.id) + '"' + (String(o.id) === chosen ? " selected" : "") + ">" + esc(o.name) + "</option>";
-        }).join("") + "</select>";
-      }
-      if (type === "checkbox") {
-        return '<label class="ed-check"><input type="checkbox" id="fh-inline-input" data-inline-input="' + esc(key) + '"' + (val === true ? " checked" : "") + '><span>' + esc((def && def.name) || key) + "</span></label>";
-      }
-      if (type === "labels" || key === "tags") {
-        var cur = Array.isArray(val) ? val : (val ? String(val).split(",").map(function (x) { return x.trim(); }) : []);
-        if (key === "tags") return '<input class="input" type="text" id="fh-inline-input" data-inline-input="tags" placeholder="tag1, tag2" value="' + esc(cur.join(", ")) + '">';
-        return '<div class="ed-checks">' + ((def && def.options) || []).map(function (o) {
-          return '<label class="ed-check"><input type="checkbox" data-inline-multi="' + esc(key) + '" value="' + esc(o.id) + '"' + (cur.indexOf(o.name) >= 0 || cur.indexOf(o.id) >= 0 ? " checked" : "") + '><span>' + esc(o.name) + "</span></label>";
-        }).join("") + "</div>";
-      }
-      if (type === "number" || type === "currency") {
-        return '<input class="input" type="number" step="' + (type === "currency" ? "0.01" : "any") + '" id="fh-inline-input" data-inline-input="' + esc(key) + '" value="' + esc(val === 0 || val ? String(val) : "") + '">';
-      }
-      if (type === "long_text" || key === "description" || key === "remarks" || key === "product_cost" || key === "content_brief") {
-        return '<textarea class="textarea" id="fh-inline-input" data-inline-input="' + esc(key) + '" rows="3">' + esc(val || "") + '</textarea>';
-      }
-      var itype = type === "email" ? "email" : type === "phone" ? "tel" : (type === "url" || /_link$/.test(key) || key === "tiktok_link" || key === "shopee_link") ? "url" : "text";
-      return '<input class="input" type="' + itype + '" id="fh-inline-input" data-inline-input="' + esc(key) + '" value="' + esc(val === 0 || val ? String(val) : "") + '">';
+      var def = fieldDef(key), type = def ? String(def.type || "").toLowerCase() : "";
+      var common = ' id="fh-inline-input" data-inline-input="' + esc(key) + '" aria-label="' + esc((def && def.name) || t("field." + key) || key) + '"';
+      if (inlineMode(key) === "area") return '<textarea class="textarea td-inline-area"' + common + ' rows="' + (key === "description" || key === "remarks" ? 6 : 4) + '" maxlength="' + (key === "remarks" ? 4000 : key === "content_brief" ? 1500 : 6000) + '">' + esc(val === null || val === undefined ? "" : String(val)) + "</textarea>";
+      if (inlineNumberKey(key)) return '<input class="input" type="number" step="' + (type === "currency" ? "0.01" : "any") + '"' + common + ' value="' + esc(val === 0 || val ? String(val) : "") + '">';
+      if (inlineDateKey(key)) return '<input class="input" type="date"' + common + ' value="' + esc(val || "") + '">';
+      var itype = (type === "url" || /_link$/.test(key)) ? "url" : type === "email" ? "email" : type === "phone" ? "tel" : "text";
+      return '<input class="input" type="' + itype + '"' + common + (itype === "url" ? ' inputmode="url" placeholder="https://…"' : "") + ' maxlength="' + (key === "name" ? 240 : key === "sku" ? 120 : 2000) + '" value="' + esc(val === 0 || val ? String(val) : "") + '">';
+    }
+    function statusOfKey(key) { return (st.inlineStatuses && st.inlineStatuses[key]) || null; }
+    function setKeyStatus(key, obj) {
+      if (!st.inlineStatuses) st.inlineStatuses = Object.create(null);
+      if (obj) st.inlineStatuses[key] = obj; else delete st.inlineStatuses[key];
+      st.inlineStatus = obj || null;
+    }
+    function hasInlineDraft() {
+      if (!st.inlineKey || inlineMode(st.inlineKey) === "picker") return false;
+      return JSON.stringify(readInlineValue(st.inlineKey)) !== JSON.stringify(st.inlineOriginal);
+    }
+    function inlineFeedbackHtml(key) {
+      var f = statusOfKey(key);
+      if (!f) return "";
+      if (f.state === "saving") return '<span class="td-inline-fb is-saving" role="status">' + esc(t("inline.saving")) + "</span>";
+      if (f.state === "saved") return '<span class="td-inline-fb is-saved" role="status">' + U.icon("checkCircle", "icon-xs") + esc(t("inline.saved")) + "</span>";
+      if (f.state === "retry") return '<span class="td-inline-fb">' + U.icon("alert", "icon-xs") + esc(t("inline.failed")) + "</span>" + (f.message ? '<span class="td-inline-fb-msg">' + esc(f.message) + "</span>" : "") + '<button type="button" class="btn btn-xs btn-secondary" data-inline-retry="' + esc(key) + '"' + (inlineBusy(key) ? " disabled" : "") + ">" + esc(t("common.retry")) + "</button>";
+      return '<span class="td-inline-fb">' + U.icon("alert", "icon-xs") + esc(t("inline.failed")) + "</span>" + (f.message ? '<span class="td-inline-fb-msg">' + esc(f.message) + "</span>" : "") + (f.reload ? '<button type="button" class="btn btn-xs btn-secondary" data-inline-reload="' + esc(key) + '">' + esc(t("inline.reload")) + "</button>" : '<button type="button" class="btn btn-xs btn-secondary" data-inline-retry="' + esc(key) + '"' + (inlineBusy(key) ? " disabled" : "") + ">" + esc(t("common.retry")) + "</button>");
+    }
+    function inlineActionsHtml(key) {
+      var busy = inlineBusy(key), area = inlineMode(key) === "area";
+      return '<div class="td-inline-actions"><button type="button" class="btn btn-xs btn-primary" data-inline-save="1"' + (busy ? " disabled" : "") + ">" + esc(busy ? t("inline.saving") : t("common.save")) + '</button><button type="button" class="btn btn-xs btn-ghost" data-inline-cancel="1"' + (busy ? " disabled" : "") + ">" + esc(t("common.cancel")) + '</button><span class="t-meta">' + esc(t(area ? "inline.keyHintArea" : "inline.keyHint")) + "</span>" + inlineFeedbackHtml(key) + "</div>";
+    }
+    function inlineEditorHtml(key) {
+      return '<div class="td-inline-form">' + inlineControlHtml(key, st.inlineValue) + inlineActionsHtml(key) + "</div>";
     }
     function readInlineValue(key) {
-      var box = root.querySelector(".td-field.is-inline-editing");
+      var box = root.querySelector(".td-inline-form");
       if (!box) return st.inlineValue;
-      if (key === "marketerIds" || isPeople(key) || (st.options && st.options.fields && st.options.fields[key] && st.options.fields[key].type === "labels")) {
-        var arr = [];
-        box.querySelectorAll("[data-inline-multi]:checked").forEach(function (el) { arr.push(el.value); });
-        return arr;
-      }
+      if (st.inlineKey !== key) return st.inlineValue;
       var ctrl = box.querySelector("[data-inline-input]");
-      if (!ctrl) return st.inlineValue;
-      if (ctrl.type === "checkbox") return Boolean(ctrl.checked);
-      if (ctrl.type === "number") return ctrl.value === "" ? null : Number(ctrl.value);
-      return ctrl.value;
+      return ctrl ? ctrl.value : st.inlineValue;
     }
-    function startInline(key) {
-      if (!canInline(key) || st.inlineSaving) return;
+    function inlineFocus() { var c = root.querySelector(".td-inline-form [data-inline-input]"); if (c) { try { c.focus(); } catch (e) {} } }
+    function openInlineConfirmed(key, anchor) {
       var task = st.detail || st.task;
+      if (!task || !canInline(key) || inlineBusy(key)) return;
+      var mode = inlineMode(key);
+      st.unsavedPrompt = null;
+      if (mode === "picker") { openInlinePicker(key, anchor, task); return; }
+      if (mode === "toggle") { toggleInline(key, task); return; }
       st.inlineOriginal = inlineValueFor(task, key);
       st.inlineValue = JSON.parse(JSON.stringify(st.inlineOriginal));
       st.inlineKey = key; st.inlineError = null; st.addFieldOpen = false;
-      render();
-      var first = root.querySelector("#fh-inline-input, [data-inline-multi]"); if (first) first.focus();
+      render(); inlineFocus();
+      if (mode === "text") { var inp = root.querySelector("#fh-inline-input"); if (inp && inp.select) inp.select(); }
     }
-    function cancelInline() { st.inlineKey = null; st.inlineValue = null; st.inlineOriginal = null; st.inlineError = null; render(); }
-    async function saveInline() {
-      if (!st.inlineKey || st.inlineSaving) return;
+    /* 2.6.4: never silently discard unsaved edits when switching to another field. */
+    function startInline(key, anchor) {
+      var task = st.detail || st.task;
+      if (!task || !canInline(key) || inlineBusy(key)) return;
+      if (st.inlineKey && st.inlineKey !== key && hasInlineDraft()) {
+        st.inlineValue = readInlineValue(st.inlineKey);
+        st.unsavedPrompt = { nextKey: key, activeKey: st.inlineKey };
+        render();
+        return;
+      }
+      openInlineConfirmed(key, anchor);
+    }
+    function cancelInline(force) {
+      if (!st.inlineKey) return false;
       var key = st.inlineKey;
-      var nextVal = readInlineValue(key);
-      var origKey = JSON.stringify(st.inlineOriginal), nextKey = JSON.stringify(nextVal);
-      if (origKey === nextKey) { cancelInline(); return; }
-      var touchesPublic = Boolean((key === "status" || key === "my_link" || key === "sg_link") && (U.statusKey((st.detail || st.task).status) === "RUNNING" || U.statusKey(key === "status" ? nextVal : (st.detail || st.task).status) === "RUNNING"));
-      if (touchesPublic && !window.confirm(t("ed.publicConfirm"))) return;
-      st.inlineSaving = true; st.inlineError = null; render();
-      var payload = { taskId: id, inline: true, baseValues: baseFor(st.detail || st.task, [key]), changes: {}, tzOffset: -new Date().getTimezoneOffset() };
-      payload.changes[key] = key === "start_date" || key === "due_date" || (st.options && st.options.fields && st.options.fields[key] && st.options.fields[key].type === "date") ? (nextVal && FH.editor.dateMs(nextVal)) || null : nextVal;
-      if (touchesPublic) payload.confirmPublic = true;
+      if (!force && hasInlineDraft() && !window.confirm(t("ed.discardConfirm"))) return false;
+      st.inlineKey = null; st.inlineValue = null; st.inlineOriginal = null; st.inlineError = null; st.unsavedPrompt = null;
+      if (statusOfKey(key) && statusOfKey(key).state !== "saving") setKeyStatus(key, null);
+      render();
+      if (st.reloadPending && !Object.keys(st.inlineSaving).length) { st.reloadPending = false; loadDetail(true); }
+      return true;
+    }
+    function openInlinePicker(key, anchor, task) {
+      var spec = M.pickerSpec(task, key, st.options);
+      if (!spec) return;
+      var field = root.querySelector('.td-field[data-key="' + key + '"]') || anchor || root;
+      M.openPicker(field, Object.assign({}, spec, { onApply: function (values) { applyPickerValue(key, values); } }));
+    }
+    function applyPickerValue(key, values) {
+      var task = st.detail || st.task, spec = M.pickerSpec(task, key, st.options) || { selected: [] };
+      var a = (spec.selected || []).map(String).sort(), b = (values || []).map(String).sort();
+      if (JSON.stringify(a) === JSON.stringify(b)) return;
+      commitInline(key, M.pickerValue(task, key, values, st.options), { keepEditor: false });
+    }
+    function toggleInline(key, task) { commitInline(key, !inlineValueFor(task, key), { keepEditor: false }); }
+    function touchesPublished(key, value) {
+      var task = st.detail || st.task, before = U.statusKey(task.status), after = U.statusKey(key === "status" ? value : task.status);
+      return Boolean((key === "status" || key === "my_link" || key === "sg_link") && (before === "RUNNING" || after === "RUNNING"));
+    }
+    function decorateField(key) {
+      var box = root.querySelector('.td-field[data-key="' + key + '"], .td-inline-head[data-key="' + key + '"], .td-name[data-key="' + key + '"], .status-pick[data-key="' + key + '"]');
+      if (!box) return;
+      var f = statusOfKey(key), busy = inlineBusy(key);
+      box.classList.toggle("is-saving", Boolean(busy || (f && f.state === "saving")));
+      box.classList.toggle("is-saved", Boolean(f && f.state === "saved"));
+      box.classList.toggle("is-field-error", Boolean(f && (f.state === "retry" || f.state === "error")));
+      var fb = box.querySelector(".td-field-fb");
+      if (fb) fb.innerHTML = inlineFeedbackHtml(key);
+    }
+    /* One field, one request. 2.6.4: preserves exact intended retry payload & conflict baseline,
+       guards against stale/destroyed responses, and never clobbers a different active editor. */
+    async function commitInline(key, value, opts2) {
+      opts2 = opts2 || {};
+      var task = st.detail || st.task;
+      if (!task || !canInline(key) || inlineBusy(key)) return false;
+      var base = opts2.base || {};
+      if (!opts2.base) base[key] = serverValue(task, key);
+      var confirmPublic = Boolean(opts2.confirmPublic || touchesPublished(key, value));
+      if (!opts2.confirmPublic && confirmPublic && !window.confirm(t("ed.publicConfirm"))) return false;
+      var seq = (st.saveSeq[key] = (st.saveSeq[key] || 0) + 1);
+      var attempt = { key: key, value: JSON.parse(JSON.stringify(value)), base: JSON.parse(JSON.stringify(base)), keepEditor: Boolean(opts2.keepEditor), confirmPublic: confirmPublic, taskId: id };
+      st.inlineSaving[key] = true;
+      setKeyStatus(key, { key: key, state: "saving", message: "", retry: attempt });
+      decorateField(key);
+      if (opts2.keepEditor && st.inlineKey === key) {
+        var fee = root.querySelector(".td-inline-actions");
+        if (fee) fee.innerHTML = inlineActionsHtml(key).replace(/^<div class="td-inline-actions">|<\/div>$/g, "");
+      }
+      var payload = { taskId: id, inline: true, baseValues: base, changes: {}, tzOffset: -new Date().getTimezoneOffset() };
+      payload.changes[key] = value;
+      if (confirmPublic) payload.confirmPublic = true;
+      var otherEditorActive = function () { return Boolean(st.inlineKey && st.inlineKey !== key && hasInlineDraft()); };
       try {
         var res = await FH.data.updateTask(payload);
-        st.inlineSaving = false;
-        if (res && res.task) {
-          st.detail = res.task; st.task = res.task; st.market = st.market || P.defaultMarket(res.task, "MY");
-          if (FH.data.updateTaskDetailCache) FH.data.updateTaskDetailCache(res.task);
-        }
+        if (!st.alive || st.saveSeq[key] !== seq) return false;
+        delete st.inlineSaving[key];
+        if (res && res.task) { st.detail = res.task; st.task = res.task; st.market = st.market || P.defaultMarket(res.task, "MY"); if (FH.data.updateTaskDetailCache) FH.data.updateTaskDetailCache(res.task); }
         if (res && res.partial) {
-          st.inlineError = ((res.failed || []).map(function (f) { return f.field + ": " + (f.error || f.code); }).join("; ") || t("ed.saveFailed"));
-          render();
-          return;
+          var msg = ((res.failed || []).map(function (f) { return f.field + ": " + (f.error || f.code); }).join("; ") || t("ed.saveFailed"));
+          setKeyStatus(key, { key: key, state: "retry", message: msg, retry: attempt });
+          if (otherEditorActive()) decorateField(key); else render();
+          return false;
         }
-        st.inlineKey = null; st.inlineValue = null; st.inlineOriginal = null; st.conflicts = null;
-        U.toast(t("ed.savedToast"), "ok");
-        render();
-        setTimeout(function () { FH.data.loadSnapshot(true).catch(function () {}); if (FH.data.checkVersion) FH.data.checkVersion(); }, 600);
+        if (opts2.keepEditor && st.inlineKey === key) { st.inlineKey = null; st.inlineValue = null; st.inlineOriginal = null; }
+        setKeyStatus(key, { key: key, state: "saved", message: "", retry: null });
+        if (otherEditorActive()) { st.reloadPending = true; decorateField(key); } else render();
+        clearTimeout(st.savedTimers[key]);
+        st.savedTimers[key] = setTimeout(function () {
+          if (!st.alive) return;
+          var cur = statusOfKey(key);
+          if (cur && cur.state === "saved") { setKeyStatus(key, null); decorateField(key); }
+        }, 1800);
+        setTimeout(function () { FH.data.loadSnapshot(true).catch(function () {}); if (FH.data.checkVersion) FH.data.checkVersion(); }, 500);
+        document.dispatchEvent(new CustomEvent("fh:task-written", { detail: { taskId: id, created: false, task: res && res.task } }));
+        return true;
       } catch (err) {
-        st.inlineSaving = false;
-        if (err && err.code === "CONFIRM_REQUIRED") { st.inlineError = t("ed.publicConfirm"); render(); return; }
+        if (!st.alive || st.saveSeq[key] !== seq) return false;
+        delete st.inlineSaving[key];
         if (err && err.code === "CONFLICT") {
-          st.conflicts = err.body && err.body.conflicts ? err.body.conflicts : [];
-          st.inlineKey = null; st.inlineSaving = false; render(); return;
+          setKeyStatus(key, { key: key, state: "error", message: (err.message || t("ed.conflictMsg")) + " — " + t("inline.reloadHint"), reload: true, retry: null });
+          if (otherEditorActive()) decorateField(key); else render();
+          return false;
         }
-        st.inlineError = err && err.message ? err.message : U.errText(err);
-        render(); // Keeps inline editor and attempted value open for correction.
+        setKeyStatus(key, { key: key, state: "retry", message: err && err.message ? err.message : U.errText(err), retry: attempt });
+        if (otherEditorActive()) decorateField(key); else { render(); if (opts2.keepEditor && st.inlineKey === key) inlineFocus(); }
+        return false;
+      }
+    }
+    async function saveInline() {
+      if (!st.inlineKey || inlineBusy(st.inlineKey)) return false;
+      var key = st.inlineKey, raw = readInlineValue(key);
+      if (key === "name" && !String(raw || "").trim()) { setKeyStatus(key, { key: key, state: "retry", message: t("inline.nameRequired"), retry: null }); render(); inlineFocus(); return false; }
+      var value = inlineDateKey(key) ? (raw ? ((FH.editor.dateMs ? FH.editor.dateMs(raw) : Date.parse(raw)) || null) : null) : inlineNumberKey(key) ? (raw === "" || raw === null || raw === undefined ? null : Number(raw)) : raw;
+      if (JSON.stringify(value) === JSON.stringify(st.inlineOriginal)) { cancelInline(true); return true; }
+      st.inlineValue = raw;
+      return await commitInline(key, value, { keepEditor: true });
+    }
+    /* 2.6.4: Retry ALWAYS sends the exact intended value & original conflict baseline — never the old server value. */
+    function retryInline(targetKey) {
+      var key = targetKey || (st.inlineStatus && st.inlineStatus.key);
+      if (!key) return;
+      if (st.inlineKey === key && inlineMode(key) !== "picker") { saveInline(); return; }
+      var f = statusOfKey(key);
+      if (f && f.retry) {
+        commitInline(key, f.retry.value, { base: f.retry.base, keepEditor: f.retry.keepEditor, confirmPublic: f.retry.confirmPublic });
       }
     }
     function row(label, valueHtml, filled, opts) {
       opts = opts || {};
-      if (!filled && !st.showAll && st.inlineKey !== opts.key) return "";
-      var iconName = opts.icon || null;
-      var key = opts.key || null;
+      var iconName = opts.icon || null, key = opts.key || null;
       var editable = Boolean(key && canInline(key));
+      if (!filled && !st.showAll && st.inlineKey !== key && !editable) return "";
       var isOpen = Boolean(key && st.inlineKey === key);
-      var cls = "td-field " + (filled ? "is-filled" : "is-empty") + (opts.span ? " span-2" : "") + (editable ? " is-writable" : "") + (isOpen ? " is-inline-editing" : "");
+      var kf = key ? statusOfKey(key) : null;
+      var cls = "td-field " + (filled ? "is-filled" : "is-empty") + (opts.span ? " span-2" : "") + (editable ? " is-writable" : "") + (isOpen ? " is-inline-editing" : "") + (inlineBusy(key) ? " is-saving" : "") + (kf ? " is-status-" + kf.state : "");
       var content = "";
-      if (isOpen) {
-        content = '<div class="td-inline-form">' + inlineControlHtml(key, st.inlineValue) + (st.inlineError ? '<div class="td-field-err">' + esc(st.inlineError) + "</div>" : "") +
-          '<div class="row-xs row-wrap"><button type="button" class="btn btn-xs btn-primary" data-inline-save' + (st.inlineSaving ? " disabled" : "") + ">" + (st.inlineSaving ? esc(t("ed.saving")) : esc(t("common.save"))) + '</button><button type="button" class="btn btn-xs btn-secondary" data-inline-cancel' + (st.inlineSaving ? " disabled" : "") + ">" + esc(t("common.cancel")) + "</button></div></div>";
-      } else {
+      if (isOpen) content = inlineEditorHtml(key);
+      else {
         var emptyText = key === "marketerIds" || key === "website_assignee" ? t("common.unassigned") : key === "my_link" || key === "sg_link" ? t("td.noLink") : t("common.notSet");
         content = (filled ? valueHtml : '<span class="t-muted td-empty-hint">' + esc(emptyText) + (editable ? " · " + esc(t("td.clickToAdd")) : "") + "</span>") +
-          (editable ? '<button type="button" class="td-inline-btn" data-inline-open="' + esc(key) + '" title="' + esc(t("ed.inlineEdit")) + '" aria-label="' + esc(t("ed.inlineEdit") + " " + label) + '">' + U.icon("edit", "icon-xs") + "</button>" : "");
+          (editable ? '<button type="button" class="td-inline-btn" data-inline-open="' + esc(key) + '" title="' + esc(t("ed.inlineEdit")) + '" aria-label="' + esc(t("ed.inlineEdit") + " " + label) + '">' + U.icon("edit", "icon-xs") + "</button>" : "") +
+          (key ? '<span class="td-field-fb">' + inlineFeedbackHtml(key) + "</span>" : "");
       }
-      return '<div class="' + cls + '"><dt>' + (iconName ? U.icon(iconName, "icon-xs") : "") + esc(label) + "</dt><dd>" + content + "</dd></div>";
+      return '<div class="' + cls + '"' + (key ? ' data-key="' + esc(key) + '"' : "") + (editable && !isOpen ? ' data-inline-open="' + esc(key) + '"' : "") + "><dt>" + (iconName ? U.icon(iconName, "icon-xs") : "") + esc(label) + "</dt><dd>" + content + "</dd></div>";
     }
     function section(title, body, iconName) {
       if (!body) return "";
       return '<section class="panel td-panel"><div class="panel-head"><h3>' + (iconName ? U.icon(iconName, "icon-sm") : "") + esc(title) + '</h3></div><dl class="td-fields">' + body + "</dl></section>";
     }
     function pending() { return '<span class="skeleton skeleton-text"></span>'; }
+    function editableUrlHtml(key, href, display) {
+      if (!hasValue(href)) return "";
+      var safe = U.safeUrl(href) || href;
+      if (canInline(key)) return '<span class="url-edit-row"><span class="link url-val break" data-inline-open="' + esc(key) + '" title="' + esc(t("inline.clickToEditUrl")) + '">' + esc(display || href) + '</span><a class="icon-btn icon-btn-xs url-ext" href="' + esc(safe) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(t("product.openWebsite")) + '">' + U.icon("external", "icon-xs") + "</a></span>";
+      return '<a class="link break" href="' + esc(safe) + '" target="_blank" rel="noopener noreferrer">' + esc(display || href) + "</a>";
+    }
     function linkRow(label, href, display, iconName) {
       if (!hasValue(href)) return "";
       return row(label, '<a class="link break" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(display || href) + "</a>", true, { icon: iconName || "link", span: true });
@@ -1243,7 +1552,9 @@
         '<button type="button" class="icon-btn icon-btn-xs" data-copy-url="' + esc(ext) + '" title="' + esc(t("common.copy")) + '" aria-label="' + esc(t("common.copy")) + '">' + U.icon("copy", "icon-xs") + "</button>" +
         (pv ? '<a class="btn btn-xs btn-primary" href="' + esc(M.previewHref(task.id, pv)) + '">' + U.icon("eye", "icon-xs") + "<span>" + esc(t("nav.preview")) + "</span></a>" : "") +
         (canHero && x.verify.status !== "https_original" ? '<button type="button" class="btn btn-xs btn-ghost" data-verify="' + m + '">' + esc(t("admin.verifyNow")) + "</button>" : "") + "</div>";
-      return '<div class="td-site"><div class="row-between"><strong>' + esc(t("market." + m)) + "</strong>" + P.healthBadge(x) + '</div><a class="t-mono site-url break" href="' + esc(ext) + '" target="_blank" rel="noopener noreferrer">' + esc(x.url) + "</a>" + (P.healthDetail(x) ? '<span class="t-meta">' + esc(P.healthDetail(x)) + "</span>" : "") + buttons + "</div>";
+      var urlKey = m === "SG" ? "sg_link" : "my_link";
+      var urlNode = canInline(urlKey) ? '<span class="url-edit-row"><span class="t-mono site-url url-val break" data-inline-open="' + urlKey + '" title="' + esc(t("inline.clickToEditUrl")) + '">' + esc(x.url) + '</span><a class="icon-btn icon-btn-xs url-ext" href="' + esc(ext) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t("product.openWebsite")) + '" aria-label="' + esc(t("product.openWebsite")) + '">' + U.icon("external", "icon-xs") + "</a></span>" : '<a class="t-mono site-url break" href="' + esc(ext) + '" target="_blank" rel="noopener noreferrer">' + esc(x.url) + "</a>";
+      return '<div class="td-site"><div class="row-between"><strong>' + esc(t("market." + m)) + "</strong>" + P.healthBadge(x) + "</div>" + urlNode + (P.healthDetail(x) ? '<span class="t-meta">' + esc(P.healthDetail(x)) + "</span>" : "") + buttons + "</div>";
     }
 
     /* ---- In-page edit mode helpers ---- */
@@ -1461,12 +1772,44 @@
         "</div></div>" + renderConflictBox();
     }
 
+    function loadComments() {
+      if (st.commentsLoading || !FH.data.taskComments) return;
+      st.commentsLoading = true;
+      FH.data.taskComments(id).then(function (res) {
+        if (!st.alive) return;
+        st.commentsLoading = false;
+        st.comments = res || { supported: false, comments: [] };
+        if (st.commentsOpen && !st.inlineKey) render();
+      }).catch(function (err) {
+        if (!st.alive) return;
+        st.commentsLoading = false;
+        st.comments = { supported: false, reason: (err && err.code) || "COMMENTS_UNAVAILABLE", comments: [] };
+        if (st.commentsOpen && !st.inlineKey) render();
+      });
+    }
     function renderActivitySection() {
-      if (!st.activity || !st.activity.length) return "";
-      return '<section class="panel td-panel"><div class="panel-head"><h3>' + U.icon("clock", "icon-sm") + esc(t("audit.title")) + '</h3><span class="count-pill">' + st.activity.length + '</span></div><div class="panel-body"><ul class="list">' + st.activity.slice(0, 8).map(function (ev) {
-        var ch = (ev.changes || []).slice(0, 3).map(function (c) { return esc(c.field) + (c.newValue !== null && c.newValue !== undefined ? " → " + esc(String(c.newValue).slice(0, 40)) : ""); }).join(", ");
-        return '<li class="list-item"><span class="min-w-0"><strong>' + esc(ev.actor && ev.actor.name || "Employee") + '</strong> <span class="t-meta">' + esc(ev.kind || "updated") + (ch ? " · " + ch : "") + '</span></span><span class="t-meta">' + esc(U.relativeTime(ev.at)) + "</span></li>";
-      }).join("") + "</ul></div></section>";
+      var actCount = (st.activity || []).length;
+      var cmCount = st.comments && Array.isArray(st.comments.comments) ? st.comments.comments.length : 0;
+      var body = "";
+      if (st.commentsOpen) {
+        var actHtml = actCount ? '<div class="td-subsec"><h4>' + esc(t("audit.title")) + '</h4><ul class="list">' + st.activity.slice(0, 12).map(function (ev) {
+          var ch = (ev.changes || []).slice(0, 3).map(function (c) { return esc(c.field) + (c.newValue !== null && c.newValue !== undefined ? " → " + esc(String(c.newValue).slice(0, 40)) : ""); }).join(", ");
+          return '<li class="list-item"><span class="min-w-0"><strong>' + esc(ev.actor && ev.actor.name || "Employee") + '</strong> <span class="t-meta">' + esc(ev.kind || "updated") + (ch ? " · " + ch : "") + '</span></span><span class="t-meta">' + esc(U.relativeTime(ev.at)) + "</span></li>";
+        }).join("") + "</ul></div>" : '<p class="t-meta">' + esc(t("common.noData")) + "</p>";
+        var cmHtml = "";
+        if (st.commentsLoading) cmHtml = '<p class="t-meta">' + esc(t("common.loading")) + "</p>";
+        else if (st.comments && st.comments.supported) {
+          var listHtml = cmCount ? '<ul class="list td-comments-list">' + st.comments.comments.map(function (cm) {
+            return '<li class="list-item"><span class="min-w-0"><strong>' + esc(cm.author) + '</strong><span class="td-cm-text">' + esc(cm.text) + '</span></span><span class="t-meta">' + esc(cm.at ? U.relativeTime(cm.at) : "") + "</span></li>";
+          }).join("") + "</ul>" : '<p class="t-meta">' + esc(t("cm.empty")) + "</p>";
+          var formHtml = st.comments.canPost ? '<div class="td-cm-form"><textarea class="textarea" id="td-cm-input" rows="2" maxlength="2000" placeholder="' + esc(t("cm.placeholder")) + '">' + esc(st.commentDraft || "") + '</textarea>' + (st.commentError ? '<div class="td-field-err">' + esc(st.commentError) + "</div>" : "") + '<div class="row-xs"><button type="button" class="btn btn-xs btn-primary" id="td-cm-post"' + (st.commentSaving ? " disabled" : "") + ">" + esc(st.commentSaving ? t("inline.saving") : t("cm.post")) + '</button><span class="t-meta">' + esc(t("cm.separateNote")) + "</span></div></div>" : "";
+          cmHtml = '<div class="td-subsec"><h4>' + esc(t("cm.title")) + "</h4>" + listHtml + formHtml + "</div>";
+        } else if (st.comments) {
+          cmHtml = '<div class="td-subsec"><h4>' + esc(t("cm.title")) + '</h4><p class="t-meta">' + esc(t("cm.unavailable")) + " (" + esc(st.comments.reason || "READ_ONLY") + ')</p></div>';
+        }
+        body = '<div class="panel-body stack-12">' + cmHtml + actHtml + "</div>";
+      }
+      return '<details class="panel td-panel td-activity-panel"' + (st.commentsOpen ? " open" : "") + '><summary class="panel-head td-activity-sum" id="td-activity-toggle"><h3>' + U.icon("clock", "icon-sm") + esc(t("cm.panelTitle")) + '</h3><span class="count-pill">' + (actCount + cmCount) + "</span></summary>" + body + "</details>";
     }
 
     function render() {
@@ -1499,7 +1842,7 @@
           row(t("ed.priority"), esc(task.priority ? ({ "1": "Urgent", "2": "High", "3": "Normal", "4": "Low" }[String(task.priority)] || task.priority) : ""), hasValue(task.priority), { icon: "flag", key: "priority" }) +
           row(t("ed.tags"), (task.tags || []).map(function (tg) { return '<span class="chip">' + esc(tg) + "</span>"; }).join(" "), hasValue(task.tags), { icon: "layers", span: true, key: "tags" });
         var brief = (detailsPending ? row(t("field.productDescription"), pending(), true, { icon: "message", span: true }) : row(t("field.productDescription"), richBlock(d.description), hasValue(d.description), { icon: "message", span: true, key: "description" })) +
-          (detailsPending ? row("Content brief", pending(), true, { icon: "clipboard", span: true }) : (hasValue(d.content_brief) ? row("Content brief", /^https?:/i.test(String(d.content_brief)) ? '<a class="link break" href="' + esc(d.content_brief) + '" target="_blank" rel="noopener noreferrer">' + esc(d.content_brief) + "</a>" : richBlock(typeof d.content_brief === "object" ? (d.content_brief.text || d.content_brief.url || "") : d.content_brief), true, { icon: "clipboard", span: true, key: "content_brief" }) : "")) +
+          (detailsPending ? row("Content brief", pending(), true, { icon: "clipboard", span: true }) : (hasValue(d.content_brief) ? row("Content brief", /^https?:/i.test(String(d.content_brief)) ? editableUrlHtml("content_brief", d.content_brief, d.content_brief) : richBlock(typeof d.content_brief === "object" ? (d.content_brief.text || d.content_brief.url || "") : d.content_brief), true, { icon: "clipboard", span: true, key: "content_brief" }) : "")) +
           (detailsPending ? row(t("field.remarks"), pending(), true, { icon: "message", span: true }) : row(t("field.remarks"), richBlock(d.remarks), hasValue(d.remarks), { icon: "message", span: true, key: "remarks" }));
         var packages = (detailsPending ? row(t("field.productCost"), pending(), true, { icon: "package", span: true }) : row(t("field.productCost"), richBlock(d.product_cost), hasValue(d.product_cost), { icon: "package", span: true, key: "product_cost" })) +
           row(t("field.totalVariants"), esc(task.total_variants), hasValue(task.total_variants), { icon: "list", key: "total_variants" });
@@ -1509,9 +1852,10 @@
         var customFields = (st.options && st.options.fields) || {};
         var extraReadable = Object.keys(customFields).filter(function (k) { return knownKeys.indexOf(k) < 0; }).map(function (k) {
           var val = task[k];
-          return row(customFields[k].name, val === true ? checkboxHtml(true) : val === false ? checkboxHtml(false) : (val !== null && val !== undefined && val !== "" ? esc(Array.isArray(val) ? val.join(", ") : String(val)) : ""), hasValue(val), { icon: "sliders", key: k });
+          var cHtml = val === true ? checkboxHtml(true) : val === false ? checkboxHtml(false) : (val !== null && val !== undefined && val !== "" ? (customFields[k].type === "url" && /^https?:/i.test(String(val)) ? editableUrlHtml(k, String(val), String(val)) : esc(Array.isArray(val) ? val.join(", ") : String(val))) : "");
+          return row(customFields[k].name, cHtml, hasValue(val), { icon: "sliders", key: k });
         }).join("");
-        var marketing = (detailsPending ? "" : row("TikTok", d.tiktok_link ? '<a class="link break" href="' + esc(d.tiktok_link) + '" target="_blank" rel="noopener noreferrer">' + esc(d.tiktok_link) + "</a>" : "", hasValue(d.tiktok_link), { icon: "megaphone", span: true, key: "tiktok_link" }) + row("Shopee", d.shopee_link ? '<a class="link break" href="' + esc(d.shopee_link) + '" target="_blank" rel="noopener noreferrer">' + esc(d.shopee_link) + "</a>" : "", hasValue(d.shopee_link), { icon: "package", span: true, key: "shopee_link" }));
+        var marketing = (detailsPending ? "" : row("TikTok", d.tiktok_link ? editableUrlHtml("tiktok_link", d.tiktok_link, d.tiktok_link) : "", hasValue(d.tiktok_link), { icon: "megaphone", span: true, key: "tiktok_link" }) + row("Shopee", d.shopee_link ? editableUrlHtml("shopee_link", d.shopee_link, d.shopee_link) : "", hasValue(d.shopee_link), { icon: "package", span: true, key: "shopee_link" }));
         var production = row(t("field.htmlForm"), detailsPending ? pending() : checkboxHtml(task.html_order_form), detailsPending || task.html_order_form !== null && task.html_order_form !== undefined, { icon: "checkCircle", key: "html_order_form" }) +
           row(t("field.pixelForm"), detailsPending ? pending() : checkboxHtml(task.pixel_order_form), detailsPending || task.pixel_order_form !== null && task.pixel_order_form !== undefined, { icon: "checkCircle", key: "pixel_order_form" }) +
           row("Request sample", detailsPending ? pending() : checkboxHtml(task.request_sample), detailsPending || task.request_sample !== null && task.request_sample !== undefined, { icon: "checkCircle", key: "request_sample" }) +
@@ -1531,23 +1875,32 @@
       }
 
       var backWarn = st.editing ? ' data-back-edit="1"' : " data-back";
-      root.innerHTML = '<a class="back-link" href="websites.html"' + backWarn + '>' + U.icon("arrowLeft", "icon-sm") + "<span>" + esc(t("task.back")) + "</span></a>" +
-        '<div class="page-head detail-head td-head"><div class="page-title-block"><h2 class="page-title">' + esc(task.name) + '</h2><div class="row-xs row-wrap">' + M.status(task) + (task.niche ? '<span class="chip">' + esc(task.niche) + "</span>" : "") + (task.sku ? '<span class="t-meta">' + esc(task.sku) + "</span>" : "") + "</div></div>" +
+      var nameOpen = st.inlineKey === "name";
+      var nameHtml = nameOpen ? '<span class="td-inline-head is-inline-editing" data-key="name">' + inlineEditorHtml("name") + "</span>"
+        : canInline("name") ? '<h2 class="page-title td-name" data-inline-open="name" data-key="name" title="' + esc(t("inline.editName")) + '">' + esc(task.name) + '<button type="button" class="td-inline-btn" data-inline-open="name" title="' + esc(t("ed.inlineEdit")) + '" aria-label="' + esc(t("ed.inlineEdit") + " " + t("field.product")) + '">' + U.icon("edit", "icon-xs") + "</button></h2>"
+        : '<h2 class="page-title">' + esc(task.name) + "</h2>";
+      var statusHtml = canInline("status") ? '<button type="button" class="status-pick" data-inline-open="status" data-key="status" aria-haspopup="listbox" title="' + esc(t("inline.changeStatus")) + '">' + M.status(task) + '<span class="status-caret" aria-hidden="true">▾</span></button>' : M.status(task);
+      root.innerHTML = (inModal ? (st.editing ? renderEditBar() : "") : '<a class="back-link" href="websites.html"' + backWarn + '>' + U.icon("arrowLeft", "icon-sm") + "<span>" + esc(t("task.back")) + "</span></a>" + (st.editing ? renderEditBar() : "")) +
+        (inModal ? '<header class="tw-head"><div class="tw-head-main">' + nameHtml + '<div class="row-xs row-wrap">' + statusHtml + (task.sku ? '<span class="tw-sku t-mono">' + esc(task.sku) + "</span>" : "") + "</div></div>" +
+          '<div class="row-xs tw-head-actions">' + (cu ? '<a class="btn btn-sm btn-secondary" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-sm") + "<span>" + esc(t("tasks.openInClickUp")) + "</span></a>" : "") +
+          '<button type="button" class="icon-btn" id="tw-expand" title="' + esc(t("tw.expand")) + '" aria-label="' + esc(t("tw.expand")) + '" aria-pressed="false">' + U.icon("maximize", "icon-sm") + "</button>" +
+          '<button type="button" class="icon-btn" id="tw-close" title="' + esc(t("tw.close")) + '" aria-label="' + esc(t("tw.close")) + '">' + U.icon("x", "icon-sm") + "</button></div></header>" : "") +
+        '<div class="page-head detail-head td-head' + (inModal ? " tw-actions-row" : "") + '">' + (inModal ? "" : '<div class="page-title-block">' + nameHtml + '<div class="row-xs row-wrap">' + statusHtml + (task.niche ? '<span class="chip">' + esc(task.niche) + "</span>" : "") + (task.sku ? '<span class="t-meta">' + esc(task.sku) + "</span>" : "") + "</div></div>") +
         '<div class="page-actions">' +
-          (canEditThis && !st.editing ? '<button type="button" class="btn btn-primary" id="td-edit">' + U.icon("edit", "icon-sm") + "<span>" + esc(t("ed.editDetails")) + "</span></button>" : "") +
           (!st.editing && pvMarket ? '<a class="btn btn-secondary" href="' + esc(M.previewHref(task.id, pvMarket)) + '">' + U.icon("maximize", "icon-sm") + "<span>" + esc(t("nav.preview")) + "</span></a>" : "") +
           (!st.editing && cmpOk ? '<a class="btn btn-secondary" href="' + esc(U.buildUrl("compare.html", { id: task.id })) + '">' + U.icon("columns", "icon-sm") + "<span>" + esc(t("nav.compare")) + "</span></a>" : "") +
           (!st.editing && canHero ? '<button type="button" class="btn btn-secondary" id="td-img-manage">' + U.icon("image", "icon-sm") + "<span>" + esc(t("img.details")) + "</span></button>" : "") +
           (!st.editing && cu ? '<a class="btn btn-secondary" href="' + esc(cu) + '" target="_blank" rel="noopener noreferrer">' + U.icon("external", "icon-sm") + "<span>" + esc(t("tasks.openInClickUp")) + "</span></a>" : "") +
           (!st.editing && FH.messages ? '<a class="btn btn-secondary" id="td-share" href="' + esc(FH.messages.hrefFor("", task.id, st.market)) + '">' + U.icon("message", "icon-sm") + "<span>" + esc(t("msg.shareTask")) + "</span></a>" : "") +
         "</div></div>" +
-        (st.editing ? renderEditBar() : "") +
+        (st.unsavedPrompt ? '<div class="note note-warn td-unsaved-bar" id="td-unsaved-bar" role="alert"><span>' + esc(t("inline.unsavedSwitch")) + '</span><div class="row-xs row-wrap"><button type="button" class="btn btn-xs btn-primary" data-unsaved="save">' + esc(t("common.save")) + '</button><button type="button" class="btn btn-xs btn-secondary" data-unsaved="discard">' + esc(t("inline.discard")) + '</button><button type="button" class="btn btn-xs btn-ghost" data-unsaved="stay">' + esc(t("inline.continue")) + '</button></div></div>' : "") +
+        (!st.editing && !canEditThis && st.writeInfo && ctx.user.role === "admin" ? '<div class="note tasks-write-note" id="td-write-note">' + U.icon("lock", "icon-sm") + "<span><strong>" + esc(t("writecfg.whyTitle")) + "</strong> " + esc(M.writeReason(st.writeInfo)) + M.writeHelpHtml(st.writeInfo) + "</span></div>" : "") +
         '<div class="detail-grid"><div class="detail-side"><section class="panel td-hero-panel"><div class="panel-head"><h3>' + esc(t("task.hero")) + '</h3><div class="seg seg-sm"><button type="button" class="seg-btn' + (st.market === "MY" ? " is-active" : "") + '" data-dmarket="MY"' + (task.markets.MY.available ? "" : " disabled") + '>MY</button><button type="button" class="seg-btn' + (st.market === "SG" ? " is-active" : "") + '" data-dmarket="SG"' + (task.markets.SG.available ? "" : " disabled") + ">SG</button></div></div>" +
         '<div class="detail-hero">' + P.heroHtml(task, st.market, { full: true, eager: true, showFallbackLabel: true }) + '</div><div class="panel-foot t-meta">' + esc(t(P.heroStateMeta(task.markets[st.market].hero.state).key)) + (task.markets[st.market].hero.updated_at ? " · " + esc(U.formatDateTime(task.markets[st.market].hero.updated_at)) : "") + "</div></section>" +
         '<section class="panel td-people-panel"><div class="panel-head"><h3>' + esc(t("task.people")) + '</h3></div><div class="panel-body stack-8"><div class="td-person"><span class="t-label">' + esc(t("col.marketer")) + "</span>" + M.marketerHtml(task) + (task.marketers || []).filter(function (m) { return m.confirmed !== false; }).map(function (m) { return M.messageLink("m:" + m.key, m.name, task.id, st.market); }).join("") + '</div><div class="td-person"><span class="t-label">' + esc(t("col.websiteAssignee")) + "</span>" + M.websiteHtml(task) + M.websitePeople(task).map(function (p) { return M.messageLink(p.key, p.name, task.id, st.market); }).join("") + "</div></div></section></div>" +
-        '<div class="detail-main">' + (!st.editing ? '<div class="td-toolbar"><span class="t-meta">' + U.icon("shield", "icon-xs") + " " + esc(st.options && st.options.canWrite ? t("ed.inlineHint") : st.writeReason || t("task.readOnlyNote")) + '</span><div class="row-xs row-wrap">' +
+        '<div class="detail-main">' + (!st.editing ? '<div class="td-toolbar"><span class="t-meta">' + U.icon("shield", "icon-xs") + " " + esc(st.options && st.options.canWrite ? t("inline.hint") : st.writeReason || t("task.readOnlyNote")) + '</span><div class="row-xs row-wrap">' +
           (st.options && st.options.canWrite && st.options.writableFields ? '<div class="popover-anchor"><button type="button" class="btn btn-xs btn-secondary" id="td-add-field"' + (st.addFieldOpen ? " disabled" : "") + '>+ ' + esc(t("ed.addField")) + '</button>' + (st.addFieldOpen ? '<div class="menu td-add-menu"><select class="select select-sm" id="td-add-field-select"><option value="">—</option>' + st.options.writableFields.filter(function (k) { return !hasValue((st.detail || task)[k]) && k !== "my_link" && k !== "sg_link"; }).map(function (k) { var lbl = (st.options.fields && st.options.fields[k] && st.options.fields[k].name) || k; return '<option value="' + esc(k) + '">' + esc(lbl) + "</option>"; }).join("") + '</select></div>' : "") + '</div>' : "") +
-          (canEditThis ? '<button type="button" class="btn btn-xs btn-primary" id="td-bulk-edit">' + U.icon("edit", "icon-xs") + "<span>" + esc(t("tasks.editTask")) + "</span></button>" : "") +
+          (canEditThis ? '<button type="button" class="btn btn-xs btn-ghost" id="td-bulk-edit">' + U.icon("sliders", "icon-xs") + "<span>" + esc(t("td.editAll")) + "</span></button>" : "") +
           '<button type="button" class="btn btn-xs btn-secondary" id="td-show-all">' + U.icon("sliders", "icon-xs") + "<span>" + esc(st.showAll ? t("td.filledOnly") : t("td.showAll")) + "</span></button></div></div>" : "") +
         mainBody + (st.error && st.task ? '<div class="note note-warn">' + esc(U.errText(st.error)) + "</div>" : "") + "</div></div>";
     }
@@ -1560,12 +1913,20 @@
         render();
         if (wantEdit) { wantEdit = false; ctx.replaceQuery({ id: id, market: st.market }); enterEditMode(); return; }
         if (!st.options && !st.writeReason && ctx.user.role === "admin" && FH.editor && !FH.editor.canEdit(ctx.user)) {
-          FH.data.taskOptions().then(function (o) { st.writeReason = M.writeReason(o); if (st.writeReason && !st.editing) render(); }).catch(function () {});
+          FH.data.taskOptions().then(function (o) { st.writeReason = M.writeReason(o); st.writeInfo = st.writeReason ? o : null; if (st.writeReason && !st.editing) render(); }).catch(function () {});
         }
         if (!st.options && FH.editor && FH.editor.canEdit(ctx.user) && task.can_edit_task !== false) {
           FH.data.taskOptions(false, id).then(function (opts) { if (!st.editing) { st.options = opts; render(); } }).catch(function () {});
         }
-      }).catch(function (err) { if (FH.data.isAuthError(err) && err.code !== "FORBIDDEN") return; st.error = err; render(); });
+      }).catch(function (err) {
+        if (FH.data.isAuthError(err) && err.code !== "FORBIDDEN") return;
+        st.error = err; render();
+        /* 2.6.3: a task that ClickUp has but the snapshot has not collected yet (one created a moment ago) can still be edited:
+           the list record is enough, and the server reads and validates the live task itself. */
+        if (err && err.code === "NOT_FOUND" && st.task && FH.editor && FH.editor.canEdit(ctx.user)) {
+          FH.data.taskOptions(false, id).then(function (opts) { if (opts && opts.canWrite) { st.options = opts; if (!st.editing) render(); } }).catch(function () {});
+        }
+      });
       if (FH.data.taskActivity) FH.data.taskActivity(id).then(function (res) { st.activity = (res && res.items) || []; if (!st.editing) render(); }).catch(function () {});
     }
 
@@ -1697,7 +2058,7 @@
     };
     window.addEventListener("beforeunload", beforeUnload);
     var navGuard = function () { return Boolean(st.editing && Object.keys(computeChanges()).length); };
-    FH.navGuard = navGuard;
+    if (!inModal) FH.navGuard = navGuard;
 
     function onClick(e) {
       var b;
@@ -1709,38 +2070,253 @@
       if ((b = e.target.closest("[data-verify]"))) { b.disabled = true; FH.data.admin.verifyNow(id, b.getAttribute("data-verify")).then(function () { U.toast(t("admin.verifyDone"), "ok"); loadDetail(true); }).catch(function (err) { U.toast(U.errText(err), "error"); b.disabled = false; }); return; }
       if ((b = e.target.closest("[data-copy-url]"))) { e.preventDefault(); U.copyText(b.getAttribute("data-copy-url")).then(function (ok) { U.toast(ok ? t("common.copied") : t("common.copyFailed"), ok ? "ok" : "warn"); }); return; }
       if (e.target.closest("#td-img-manage")) { openImageModal(st.detail || st.task, st.market); return; }
-      if (e.target.closest("#td-edit") || e.target.closest("#td-bulk-edit")) { enterEditMode(); return; }
+      if (e.target.closest("#td-bulk-edit")) { enterEditMode(); return; }
       if (e.target.closest("#td-add-field")) { st.addFieldOpen = !st.addFieldOpen; render(); return; }
-      if ((b = e.target.closest("[data-inline-open]"))) { startInline(b.getAttribute("data-inline-open")); return; }
+      if (e.target.closest("#tw-close")) { if (mod.close) mod.close(); return; }
+      if ((b = e.target.closest("#tw-expand"))) {
+        var tw = root.closest(".tw-modal"), full = !(tw && tw.classList.contains("is-full"));
+        if (tw) tw.classList.toggle("is-full", full);
+        b.setAttribute("aria-pressed", String(full)); b.title = t(full ? "tw.shrink" : "tw.expand"); b.setAttribute("aria-label", b.title);
+        return;
+      }
+      if ((b = e.target.closest("[data-unsaved]"))) {
+        var act = b.getAttribute("data-unsaved"), nextK = st.unsavedPrompt && st.unsavedPrompt.nextKey;
+        st.unsavedPrompt = null;
+        if (act === "stay") { render(); inlineFocus(); return; }
+        if (act === "discard") { st.inlineKey = null; st.inlineValue = null; st.inlineOriginal = null; if (nextK) openInlineConfirmed(nextK); else render(); return; }
+        if (act === "save") { saveInline().then(function (ok) { if (ok && nextK && st.alive) openInlineConfirmed(nextK); }); return; }
+      }
+      if (e.target.closest("#td-activity-toggle")) {
+        e.preventDefault();
+        st.commentsOpen = !st.commentsOpen;
+        if (st.commentsOpen && !st.comments && !st.commentsLoading) loadComments();
+        if (!st.inlineKey) render();
+        return;
+      }
+      if (e.target.closest("#td-cm-post")) {
+        if (st.commentSaving) return;
+        var inpCm = root.querySelector("#td-cm-input"), txtCm = inpCm ? inpCm.value.trim() : st.commentDraft.trim();
+        if (!txtCm) { st.commentError = t("cm.emptyError"); render(); return; }
+        st.commentDraft = txtCm; st.commentSaving = true; st.commentError = null; render();
+        FH.data.addTaskComment(id, txtCm).then(function (res) {
+          if (!st.alive) return;
+          st.commentSaving = false; st.commentDraft = "";
+          if (res && res.comment && st.comments && Array.isArray(st.comments.comments)) st.comments.comments.unshift(res.comment);
+          render();
+        }).catch(function (err) {
+          if (!st.alive) return;
+          st.commentSaving = false; st.commentError = (err && err.message) || U.errText(err);
+          render();
+        });
+        return;
+      }
       if (e.target.closest("[data-inline-save]")) { saveInline(); return; }
-      if (e.target.closest("[data-inline-cancel]")) { cancelInline(); return; }
+      if (e.target.closest("[data-inline-cancel]")) { cancelInline(false); return; }
+      if ((b = e.target.closest("[data-inline-retry]"))) { retryInline(b.getAttribute("data-inline-retry")); return; }
+      if ((b = e.target.closest("[data-inline-reload]"))) {
+        var rk = b.getAttribute("data-inline-reload");
+        if (rk) setKeyStatus(rk, null);
+        st.inlineKey = null; st.inlineValue = null; st.inlineOriginal = null; st.inlineStatus = null; loadDetail(true); return;
+      }
+      if ((b = e.target.closest("[data-inline-open]")) && !e.target.closest("a, summary, label, input, select, textarea, [data-inline-save], [data-inline-cancel], [data-inline-retry], [data-inline-reload]")) { startInline(b.getAttribute("data-inline-open"), b); return; }
       if (e.target.closest("#td-cancel-edit")) { exitEditMode(false); return; }
       if (e.target.closest("#td-save-edit")) { submitEdit(false); return; }
       if (e.target.closest("#td-conflict-force")) { submitEdit(true); return; }
       if (e.target.closest("#td-conflict-reload")) { exitEditMode(true); loadDetail(true); return; }
       if (e.target.closest("#td-show-all")) { st.showAll = !st.showAll; render(); return; }
     }
-    function onWritten(e) { if (!st.editing && e && e.detail && String(e.detail.taskId) === String(id)) { setTimeout(function () { loadDetail(true); }, 900); } }
+    function onWritten(e) {
+      if (st.editing || !e || !e.detail || String(e.detail.taskId) !== String(id)) return;
+      if (st.inlineKey && inlineMode(st.inlineKey) !== "picker") { st.reloadPending = true; return; }
+      setTimeout(function () { loadDetail(true); }, 900);
+    }
+    function onInlineInput(e) {
+      var cm = e.target && e.target.closest ? e.target.closest("#td-cm-input") : null;
+      if (cm) { st.commentDraft = cm.value; return; }
+      if (!st.inlineKey || inlineMode(st.inlineKey) === "picker") return;
+      var ctrl = e.target && e.target.closest ? e.target.closest("#fh-inline-input") : null;
+      if (ctrl) st.inlineValue = ctrl.value;
+    }
+    function onKeyDown(e) {
+      if (!st.inlineKey || inlineMode(st.inlineKey) === "picker") return;
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelInline(false); return; }
+      if (e.key !== "Enter") return;
+      var ctrl = root.querySelector("#fh-inline-input");
+      if (!ctrl || document.activeElement !== ctrl) return;
+      if (inlineMode(st.inlineKey) === "area" && !(e.metaKey || e.ctrlKey)) return;      // a line break, not a save
+      e.preventDefault(); saveInline();
+    }
     root.addEventListener("click", onClick);
+    root.addEventListener("keydown", onKeyDown);
     root.addEventListener("input", onEditInput);
+    root.addEventListener("input", onInlineInput);
     root.addEventListener("change", function (e) { if (e.target && e.target.id === "td-add-field-select" && e.target.value) { startInline(e.target.value); return; } onEditInput(e); });
     document.addEventListener("fh:task-written", onWritten);
     if (!id) { st.error = new FH.data.ApiError("NOT_FOUND", 404, "Missing task"); render(); return {}; }
     render();
     loadDetail(false);
+    function hasUnsaved() {
+      if (st.editing && Object.keys(computeChanges()).length) return true;
+      if (!st.inlineKey || inlineMode(st.inlineKey) === "picker") return false;
+      return JSON.stringify(readInlineValue(st.inlineKey)) !== JSON.stringify(st.inlineOriginal);
+    }
     return {
-      onData: function (evt) { if (!st.editing && evt.type === "data" && evt.changed.indexOf(id) >= 0) { st.task = FH.data.getTaskById(id); loadDetail(true); } },
+      onData: function (evt) {
+        if (st.editing || evt.type !== "data" || evt.changed.indexOf(id) < 0) return;
+        /* 2.6.3: a field being edited is never replaced by a background refresh. */
+        if (st.inlineKey && inlineMode(st.inlineKey) !== "picker") { st.reloadPending = true; return; }
+        st.task = FH.data.getTaskById(id); loadDetail(true);
+      },
       onLang: render,
+      hasUnsaved: hasUnsaved,
+      cancelActiveEdit: function () { if (st.inlineKey && inlineMode(st.inlineKey) !== "picker") { return cancelInline(false) !== false; } return false; },
+      refresh: function () { loadDetail(true); },
       destroy: function () {
+        st.alive = false;
+        Object.keys(st.savedTimers || {}).forEach(function (k) { clearTimeout(st.savedTimers[k]); });
         window.removeEventListener("beforeunload", beforeUnload);
         if (FH.navGuard === navGuard) FH.navGuard = null;
         root.removeEventListener("click", onClick);
+        root.removeEventListener("keydown", onKeyDown);
         root.removeEventListener("input", onEditInput);
+        root.removeEventListener("input", onInlineInput);
         root.removeEventListener("change", onEditInput);
         document.removeEventListener("fh:task-written", onWritten);
       }
     };
   }
+
+  /* ---------------- 2.6.3 unified task workspace modal ----------------
+     One controller for every place a task can be opened. The same task details view is mounted inside it, so the page behind
+     keeps its filters, sorting and scroll position, and every field can be edited in place. The standalone task-details page
+     stays for direct links. */
+  var TM = { el: null, inst: null, opener: null, pushed: false, onKey: null, taskId: null, market: "", popBound: false };
+  function tmOpen() { return Boolean(TM.el && TM.el.isConnected); }
+  function stripTaskParams() {
+    try {
+      var q = new URLSearchParams(window.location.search);
+      if (!q.has("task") && !q.has("taskMarket")) return;
+      q.delete("task"); q.delete("taskMarket");
+      var qs = q.toString();
+      history.replaceState({ fh: true }, "", window.location.pathname + (qs ? "?" + qs : ""));
+    } catch (e) {}
+  }
+  function bindGlobalModalPop() {
+    if (TM.popBound || typeof window.addEventListener !== "function") return;
+    TM.popBound = true;
+    window.addEventListener("popstate", function () {
+      var q = new URLSearchParams(window.location.search), want = q.get("task") || "", wantMkt = q.get("taskMarket") || "";
+      if (!want && tmOpen()) {
+        if (TM.inst && TM.inst.hasUnsaved && TM.inst.hasUnsaved() && !window.confirm(t("ed.discardConfirm"))) {
+          try {
+            q.set("task", TM.taskId || "");
+            if (TM.market) q.set("taskMarket", TM.market);
+            history.pushState({ fh: true, fhTask: TM.taskId }, "", window.location.pathname + "?" + q.toString());
+            TM.pushed = true;
+          } catch (e) {}
+          return;
+        }
+        closeTaskModal(true, { fromPop: true });
+      } else if (want && (!tmOpen() || TM.taskId !== want)) {
+        openTaskModal(want, wantMkt, { noHistory: true });
+      }
+    });
+  }
+  function closeTaskModal(force, copts) {
+    copts = copts || {};
+    if (!tmOpen()) return true;
+    if (!force && TM.inst && TM.inst.hasUnsaved && TM.inst.hasUnsaved() && !window.confirm(t("ed.discardConfirm"))) return false;
+    var inst = TM.inst, wasPushed = TM.pushed, opener = TM.opener, tid = TM.taskId;
+    TM.inst = null; TM.pushed = false; TM.opener = null; TM.taskId = null; TM.market = "";
+    try { if (inst && inst.destroy) inst.destroy(); } catch (e) {}
+    if (TM.onKey) document.removeEventListener("keydown", TM.onKey, true);
+    if (TM.el && TM.el.parentNode) TM.el.parentNode.removeChild(TM.el);
+    TM.el = null;
+    document.documentElement.classList.remove("tw-open");
+    M.closePicker();
+    if (!copts.keepUrl && !copts.fromPop) {
+      if (!force && wasPushed) { try { history.back(); } catch (e) { stripTaskParams(); } }
+      else stripTaskParams();
+    } else if (!copts.keepUrl && !wasPushed && copts.fromPop) {
+      stripTaskParams();
+    }
+    setTimeout(function () {
+      var target = opener && opener.isConnected ? opener : (tid ? document.querySelector('[data-id="' + tid + '"] a.product-cell, [data-id="' + tid + '"] .d-title, [data-id="' + tid + '"] .d-details-btn, [data-id="' + tid + '"] .g-media, [data-id="' + tid + '"] .pf-project-media, [data-id="' + tid + '"] a, a[href*="task=' + tid + '"]') : null);
+      if (target && target.focus) { try { target.focus({ preventScroll: true }); } catch (e) {} }
+    }, 10);
+    return true;
+  }
+  function tmRequestClose(force) {
+    if (!force && tmOpen() && TM.inst && TM.inst.cancelActiveEdit && TM.inst.cancelActiveEdit()) return false;
+    return closeTaskModal(force);
+  }
+  function tmActionClose(force) {
+    if (!force && TM.inst && TM.inst.hasUnsaved && TM.inst.hasUnsaved() && !window.confirm(t("ed.discardConfirm"))) return false;
+    return closeTaskModal(force);
+  }
+  function openTaskModal(taskOrId, market, mopts) {
+    mopts = mopts || {};
+    bindGlobalModalPop();
+    if (!FH.data || !FH.data.getState || !FH.data.getState().user) return;
+    var id = taskOrId && typeof taskOrId === "object" ? U.cleanId(taskOrId.id || "") : U.cleanId(taskOrId || "");
+    if (!id) return;
+    var replacing = tmOpen();
+    if (replacing && TM.taskId === id && !market) return;
+    if (replacing) closeTaskModal(true, { keepUrl: true });
+    TM.opener = mopts.opener || (document.activeElement && document.activeElement !== document.body ? document.activeElement : null);
+    var back = document.createElement("div");
+    back.className = "tw-backdrop"; back.setAttribute("data-tw-backdrop", "");
+    back.innerHTML = '<section class="tw-modal" role="dialog" aria-modal="true" aria-label="' + esc(t("task.workspace")) + '" tabindex="-1"><div class="tw-body" id="tw-body"></div></section>';
+    document.body.appendChild(back);
+    TM.el = back; TM.taskId = id; TM.market = market || ""; document.documentElement.classList.add("tw-open");
+    var params = new URLSearchParams(); params.set("id", id); if (market) params.set("market", market);
+    var modalCtx = {
+      user: FH.data.getState().user, params: params,
+      replaceQuery: function () {}, requireData: function () { return Promise.resolve(); },
+      navigate: function (h) { if (FH.shell) FH.shell.navigate(h); }, href: function (pg, q) { return U.buildUrl(pg, q || {}); }
+    };
+    TM.inst = mountTaskDetails(back.querySelector("#tw-body"), modalCtx, { modal: true, close: function () { tmActionClose(false); } });
+    back.addEventListener("mousedown", function (e) { if (e.target === back) tmActionClose(false); });
+    back.addEventListener("click", function (e) {
+      var a = e.target.closest("a[href]"); if (!a || a.target === "_blank") return;
+      if (/^[^:]*((preview|compare|websites|tasks|team|messages|settings|dashboard)\.html)/.test(a.getAttribute("href") || "")) closeTaskModal(true, { keepUrl: true });
+    });
+    TM.onKey = function (e) {
+      if (!tmOpen()) return;
+      if (document.querySelector(".pick-pop")) return;
+      if (e.key === "Escape") { if (e.defaultPrevented) return; e.preventDefault(); e.stopPropagation(); tmRequestClose(false); return; }
+      if (e.key !== "Tab") return;
+      var f = TM.el.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+      if (!f.length) return;
+      var first = f[0], last = f[f.length - 1], act = document.activeElement;
+      if (!TM.el.contains(act)) { e.preventDefault(); first.focus(); return; }
+      if (e.shiftKey && act === first) { e.preventDefault(); last.focus(); } else if (!e.shiftKey && act === last) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", TM.onKey, true);
+    if (!mopts.noHistory) {
+      try {
+        var q2 = new URLSearchParams(window.location.search);
+        var alreadySame = q2.get("task") === id && (q2.get("taskMarket") || "") === (market || "");
+        if (!alreadySame) {
+          q2.set("task", id);
+          if (market) q2.set("taskMarket", market); else q2.delete("taskMarket");
+          if (replacing) history.replaceState({ fh: true, fhTask: id }, "", window.location.pathname + "?" + q2.toString());
+          else { history.pushState({ fh: true, fhTask: id }, "", window.location.pathname + "?" + q2.toString()); TM.pushed = true; }
+        }
+      } catch (e) {}
+    }
+    setTimeout(function () { var m = back.querySelector(".tw-modal"); if (m) { try { m.focus(); } catch (e) {} } }, 0);
+    document.dispatchEvent(new CustomEvent("fh:task-modal-open", { detail: { id: id } }));
+  }
+  function restoreFromUrl() {
+    bindGlobalModalPop();
+    try {
+      var q = new URLSearchParams(window.location.search), id = q.get("task") || "";
+      if (id && !tmOpen()) openTaskModal(id, q.get("taskMarket") || "", { noHistory: true });
+    } catch (e) {}
+  }
+  bindGlobalModalPop();
+  FH.taskModal = { open: openTaskModal, close: function (force) { return tmActionClose(Boolean(force)); }, isOpen: tmOpen, restoreFromUrl: restoreFromUrl };
 
   /* ---------------- preview and compare routes ---------------- */
   function mountPreviewPage(root, ctx) {

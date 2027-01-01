@@ -124,9 +124,9 @@ await step("Task Details opens for RUNNING and REQUEST products, from the card a
     const t = await page.evaluate((k) => { const x = FH.data.getTasks().find((y) => y.statusKey === k); return x && { id: x.id, name: x.name }; }, key);
     assert(t, "a " + key + " task exists");
     await go(page, "/websites.html?q=" + encodeURIComponent(t.name)); await page.waitForSelector('article.d-card[data-id="' + t.id + '"] .d-details-btn');
-    await page.click('article.d-card[data-id="' + t.id + '"] .d-details-btn'); await page.waitForSelector(".td-field");
-    assert(page.url().includes("task-details.html?id=" + t.id), "navigated to Task Details");
-    await page.reload(); await page.waitForSelector(".td-field"); assert((await page.content()).includes(t.name.replace(/&/g, "&amp;")) || (await page.innerText("body")).includes(t.name), "direct link survives refresh");
+    await page.click('article.d-card[data-id="' + t.id + '"] .d-details-btn'); await page.waitForSelector(".tw-modal .td-field");
+    assert(new URL(page.url()).searchParams.get("task") === t.id, "2.6.3: opens in the task workspace above the list");
+    await page.goto(url + "/task-details.html?id=" + t.id); await page.waitForSelector(".td-field"); assert((await page.content()).includes(t.name.replace(/&/g, "&amp;")) || (await page.innerText("body")).includes(t.name), "direct link survives refresh");
     assert((await page.locator(".td-field.is-filled").count()) > 0, "populated fields are highlighted");
     if (key === "RUNNING") await shot(page, "03-task-details");
   }

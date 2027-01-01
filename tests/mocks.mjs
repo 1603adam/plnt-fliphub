@@ -89,6 +89,8 @@ export class MockClickUp {
     this.rateLimitPerMinute = options.rateLimitPerMinute || 100;
     this.failFieldWrites = new Set();
     this.writeForbidden = false;
+    this.commentsForbidden = false;
+    this.comments = new Map();
     this.nextWriteId = 1;
     this.tasks = [];
     const base = Date.UTC(2025, 0, 1);
@@ -274,6 +276,25 @@ export class MockClickUp {
       this.touch(task);
       return Response.json({ field: { id: field.id, value: field.value } });
     }
+    if (method === "GET" && (m = p.match(/^\/task\/([A-Za-z0-9_-]+)\/comment$/))) {
+      if (this.commentsForbidden) return Response.json({ err: "Comment scope forbidden" }, { status: 403 });
+      const task = this.tasks.find((x) => x.id === m[1]);
+      if (!task) return Response.json({ err: "not found" }, { status: 404 });
+      return Response.json({ comments: (this.comments.get(m[1]) || []).slice() });
+    }
+    if (method === "POST" && (m = p.match(/^\/task\/([A-Za-z0-9_-]+)\/comment$/))) {
+      if (this.commentsForbidden) return Response.json({ err: "Comment scope forbidden" }, { status: 403 });
+      const task = this.tasks.find((x) => x.id === m[1]);
+      if (!task) return Response.json({ err: "not found" }, { status: 404 });
+      const body = await request.json().catch(() => ({}));
+      const text = String(body.comment_text || "").trim();
+      if (!text) return Response.json({ err: "empty comment" }, { status: 400 });
+      const cm = { id: "cm-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6), comment_text: text, user: { id: 1, username: "Amir Admin", initials: "AA" }, date: String(Date.now()) };
+      const list = this.comments.get(m[1]) || [];
+      list.unshift(cm);
+      this.comments.set(m[1], list);
+      return Response.json(cm);
+    }
     if (method === "DELETE" && (m = p.match(/^\/task\/([A-Za-z0-9_-]+)\/field\/([A-Za-z0-9_-]+)$/))) {
       const task = this.tasks.find((x) => x.id === m[1]);
       if (!task) return Response.json({ err: "not found" }, { status: 404 });
@@ -341,7 +362,8 @@ export function presetHtml(host) {
   const popup = kind === "alert-first"
     ? `<div class="tsm-alert" style="display:none">${builderImg(u(15), "alert-set-combo.jpg")}${builderImg(u(14), "alert-set-jimat.jpg")}${builderImg(u(13), "alert-set-trial.jpg")}</div>`
     : `<div class="tsm-pop" role="status"><div class="tsm-pop-card">${builderImg(u(15), "pakej-jimat.png")}</div><div class="tsm-pop-card">${builderImg(u(14), "pakej-trial.png")}</div></div>`;
-  if (kind === "ambiguous") return `${BIG_STYLE}${popup}<section class="tsm-a">${builderImg(u(1), "gambar-a.png")}</section><section class="tsm-b">${builderImg(u(2), "gambar-b.png")}</section>`;
+  // 2.6.2: two pictures at the top are not ambiguous any more (the first one is the hero). Pictures that only follow the order form are.
+  if (kind === "ambiguous") return `${BIG_STYLE}${popup}<section class="tsm-top"><h1>Produk</h1></section><div id="order"></div><section class="tsm-a">${builderImg(u(1), "gambar-a.png")}</section><section class="tsm-b">${builderImg(u(2), "gambar-b.png")}</section>`;
   const heroFile = kind === "alert-first" ? "hero.jpg" : "hero.png";
   return `${BIG_STYLE}${popup}<div class="tsm-marquee">SPRAY SAKIT GIGI</div><section class="tsm-hero"><h1>Gigi Berdenyut?</h1><div class="tsm-hero-img">${builderImg(u(8), heroFile)}</div></section>` +
     `<section class="tsm-masalah">${builderImg(u(1), "masalah-1.png")}${builderImg(u(2), "masalah-2.png")}${builderImg(u(3), "masalah-3.png")}</section><section>${builderImg(u(4), "produk.png")}</section><div id="order"></div>`;
@@ -373,6 +395,10 @@ export class MockWeb {
     const ov = this.overrides.get(host.replace(/^www\./, ""));
     if (ov && url.protocol === "https:") return ov(request);
     if (host === "form.luxana.app") {
+      if (url.pathname === "/api/order-forms/resolve-domain") {
+        const asked = url.searchParams.get("host") || "", moved = (this.movedPages && this.movedPages[asked]) || asked;
+        return siteKind(asked.replace(/^www\./, "")) === "wordpress" ? Response.json({ success: false, message: "Domain not found" }, { status: 404 }) : Response.json({ success: true, data: { mode: "single", slug: moved } });
+      }
       const m = url.pathname.match(/^\/api\/order-forms\/slug\/([^/]+)$/);
       if (!m) return Response.json({ success: false }, { status: 404 });
       const site = decodeURIComponent(m[1]).replace(/^www\./, "");

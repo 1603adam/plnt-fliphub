@@ -234,6 +234,7 @@
       st.loading = true; st.error = null;
       var tasks = [];
       if (st.tab === "sync" || st.tab === "health" || st.tab === "images") tasks.push(FH.data.admin.overview().then(function (d) { st.overview = d; }));
+      if (st.tab === "sync") tasks.push(FH.data.writeState().then(function (w) { st.writeState = w; }).catch(function () {}));
       if (st.tab === "sync") {
         tasks.push(FH.data.admin.notifications().then(function (d) { st.notifications = d; }).catch(function () {}));
         tasks.push(FH.data.taskActivity().then(function (d) { st.activity = d; }).catch(function () {}));
@@ -258,7 +259,7 @@
 
     function renderGeneral() {
       var user = ctx.user, meta = FH.data.getState().meta || {};
-      var market = FH.storage.read(FH.storage.KEYS.MARKET) || "MY", device = FH.storage.read(FH.storage.KEYS.DEVICE) || "desktop", size = Number(FH.storage.read(FH.storage.KEYS.PAGE_SIZE)) || Number(CFG.pageSize) || 50;
+      var market = FH.storage.read(FH.storage.KEYS.MARKET) || "MY", device = P.deviceKey(FH.storage.read(FH.storage.KEYS.DEVICE)), size = Number(FH.storage.read(FH.storage.KEYS.PAGE_SIZE)) || Number(CFG.pageSize) || 50;
       var resources = [
         { title: "ClickUp", copy: t("resources.tasks"), icon: "layers", url: "https://app.clickup.com/90181243587/v/b/6-901815189131-2?pr=90189329334" },
         { title: "PLNT Work Activity Log", copy: t("resources.hourly"), icon: "clock", url: "https://forms.clickup.com/90181243587/f/2kzkh4p3-11918/0SK272T2W27BTVSBEC" },
@@ -302,7 +303,7 @@
             dd("admin.reconcile", s.lastFullAt ? U.formatDateTime(s.lastFullAt) : "") +
           "</dl></details>" +
         "</div></section>" +
-        '<section class="panel"><div class="panel-head"><h3>' + esc(t("writecfg.title")) + '</h3><span class="status-pill ' + (d.meta && d.meta.clickupWrite ? "is-running" : "") + '">' + esc(d.meta && d.meta.clickupWrite ? t("writecfg.enabled") : t("writecfg.disabled")) + '</span></div><div class="panel-body stack-8"><p class="t-meta">' + esc(t("writecfg.desc")) + '</p><p class="t-mono t-meta">CLICKUP_WRITE_ENABLED=' + (d.meta && d.meta.clickupWrite ? "1" : "0 (disabled)") + ' · CLICKUP_API_TOKEN=' + (d.meta && d.meta.clickupTokenConfigured ? "configured (write scope must be set in ClickUp)" : "MISSING") + ' · CLICKUP_WRITE_ROLES=' + esc((d.meta && d.meta.clickupWriteRoles || []).join(",") || "none") + '</p></div></section>' +
+        '<section class="panel"><div class="panel-head"><h3>' + esc(t("writecfg.title")) + '</h3><span class="status-pill ' + (d.meta && d.meta.clickupWrite ? "is-running" : "") + '">' + esc(d.meta && d.meta.clickupWrite ? t("writecfg.enabled") : t("writecfg.disabled")) + '</span></div><div class="panel-body stack-8"><p class="t-meta">' + esc(t("writecfg.desc")) + '</p>' + (st.writeState ? M.writeStateHtml(st.writeState) : '<p class="t-meta">' + esc(t("common.loading")) + "</p>") + (d.meta && d.meta.clickupWrite ? "" : M.writeHelpHtml({ role: "admin", writeEnabled: false, here: true }) + '<p class="t-meta">' + esc(t("writecfg.steps")) + "</p>") + '</div></section>' +
         ((st.activity && st.activity.items && st.activity.items.length) ? '<section class="panel"><div class="panel-head"><h3>' + esc(t("audit.title")) + '</h3><span class="count-pill">' + st.activity.items.length + '</span></div><div class="table-wrap"><table class="mini-table"><thead><tr><th>' + esc(t("audit.when")) + "</th><th>" + esc(t("audit.actor")) + "</th><th>" + esc(t("col.product")) + "</th><th>" + esc(t("audit.event")) + "</th><th>" + esc(t("audit.changes")) + "</th></tr></thead><tbody>" + st.activity.items.slice(0, 25).map(function (ev) {
           var ch = (ev.changes || []).slice(0, 4).map(function (c) { return esc(c.field) + (c.previousValue !== null && c.previousValue !== undefined ? ": " + esc(String(c.previousValue).slice(0, 30)) + " → " : ": ") + esc(String(c.newValue === null || c.newValue === undefined ? "—" : c.newValue).slice(0, 30)); }).join("; ");
           return '<tr><td class="t-meta">' + esc(U.relativeTime(ev.at)) + '</td><td class="t-meta">' + esc(ev.actor && ev.actor.name || "—") + '</td><td class="t-meta">' + (ev.taskId ? '<a class="link" href="' + esc(M.taskHref(ev.taskId)) + '">' + esc(ev.taskName || ev.taskId) + "</a>" : esc(ev.taskName || "—")) + '</td><td class="t-meta">' + esc(ev.kind || "—") + (ev.result === "partial" ? ' <span class="status-pill is-pause">partial</span>' : "") + '</td><td class="t-meta break">' + (ch || esc((ev.fields || []).join(", ") || "—")) + "</td></tr>";
@@ -338,10 +339,12 @@
       if (hd) {
         var oldest = hd.oldestPendingJob ? [hd.oldestPendingJob.name + " (" + hd.oldestPendingJob.market + ")", hd.oldestPendingJob.state, hd.oldestPendingJob.reason || "—", hd.oldestPendingJob.next_attempt_at ? U.formatDateTime(hd.oldestPendingJob.next_attempt_at) : "—"].join(" · ") : "—";
         var mismatches = (hd.mismatches || []).length ? '<ul class="list">' + hd.mismatches.map(function (m) { return '<li class="list-item"><span class="min-w-0">' + esc(m.name || m.pid) + '<span class="t-meta">' + esc(m.issue) + "</span></span></li>"; }).join("") + "</ul>" : '<p class="t-meta">' + esc(t("imgdiag.noMismatch")) + "</p>";
-        diag = '<section class="panel im-diag"><div class="panel-head"><h3>' + esc(t("imgdiag.title")) + '</h3><div class="row-xs row-wrap">' + btn("a-bulk-recover", t("imgdiag.bulkRecover"), "refresh", true) + btn("a-retry-h", t("admin.retryFailed"), "refresh") + btn("a-export", t("assets.export"), "download") + '</div></div>' +
+        diag = '<section class="panel im-diag"><div class="panel-head"><h3>' + esc(t("imgdiag.title")) + '</h3><div class="row-xs row-wrap">' + btn("a-bulk-recover", t("imgdiag.recoverMissing"), "refresh", true) + btn("a-audit-h", t("imgdiag.auditExisting"), "search") + btn("a-retry-h", t("imgdiag.retryRecoverable"), "refresh") + btn("a-review-h", t("imgdiag.reviewUncertain"), "eye") + btn("a-export", t("assets.export"), "download") + '</div></div>' +
           '<div class="metric-grid metric-grid-6">' +
             metric(t("imgdiag.eligible"), hd.eligibleProducts || 0, "", "") +
             metric(t("imgdiag.available"), hd.heroesAvailable || 0, (s.productCoverage || 0) + "%", "is-ok") +
+            metric(t("stage.screenshot"), hd.verifiedScreenshotFallbacks || 0, "", "") +
+            metric(t("stage.unbuilt"), hd.websiteNotBuilt || 0, "", "") +
             metric(t("imgdiag.missing"), hd.heroesMissing || 0, "", "is-warn") +
             metric(t("imgdiag.lkg"), hd.usingLastKnownGood || 0, "", "") +
             metric(t("imgdiag.cross"), hd.crossMarketFallbacks || 0, "", "") +
@@ -382,7 +385,10 @@
         ["review", t("al.review")], ["lkg", t("imgdiag.lkg")], ["cross", t("imgdiag.cross")],
         ["manual", t("imgdiag.manual")], ["available", t("al.available")], ["all", t("filter.allWebsites")]
       ].map(function (o) { return '<option value="' + o[0] + '"' + (st.imgState === o[0] ? " selected" : "") + ">" + esc(o[1]) + "</option>"; }).join("");
-      return (st.coverage ? M.coverageHtml(st.coverage, true) : "") + diag + '<section class="panel"><div class="panel-head"><h3>' + esc(t("set.tab.images")) + '<span class="count-pill">' + filtered.length + '</span></h3><div class="row-xs row-wrap">' +
+      var unresolved = (st.coverage && Array.isArray(st.coverage.unresolvedItems) && st.coverage.unresolvedItems.length) ? '<section class="panel"><div class="panel-head"><h3>' + esc(t("imgdiag.unresolvedTitle")) + '<span class="count-pill">' + st.coverage.unresolvedItems.length + '</span></h3><span class="t-meta">' + esc(t("imgdiag.browserNote")) + '</span></div><div class="table-wrap"><table class="mini-table"><thead><tr><th>' + esc(t("col.product")) + "</th><th>" + esc(t("common.market")) + "</th><th>" + esc(t("imgdiag.stage")) + "</th><th>" + esc(t("al.failureReason")) + "</th><th>" + esc(t("links.url")) + '</th></tr></thead><tbody>' + st.coverage.unresolvedItems.slice(0, 50).map(function (u) {
+        return '<tr><td><a class="link" href="' + esc(M.taskHref(u.id, u.market)) + '">' + esc(u.name) + '</a></td><td>' + esc(u.market || "—") + '</td><td><span class="chip">' + esc(u.stage || "—") + '</span></td><td class="t-meta">' + esc(reasonText(u.reason) || u.reason || "—") + '</td><td class="t-mono t-meta break">' + (u.landingUrl ? '<a class="link" href="' + esc(U.safeUrl(u.landingUrl)) + '" target="_blank" rel="noopener noreferrer">' + esc(u.landingUrl) + '</a>' : "—") + "</td></tr>";
+      }).join("") + "</tbody></table></div></section>" : "";
+      return (st.coverage ? M.coverageHtml(st.coverage, true) : "") + diag + unresolved + '<section class="panel"><div class="panel-head"><h3>' + esc(t("set.tab.images")) + '<span class="count-pill">' + filtered.length + '</span></h3><div class="row-xs row-wrap">' +
         '<label class="search"><span class="sr-only">' + esc(t("filter.search")) + '</span>' + U.icon("search", "icon-sm") + '<input type="search" id="im-diag-q" value="' + esc(st.imgQ) + '" placeholder="' + esc(t("al.searchPh")) + '"></label>' +
         '<select class="select select-sm" id="im-diag-state" aria-label="' + esc(t("al.stateFilter")) + '">' + stateOpts + '</select>' +
         '<select class="select select-sm" id="im-diag-market" aria-label="' + esc(t("common.market")) + '"><option value="">' + esc(t("filter.allMarkets")) + '</option><option value="MY"' + (st.imgMarket === "MY" ? " selected" : "") + '>MY</option><option value="SG"' + (st.imgMarket === "SG" ? " selected" : "") + '>SG</option></select>' +
@@ -443,7 +449,7 @@
       root.innerHTML = head(t("page.settings")) + tabsHtml + bodyHtml;
 
       if (st.tab === "general") {
-        var market = FH.storage.read(FH.storage.KEYS.MARKET) || "MY", device = FH.storage.read(FH.storage.KEYS.DEVICE) || "desktop", size = Number(FH.storage.read(FH.storage.KEYS.PAGE_SIZE)) || Number(CFG.pageSize) || 50;
+        var market = FH.storage.read(FH.storage.KEYS.MARKET) || "MY", device = P.deviceKey(FH.storage.read(FH.storage.KEYS.DEVICE)), size = Number(FH.storage.read(FH.storage.KEYS.PAGE_SIZE)) || Number(CFG.pageSize) || 50;
         var theme = root.querySelector("#set-theme"); theme.innerHTML = FH.theme.renderPanelHtml(); FH.theme.bindPanel(theme);
         root.querySelector("#set-market").value = market; root.querySelector("#set-device").value = device; root.querySelector("#set-size").value = String(size);
         root.querySelector("#set-market").onchange = function (e) { FH.storage.write(FH.storage.KEYS.MARKET, e.target.value); U.toast(t("common.saved"), "ok"); };
@@ -490,7 +496,15 @@
           res = res || {};
           return t("imgdiag.bulkProgress", { queued: res.newlyQueued || 0, already: res.alreadyQueued || 0, valid: res.alreadyValid || 0, remaining: res.remaining || 0 }) + (res.complete ? " " + t("imgdiag.bulkComplete") : "");
         }); return; }
-      if (e.target.closest("#a-retry-h")) { action("a-retry-h", function () { return FH.data.admin.retry("hero"); }, "admin.retried"); return; }
+      if (e.target.closest("#a-audit-h")) { action("a-audit-h", function () { return FH.data.admin.bulkRecoverHeroes("audit_existing", 30, { restart: false }); }, function (res) {
+          res = res || {};
+          return t("imgdiag.auditProgress", { queued: res.newlyQueued || 0, valid: res.alreadyValid || 0, remaining: res.remaining || 0 });
+        }); return; }
+      if (e.target.closest("#a-review-h")) { st.imgState = "review"; render(); return; }
+      if (e.target.closest("#a-retry-h")) { action("a-retry-h", function () { return FH.data.admin.bulkRecoverHeroes("failed_only", 30, { restart: false }); }, function (res) {
+          res = res || {};
+          return t("imgdiag.bulkProgress", { queued: res.newlyQueued || 0, already: res.alreadyQueued || 0, valid: res.alreadyValid || 0, remaining: res.remaining || 0 });
+        }); return; }
       if (e.target.closest("#a-export") && st.library) {
         U.downloadJSON("fliphub-r2-hero-manifest.json", { generatedAt: new Date().toISOString(), imagesConfigured: st.library.imagesConfigured, stats: st.library.stats || null, assets: st.library.assets || [] });
         return;

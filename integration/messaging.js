@@ -115,7 +115,9 @@ export function createMessaging(deps) {
       list.push({
         id, email, role: p.role, employee, source: employee ? link.source : null, active: Boolean(employee) || p.role === "admin",
         name: employee ? employee.name : (p.name || (p.role === "admin" ? "Administrator" : "Employee")),
-        groups: employee ? ["g-all", employee.group === "marketers" ? "g-marketers" : "g-website"] : p.role === "admin" ? ["g-all"] : []
+        /* 2.6.2: an administrator of the allowlist belongs to all three official company groups, with or without a directory
+           link. This is membership of the GROUPS only: direct conversations are authorized by their participants (openConversation). */
+        groups: p.role === "admin" ? GROUPS.map((g) => g.id) : employee ? ["g-all", employee.group === "marketers" ? "g-marketers" : "g-website"] : []
       });
     }
     return { list, byId: new Map(list.map((a) => [a.id, a])) };

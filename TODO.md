@@ -1,3 +1,12 @@
+# TODO — PLNT FlipHub 2.6.2 (administrator)
+- [ ] Deploy both Workers and check the points in `UPGRADE_2.6.2.md` section 5.
+- [ ] Run the hero recovery utility: dry run, then `npm run heroes -- --only all --apply`.
+- [ ] Set `CLICKUP_WRITE_ENABLED=1` and `CLICKUP_WRITE_ROLES=admin`, then save one field on one agreed task.
+- [ ] Renew the expired domains of "i" and "Tanah Subur"; repair the dead hero addresses on the SG pages of EyeMask Anti Kedut and Spray Sakit Gigi.
+- [ ] Add employee accounts to Cloudflare Access and `FLIPHUB_EMPLOYEE_ROLES`, then link them in Messages → Accounts.
+
+---
+
 # TODO — PLNT FlipHub 2.6.1 (administrator)
 - [ ] Push and deploy both Workers (`UPGRADE_2.6.1.md`), then check `/api/fh/health` and Settings → Images over one or two days.
 - [ ] Repair the expired domains of "i" and "Tanah Subur"; add or upload hero artwork for "Apple Cider Gummy" and "Rempah Ayam Madu".

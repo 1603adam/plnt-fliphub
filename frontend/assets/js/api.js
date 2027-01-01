@@ -279,7 +279,7 @@
     confirmHero: function (taskId, market) { return adminCall("/private/hero/confirm", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     restoreHero: function (taskId, market) { return adminCall("/private/hero/restore", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     clearHeroOverride: function (taskId, market) { return adminCall("/private/hero/clear-override", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
-    bulkRecoverHeroes: function (mode, limit) { return adminCall("/private/hero/recover", { method: "POST", timeoutMs: 25000, body: { mode: mode || "missing_and_failed", limit: limit || 30 } }); },
+    bulkRecoverHeroes: function (mode, limit, opts) { return adminCall("/private/hero/recover", { method: "POST", timeoutMs: 25000, body: Object.assign({ mode: mode || "missing_and_failed", limit: limit || 30 }, opts || {}) }); },
     retryHeroOne: function (taskId, market) { return adminCall("/private/hero/retry-one", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), market: U.cleanMarket(market) } }); },
     uploadHero: function (taskId, market, file) {
       var fd = new FormData(); fd.append("taskId", U.cleanId(taskId)); fd.append("market", U.cleanMarket(market)); fd.append("file", file);
@@ -307,11 +307,24 @@
     return state.publicResult;
   }
 
-  function taskOptions(refresh, taskId) { return adminCall(U.buildUrl("/private/task/options", Object.assign({}, refresh ? { refresh: 1 } : {}, taskId ? { taskId: taskId } : {})), { timeoutMs: 20000 }); }
+  var optsCache = Object.create(null), OPTS_TTL_MS = 60000;
+  function clearOptionsCache() { optsCache = Object.create(null); }
+  function writeState(taskId) { return adminCall(U.buildUrl("/private/task/options", Object.assign({ diagnose: 1 }, taskId ? { taskId: taskId } : {})), { timeoutMs: 20000 }).then(function (r) { return r.state; }); }
+  function taskOptions(refresh, taskId) {
+    var key = String(taskId ? U.cleanId(taskId) : "__list__");
+    var hit = optsCache[key];
+    if (!refresh && hit && Date.now() - hit.at < OPTS_TTL_MS) return hit.p;
+    var p = adminCall(U.buildUrl("/private/task/options", Object.assign({}, refresh ? { refresh: 1 } : {}, taskId ? { taskId: taskId } : {})), { timeoutMs: 20000 });
+    optsCache[key] = { at: Date.now(), p: p };
+    p.catch(function () { if (optsCache[key] && optsCache[key].p === p) delete optsCache[key]; });
+    return p;
+  }
   function taskActivity(taskId) { return request("/private/activity" + (taskId ? "?taskId=" + encodeURIComponent(U.cleanId(taskId)) : ""), { timeoutMs: 15000 }); }
-  function createTask(payload) { return adminCall("/private/task/create", { method: "POST", timeoutMs: 45000, body: payload }); }
-  function resolveCreate(payload) { return adminCall("/private/task/create/resolve", { method: "POST", timeoutMs: 45000, body: payload }); }
-  function updateTask(payload) { return adminCall("/private/task/update", { method: "POST", timeoutMs: 45000, body: payload }); }
+  function taskComments(taskId) { return request("/private/task/comments?id=" + encodeURIComponent(U.cleanId(taskId)), { timeoutMs: 15000 }); }
+  function addTaskComment(taskId, text) { return adminCall("/private/task/comments", { method: "POST", timeoutMs: 20000, body: { taskId: U.cleanId(taskId), text: String(text || "") } }); }
+  function createTask(payload) { clearOptionsCache(); return adminCall("/private/task/create", { method: "POST", timeoutMs: 45000, body: payload }); }
+  function resolveCreate(payload) { clearOptionsCache(); return adminCall("/private/task/create/resolve", { method: "POST", timeoutMs: 45000, body: payload }); }
+  function updateTask(payload) { return adminCall("/private/task/update", { method: "POST", timeoutMs: 45000, body: payload }).then(function (res) { clearOptionsCache(); return res; }); }
 
   function getState() {
     return {
@@ -331,9 +344,9 @@
       var id = U.cleanId(task.id), prepared = prepareTask(JSON.parse(JSON.stringify(task)));
       prepared._print = fingerprint(prepared);
       state.details[id + "@" + (state.version || "")] = prepared;
-      if (state.byId[id]) { state.byId[id] = prepared; var idx = state.tasks.indexOf(state.byId[id]); if (idx >= 0) state.tasks[idx] = prepared; }
+      if (state.byId[id]) { var old = state.byId[id]; state.byId[id] = prepared; var idx = state.tasks.indexOf(old); if (idx >= 0) state.tasks[idx] = prepared; }
     },
-    getTaskDetail: getTaskDetail, taskOptions: taskOptions, taskActivity: taskActivity, createTask: createTask, resolveCreate: resolveCreate, updateTask: updateTask, admin: admin, getPublicCatalogue: getPublicCatalogue, getCustomerView: getCustomerView, isAuthError: isAuthError,
+    getTaskDetail: getTaskDetail, taskOptions: taskOptions, writeState: writeState, taskActivity: taskActivity, taskComments: taskComments, addTaskComment: addTaskComment, clearOptionsCache: clearOptionsCache, createTask: createTask, resolveCreate: resolveCreate, updateTask: updateTask, admin: admin, getPublicCatalogue: getPublicCatalogue, getCustomerView: getCustomerView, isAuthError: isAuthError,
     isAuthenticated: function () { return Boolean(state.user); }
   };
 })(window);

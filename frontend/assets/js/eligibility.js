@@ -89,20 +89,48 @@
       if (want.indexOf("w:") === 0 && u.id && ("w:" + String(u.id)) === want) return true;
       if (want.indexOf("t:") === 0 && cleanPersonText(res.name) === wantLower.slice(2)) return true;
     }
-    // Native unmapped assignees explicitly aliased to website_team (or matching canonical team)
-    var unmapped = task.unmapped_assignees || [];
-    for (var j = 0; j < unmapped.length; j += 1) {
-      var ua = unmapped[j];
-      var al = ua.id && aliases ? aliases[String(ua.id)] : null;
-      if (al && al.group === "website_team") {
-        var ur = resolveWebsitePerson(ua, aliases);
-        if (ur.key === want || (ua.id && String(ua.id) === want)) return true;
-      } else if (!al || !al.group) {
-        var uc = canonicalTeamEntry(ua.name);
-        if (uc && ("t:" + uc.key) === want) return true;
-      }
-    }
+    // 2.6.2: only the Website Assignee field decides. A native ClickUp assignee is a different role and is not shown as the
+    // website owner on the card, so it must not match this filter either.
     return false;
+  }
+
+  /* 2.6.2: the ONE source of Website Assignee filter options. It uses the same resolveWebsitePerson() that prints the names on
+     the website cards, so a name that is visible on a card is always selectable, whichever scripts are loaded (people.js was
+     missing for employees who entered through "/", which left only "Unassigned" in the list).
+     Only the Website Assignee field counts: native ClickUp assignees and marketers never become options here. */
+  function assigneeOptions(tasks, aliases) {
+    var current = WEBSITE_TEAM_CANONICAL.map(function (m) { return { value: "t:" + m.key, label: m.name, group: "current" }; });
+    var seen = Object.create(null), rest = [];
+    current.forEach(function (o) { seen[o.value] = o; });
+    (tasks || []).forEach(function (task) {
+      ((task && task.website_assignees) || []).forEach(function (u) {
+        var p = resolveWebsitePerson(u, aliases);
+        if (!p || !p.key || p.key === "w:" || seen[p.key]) return;
+        var marketer = p.group === "marketer" || KNOWN_MARKETERS.some(function (m) { return normPerson(m.name) === cleanPersonText(p.name); });
+        var o = { value: p.key, label: p.name, id: p.id, group: p.group === "website_team" ? "current" : marketer ? "other" : "former" };
+        seen[p.key] = o; rest.push(o);
+      });
+    });
+    // Two different ClickUp users may share a display name: both stay, told apart by their ID.
+    var names = Object.create(null);
+    current.concat(rest).forEach(function (o) { var k = cleanPersonText(o.label); names[k] = (names[k] || 0) + 1; });
+    rest.forEach(function (o) { if (names[cleanPersonText(o.label)] > 1 && o.id) o.label += " (#" + o.id + ")"; });
+    rest.sort(function (a, b) { return a.label.localeCompare(b.label); });
+    var order = { current: 0, former: 1, other: 2 };
+    return current.concat(rest).sort(function (a, b) { return order[a.group] - order[b.group]; });
+  }
+  /* A saved or linked filter may still hold an older value (a ClickUp ID, a name, "w:<id>"): translate it to today's option. */
+  function normalizeAssigneeFilter(value, tasks, aliases) {
+    if (!value || value === "__none") return value || "";
+    var options = assigneeOptions(tasks, aliases);
+    if (options.some(function (o) { return o.value === value; })) return value;
+    var canon = canonicalTeamEntry(String(value).replace(/^[tw]:/, ""));
+    if (canon) return "t:" + canon.key;
+    for (var i = 0; i < (tasks || []).length; i += 1) {
+      var list = tasks[i].website_assignees || [];
+      for (var j = 0; j < list.length; j += 1) if (matchAssignee({ website_assignees: [list[j]] }, value, aliases)) return resolveWebsitePerson(list[j], aliases).key;
+    }
+    return "";
   }
 
   function normKey(s) { return String(s === null || s === undefined ? "" : s).trim().replace(/[\s_\-]+/g, " ").toUpperCase(); }
@@ -221,7 +249,7 @@
   FH.eligibility = {
     POLICY: POLICY, KNOWN_MARKETERS: KNOWN_MARKETERS, WEBSITE_TEAM_CANONICAL: WEBSITE_TEAM_CANONICAL,
     cleanPersonText: cleanPersonText, canonicalTeamEntry: canonicalTeamEntry, canonicalTeamName: canonicalTeamName,
-    resolveWebsitePerson: resolveWebsitePerson, matchAssignee: matchAssignee,
+    resolveWebsitePerson: resolveWebsitePerson, matchAssignee: matchAssignee, assigneeOptions: assigneeOptions, normalizeAssigneeFilter: normalizeAssigneeFilter,
     normKey: normKey, classify: classify, isBuilt: isBuilt, marketAvailable: marketAvailable,
     hasAnyLink: hasAnyLink, marketPreviewable: marketPreviewable, previewMarket: previewMarket,
     normalizeUrl: normalizeUrl, isBuiltWebsite: isBuiltWebsite, bestHeroMarket: bestHeroMarket,

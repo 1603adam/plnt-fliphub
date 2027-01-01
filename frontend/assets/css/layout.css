@@ -141,11 +141,11 @@ html[data-color-mode="dark"] .site-url { color: var(--brand); }
 .studio-canvas { position: relative; flex: 0 0 auto; margin: 0 auto; }   /* auto margins centre it without clipping the left edge when it overflows */
 /* The shell is the device body; .device-view is exactly the website's viewport. Nothing may take space inside the view. */
 .device-shell { position: relative; box-sizing: border-box; transform-origin: top left; background: #1b211d; border: 0; border-radius: 8px; box-shadow: 0 0 0 1px var(--border-strong); }
-.device-shell.is-phone { border-radius: 34px; }
-.device-shell.is-tablet { border-radius: 26px; }
+.device-shell.is-phone { border-radius: 20px; }
+.device-shell.is-tablet { border-radius: 16px; }
 .device-view { position: relative; box-sizing: content-box; padding: 0; border: 0; overflow: hidden; background: #fff; border-radius: 8px; }
-.is-phone > .device-view { border-radius: 24px; }
-.is-tablet > .device-view { border-radius: 12px; }
+.is-phone > .device-view { border-radius: 15px; }
+.is-tablet > .device-view { border-radius: 10px; }
 .device-view iframe { display: block; width: 100%; height: 100%; border: 0; margin: 0; background: #fff; }
 .studio-note { padding: 0 4px; }
 .studio-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 4px; }

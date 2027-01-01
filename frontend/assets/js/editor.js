@@ -298,7 +298,9 @@
       U.toast(partial ? t("ed.createdPartial", { fields: res.failed.map(function (f) { return f.field; }).join(", ") }) : t("ed.createdToast"), partial ? "warn" : "ok");
       document.dispatchEvent(new CustomEvent("fh:task-written", { detail: { taskId: res.taskId, created: true, task: res.task } }));
       if (res.task && FH.data.updateTaskDetailCache) FH.data.updateTaskDetailCache(res.task);
-      if (FH.shell) FH.shell.navigate(U.buildUrl("task-details.html", partial ? { id: res.taskId, edit: 1 } : { id: res.taskId }), { force: true });
+      /* 2.6.3: the new task opens in the task workspace above the list, and its fields are edited in place from there. */
+      if (FH.taskModal && res.taskId) FH.taskModal.open(res.taskId, "", { created: true });
+      else if (FH.shell) FH.shell.navigate(U.buildUrl("task-details.html", { id: res.taskId }), { force: true });
       setTimeout(function () { FH.data.loadSnapshot(true).catch(function () {}); if (FH.data.checkVersion) FH.data.checkVersion(); }, 900);
     }
     /* Recovery panel for an attempt whose outcome is unknown: check ClickUp, link the task, or confirm it was not created. */

@@ -1,3 +1,31 @@
+# Deployment checklist — 2.6.4
+- [ ] `git push origin main`, then `npx wrangler deploy --config wrangler.public.jsonc`
+- [ ] `/api/fh/health` reports `2.6.4`
+- [ ] Verify task modal Back / Forward / Refresh, URL click-to-edit vs open icon, inline retry payloads, and Activity & Comments
+- [ ] Verify Settings → Images shows 4 recovery actions and unresolved failures table
+- [ ] Run `cd tests && npm run heroes -- --only all` (dry run) then `--apply` to clear remaining hero backlog
+
+---
+
+# Deployment checklist — 2.6.3
+- [ ] `git push origin main`, then `npx wrangler deploy --config wrangler.public.jsonc`
+- [ ] `/api/fh/health` shows 2.6.3; reload open FlipHub tabs once
+- [ ] Open a task from Tasks: workspace above the list, no Edit Mode button
+- [ ] Click a name, status, marketer, assignee, SKU and remarks; each saves in place
+- [ ] Change a status and a marketer straight in the Tasks table
+- [ ] Create a task: compact modal, then the workspace; the row appears in the list
+
+---
+
+# Deployment checklist — 2.6.2
+- [ ] `git push origin main`, then `npx wrangler deploy --config wrangler.public.jsonc`
+- [ ] `/api/fh/health` shows 2.6.2
+- [ ] Websites filter, Preview devices, Messages groups (`UPGRADE_2.6.2.md` section 5)
+- [ ] Hero recovery: dry run, then `--apply`
+- [ ] Editing settings, one agreed test task
+
+---
+
 ## 2.6.1 — what to deploy
 Both Workers; no new bindings, secrets or variables; do not delete R2 objects.
 1. `git push origin main`, then `npx wrangler deploy --config wrangler.public.jsonc`.

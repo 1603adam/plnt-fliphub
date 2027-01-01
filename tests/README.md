@@ -53,3 +53,13 @@ These are local/mocked tests: they do not prove the live Cloudflare deployment. 
 ## 2.6.1
 - `npm run test:v261` (part of `test:all`): create lifecycle including a crash after ClickUp succeeded, editing comparisons, account links, destinations, hero selection.
 - `npm run test:real`: live product websites through the real pipeline (read-only, needs internet); report and contact sheets in `<tmp>/fliphub-real`.
+
+## 2.6.2
+- `npm run test:v262` and `npm run test:browser:262` reproduce the problems reported from production.
+- `npm run heroes -- --help` is the administrator's browser recovery utility (`hero-recover.mjs`, `hero-render.mjs`). It is a tool, not a test, and writes only with `--apply`.
+
+## 2.6.3
+- `npm run test:browser:263` is the behavioural acceptance suite for the interactive task workspace (14 scenarios). `npm run test:browsers` runs all four browser suites.
+
+## 2.6.4
+- `npm run test:v264` and `npm run test:browser:264` verify visual hero recovery security/network/composite/fallback stages, public portal auto-recovery, retry payloads, unsaved guard, URL edit separation, modal Back/Forward/Refresh history, comments endpoint, and Settings → Images actions.

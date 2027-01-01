@@ -40,6 +40,33 @@
 - **Tests:** original suite 80/80 + new `v250.test.mjs` 6/6 = 86/86; syntax checks pass. Playwright browser suites not run in sandbox; see `UPGRADE_2.5.0.md`.
 - **Unchanged:** Worker names, Wrangler configs, R2 bucket, Access team/AUD, 5-minute cron, existing API routes, public product key contract, all existing files/paths.
 
+## 2.6.4 — 2027-01-01
+- Added: multi-stage visual hero recovery (`tests/hero-render.mjs`, `tests/hero-recover.mjs`) with URL/IP/domain/DNS security guards, desktop fallback, bounded network image inventory, perceptual dHash+SSIM comparison, exact overlay-hidden composite screenshot fallback, MY↔SG same-product fallback, attachment fallback, and 10-state audit report.
+- Fixed: `public-portal/assets/portal.js` clears stale failed-image state when images appear or update and appends cache-busting retry query params without losing filters.
+- Fixed: `dashboard.js` preserves exact intended retry payloads & conflict baselines per field, protects unsaved edits on field switch with Save/Discard/Continue editing, guards stale concurrent save responses, prevents picker dismissal on scroll, separates editable URL text from external-link icons, and completes modal Back/Forward/Refresh history (`shell.js`).
+- Added: on-demand `GET/POST /api/fh/private/task/comments` (never stored in R2 snapshots, separate from Messages, admin write-gated) and collapsible Activity & Comments panel.
+- Added: 60s `taskOptions` cache & `updateTaskDetailCache` fix in `api.js`; AVIF `ispe` dimension reading, `audit_existing` bulk recovery mode, and `screenshotFallbacks`/`processing`/`websiteNotBuilt`/`unresolvedItems` diagnostics in `worker.js` and Settings → Images (`workspace-extra.js`).
+- Cleaned: removed 11 verified-unreferenced SVG files and 4 empty directories under `frontend/assets/images/`.
+
+## 2.6.3 — 2027-01-01
+- Added: one floating task workspace for every page (Tasks, Websites, Website table, Team, Overview, shared tasks, notifications), with browser Back support and focus return.
+- Changed: every supported field is edited in place with the right control; the global Edit Mode button is removed ("Edit all fields" stays as an optional secondary action).
+- Added: immediate save for status, people, toggles and dates; Enter to save text, Escape to cancel, Save and Cancel for multiline fields; per-field Saving / Saved / Could not save with Retry and Reload.
+- Added: background sync never replaces a field being edited. Conflict detection and the authoritative ClickUp readback are unchanged.
+- Added: status, marketer and website-assignee pickers directly in the Tasks table; New Task opens a compact modal and the created task opens in the workspace.
+- Fixed: a task that ClickUp has but the snapshot has not collected yet can be edited at once.
+- Fixed: a picker is measured and clamped before it is shown; a hidden field pencil can no longer cover the header controls.
+
+## 2.6.2 — 2027-01-01
+- Fixed: website assignee filter was empty after entering through `/` (missing `people.js`); options and cards now share one identity source.
+- Fixed: the administrator belongs to All Teams, Marketers and Website Team. Direct messages stay private.
+- Changed: Preview, Compare and Settings offer Phone, Tablet and Desktop only.
+- Added: visible reason and settings when task editing is off; line-by-line permission state; separate messages for an invalid token and a refused write.
+- Changed: the hero is the first principal picture of the page. Ratio, size and file name no longer decide. Luxana page IDs are resolved, inline Elementor styles and phone posters are read, entrance animations are not popups, purchase notices are ignored.
+- Changed: READY and PAUSE products get every second free hero turn, also before their link is verified.
+- Added: browser recovery utility (`tests/hero-recover.mjs`), import through the existing administrator upload route, evidence per image.
+- Added: Settings → Images shows each pipeline stage separately.
+
 ## 2.4.2 — UX simplification, employee correction & hero recovery (30 Dec 2026)
 
 Same Workers, R2 bucket, Access, secrets and cron as 2.4.1. Nothing in R2 was deleted. Quick QA remains removed.

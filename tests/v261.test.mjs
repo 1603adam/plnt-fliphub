@@ -250,9 +250,14 @@ test("destinations: parked and hosting pages are recognised; product pages and c
 /* ------------------------------------------------ hero selection and recovery (structures observed on live pages) */
 const pickOf = (html, base, extra) => chooseHero(extractHeroCandidates(html, base || "https://sgmoringaplus.grabsini.com/", {}, extra));
 const img = (src, alt) => `<img src="https://sgmoringaplus.grabsini.com/wp-content/uploads/${src}" alt="${alt || ""}" width="1024" height="1024">`;
-test("hero: symptom photos after a problem question lose to the product introduced afterwards", () => {
+// 2.6.2: the company redefined the hero as the FIRST principal picture of the page, whatever it shows, so the product further down no
+// longer wins. What stays from 2.6.1: such a choice is never certain. (The live As-Syifa page opens with a poster that is a CSS
+// background; the poster is now read from the page's own styles and wins with high confidence, see the second half.)
+test("hero: a page that opens with symptom photos keeps its first picture with low confidence; artwork above them wins", () => {
   const html = `<title>As Syifa</title><h2>Pernahkah anda hadapi situasi ini?</h2><h2>Sering kebas</h2>${img("a1.jpeg")}<h2>Bacaan gula naik</h2>${img("a2.jpeg")}<h2>Letih</h2>${img("a3.jpeg")}<h2>Memperkenalkan</h2>${img("22de.png")}${img("357a.png")}`;
-  const r = pickOf(html); assert.equal(r.decision, "auto"); assert.match(r.pick.url, /22de\.png$/); assert.equal(r.rule, "solution-intro"); assert.ok(r.confidence < 0.8, "reported for review");
+  const r = pickOf(html); assert.equal(r.decision, "auto"); assert.match(r.pick.url, /a1\.jpeg$/); assert.ok(r.confidence < 0.8, "reported for review, never replaces an image");
+  const css = `.elementor-element-aa11bb2{background-image:url("https://sgmoringaplus.grabsini.com/wp-content/uploads/poster.png");}`, page = `<div data-elementor-type="wp-page"><div class="elementor-element elementor-element-aa11bb2 e-con e-parent"></div><div class="elementor-element e-con e-parent">${html}</div></div>`;
+  const top = pickOf(page, null, { backgrounds: parseElementorBackgrounds(css, page) }); assert.match(top.pick.url, /poster\.png$/); assert.ok(top.confidence >= 0.8);
 });
 test("hero: a transparent-background cut-out is a product image; a phone variant of a poster is not a second candidate", () => {
   const cut = pickOf(`<title>Jus Beetroot</title>${img("Make_transparent_background_promote_2K-Photoroom.png", "Jus Beetroot")}${img("Mirror_image_eye.jpeg", "badan letih")}`, "https://sgjus.grabsini.com/");
@@ -260,8 +265,10 @@ test("hero: a transparent-background cut-out is a product image; a phone variant
   const base = "https://gigi.ordersini.co/", up = base + "wp-content/uploads/";
   const html = `<body class="page-id-19"><div data-elementor-type="wp-page"><div class="elementor-element elementor-element-ee071b8 e-con e-parent"></div><div class="elementor-element elementor-element-cc12 e-con e-parent"><img src="${up}stain.jpeg" width="1024" height="1024"></div></div>`;
   const css = `.elementor-19 .elementor-element.elementor-element-ee071b8{background-image:url("${up}desktop.png");}@media(max-width:767px){.elementor-19 .elementor-element.elementor-element-ee071b8{background-image:url("${up}mobile.png");}}`;
-  const bgs = parseElementorBackgrounds(css, html); assert.deepEqual(bgs.map((b) => b.url), [up + "desktop.png"]);
-  assert.equal(pickOf(html, base, { backgrounds: bgs }).pick.url, up + "desktop.png");
+  // 2.6.2: still ONE candidate, but the phone rule supplies it. These are phone pages, and on the live Mr Bentong page the two
+  // rules show different artwork: customers see the phone one (checked in a rendered 390 x 844 page).
+  const bgs = parseElementorBackgrounds(css, html); assert.deepEqual(bgs.map((b) => b.url), [up + "mobile.png"]);
+  assert.equal(pickOf(html, base, { backgrounds: bgs }).pick.url, up + "mobile.png");
 });
 test("hero: a file referenced on a dead sibling host is recovered from the page's own host", async () => {
   offset = 0;

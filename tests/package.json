@@ -2,7 +2,7 @@
   "name": "plnt-fliphub-tests",
   "private": true,
   "type": "module",
-  "description": "Local tests for PLNT FlipHub 2.5.0 (corrected release). --test-force-exit is used because the Node test runner otherwise keeps the process alive after the last assertion when a harness binding is still referenced; every assertion still runs and is reported. Not deployed: the Worker bundles only include integration/*.js, frontend/ and public-portal/.",
+  "description": "Local tests for PLNT FlipHub 2.6.4. --test-force-exit is used because the Node test runner otherwise keeps the process alive after the last assertion when a harness binding is still referenced; every assertion still runs and is reported. Not deployed: the Worker bundles only include integration/*.js, frontend/ and public-portal/.",
   "scripts": {
     "test:worker": "node --test --test-concurrency=1 worker.test.mjs",
     "test:browser": "node e2e.mjs",
@@ -15,7 +15,7 @@
     "test:v232": "node --test --test-concurrency=1 v232.test.mjs",
     "test:v241": "node --test --test-concurrency=1 v241.test.mjs",
     "test:v242": "node --test --test-concurrency=1 v242.test.mjs",
-    "test:all": "node --test --test-force-exit --test-concurrency=1 v231.test.mjs v232.test.mjs v233.test.mjs v241.test.mjs v242.test.mjs worker.test.mjs v23.test.mjs free-plan.test.mjs v250.test.mjs v250-corrective.test.mjs v251.test.mjs v251-hero.test.mjs v260.test.mjs v261.test.mjs",
+    "test:all": "node --test --test-force-exit --test-concurrency=1 v231.test.mjs v232.test.mjs v233.test.mjs v241.test.mjs v242.test.mjs worker.test.mjs v23.test.mjs free-plan.test.mjs v250.test.mjs v250-corrective.test.mjs v251.test.mjs v251-hero.test.mjs v260.test.mjs v261.test.mjs v262.test.mjs v264.test.mjs",
     "test:browser:232": "node e2e-232.mjs",
     "test:v233": "node --test --test-concurrency=1 v233.test.mjs",
     "test:browser:233": "node e2e-233.mjs",
@@ -27,7 +27,14 @@
     "test:v260": "node --test --test-force-exit --test-concurrency=1 v260.test.mjs",
     "test:browser:260": "node e2e-260.mjs",
     "test:v261": "node --test --test-force-exit --test-concurrency=1 v261.test.mjs",
-    "test:real": "node real-landing-pages.mjs --all --browser"
+    "test:v262": "node --test --test-force-exit --test-concurrency=1 v262.test.mjs",
+    "test:browser:262": "node e2e-262.mjs",
+    "heroes": "node hero-recover.mjs",
+    "test:real": "node real-landing-pages.mjs --all --browser",
+    "test:browser:263": "node e2e-263.mjs",
+    "test:browsers": "npm run test:browser:251 && npm run test:browser:260 && npm run test:browser:262 && npm run test:browser:263 && npm run test:browser:264",
+    "test:v264": "node --test --test-force-exit --test-concurrency=1 v264.test.mjs",
+    "test:browser:264": "node e2e-264.mjs"
   },
   "devDependencies": {
     "playwright": "^1.50.0",

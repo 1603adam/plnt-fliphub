@@ -8,12 +8,18 @@
      the device border (bezel) is drawn OUTSIDE it. Before, a 1px border inside a border-box shell made "390 × 844"
      a 388 × 842 viewport, Compare used other heights, and Fit ignored the available height. */
   var DEVICES = {
-    phoneS: { key: "preview.phoneS", w: 360, h: 800, icon: "smartphone", bezel: 10 },
-    phone: { key: "preview.phone", w: 390, h: 844, icon: "smartphone", bezel: 10 },
-    phoneL: { key: "preview.phoneL", w: 430, h: 932, icon: "smartphone", bezel: 10 },
-    tablet: { key: "preview.tablet", w: 768, h: 1024, icon: "tablet", bezel: 14 },
+    phone: { key: "preview.phone", w: 390, h: 844, icon: "smartphone", bezel: 5 },
+    tablet: { key: "preview.tablet", w: 768, h: 1024, icon: "tablet", bezel: 6 },
     desktop: { key: "preview.desktop", w: 1280, h: 800, icon: "monitor", bezel: 0 }
   };
+  /* 2.6.2: three controls only. A remembered "small phone" or "large phone" from an older version becomes Phone. */
+  function deviceKey(k, fallback) { return DEVICES[k] ? k : /^phone/.test(String(k || "")) ? "phone" : fallback || "desktop"; }
+  function deviceButtons(attr, active) {
+    return '<div class="seg device-seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVICES).map(function (k) {
+      var on = k === active;
+      return '<button type="button" class="seg-btn' + (on ? " is-active" : "") + '" ' + attr + '="' + k + '" aria-pressed="' + on + '" title="' + esc(deviceTitle(k)) + '">' + U.icon(DEVICES[k].icon, "icon-sm") + "<span>" + esc(t(DEVICES[k].key)) + "</span></button>";
+    }).join("") + "</div>";
+  }
   function deviceTitle(k) { return t(DEVICES[k].key) + " · " + DEVICES[k].w + " × " + DEVICES[k].h; }
   /* Fit: the largest uniform scale at which the whole device fits both ways (never enlarged, never stretched). */
   function fitScale(w, h, availW, availH) { return Math.min(1, Math.max(120, availW) / w, Math.max(200, availH) / h); }
@@ -248,7 +254,7 @@
       device: window.innerWidth < 760 ? "phone" : (FH.storage.read(FH.storage.KEYS.DEVICE) || "desktop"),
       fit: true, timer: null
     };
-    if (!DEVICES[st.device]) st.device = "desktop";
+    st.device = deviceKey(st.device);
     function mk() { return task.markets[st.market]; }
     function d() { return DEVICES[st.device]; }
     function render() {
@@ -257,7 +263,7 @@
         '<div class="studio-bar"><div class="studio-id"><a class="btn btn-sm btn-ghost" href="websites.html" data-back aria-label="' + esc(t("common.back")) + '">' + U.icon("arrowLeft", "icon-sm") + '</a>' +
           '<div class="min-w-0"><h1 class="studio-title truncate">' + esc(task.name) + '</h1><div class="row-xs row-wrap t-meta">' + (employee ? U.statusPill(task.status, task.status_color) : "") + '<span id="pv-health"></span></div></div></div>' +
         '<div class="studio-tools">' + (valid.length === 2 ? '<div class="seg" role="group" aria-label="' + esc(t("common.market")) + '">' + valid.map(function (m) { return '<button type="button" class="seg-btn" data-pv-market="' + m + '">' + m + "</button>"; }).join("") + "</div>" : "") +
-          '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVICES).map(function (k) { return '<button type="button" class="seg-btn" data-pv-device="' + k + '" title="' + esc(deviceTitle(k)) + '" aria-label="' + esc(deviceTitle(k)) + '">' + U.icon(DEVICES[k].icon, "icon-sm") + '<span class="t-mono">' + DEVICES[k].w + "</span></button>"; }).join("") + "</div>" +
+          deviceButtons("data-pv-device", st.device) +
           '<div class="seg" role="group" aria-label="' + esc(t("preview.size")) + '"><button type="button" class="seg-btn" data-pv-fit="fit" title="' + esc(t("preview.fitTip")) + '">' + esc(t("preview.fit")) + '</button><button type="button" class="seg-btn" data-pv-fit="actual" title="' + esc(t("preview.actualTip")) + '">100%</button></div>' +
           '<button type="button" class="icon-btn" data-pv-reload title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + "</button>" +
           '<button type="button" class="icon-btn" data-pv-fullscreen title="' + esc(t("preview.fullscreen")) + '" aria-label="' + esc(t("preview.fullscreen")) + '">' + U.icon("maximize", "icon-sm") + "</button>" +
@@ -294,7 +300,7 @@
     }
     function applyMarket() {
       root.querySelectorAll("[data-pv-market]").forEach(function (b) { var m = b.getAttribute("data-pv-market"); b.disabled = !task.markets[m].available; b.classList.toggle("is-active", m === st.market); b.setAttribute("aria-pressed", String(m === st.market)); });
-      root.querySelectorAll("[data-pv-device]").forEach(function (b) { b.classList.toggle("is-active", b.getAttribute("data-pv-device") === st.device); });
+      root.querySelectorAll("[data-pv-device]").forEach(function (b) { var on = b.getAttribute("data-pv-device") === st.device; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });
       paintFit();
       var h = root.querySelector("#pv-health"); if (h) h.innerHTML = healthBadge(mk());
       var open = root.querySelector("#pv-open"), url = externalUrl(mk());
@@ -459,7 +465,7 @@
             (mktOpts ? '<select id="cmp-mkt" class="select select-sm" aria-label="' + esc(t("col.marketer")) + '"><option value="">' + esc(t("filter.allMarketers")) + "</option>" + mktOpts + "</select>" : "") +
           "</div>" +
           '<div class="cmp2-tools">' +
-            '<div class="seg" role="group" aria-label="' + esc(t("preview.device")) + '">' + Object.keys(DEVW).map(function (k) { return '<button type="button" class="seg-btn' + (k === st.device ? " is-active" : "") + '" data-cmp-device="' + k + '" title="' + esc(deviceTitle(k)) + '" aria-label="' + esc(deviceTitle(k)) + '">' + U.icon(DEVICES[k].icon, "icon-sm") + '<span class="t-mono">' + DEVICES[k].w + "</span></button>"; }).join("") + "</div>" +
+            deviceButtons("data-cmp-device", st.device) +
             '<div class="seg cmp2-tabs" role="group" aria-label="Panel">' + st.slots.map(function (sl, i) { return '<button type="button" class="seg-btn' + (st.tab === i ? " is-active" : "") + '" data-cmp-tab="' + i + '">#' + (i + 1) + "</button>"; }).join("") + "</div>" +
             (st.slots.length < 3 && tasks.length >= 2 ? '<button type="button" class="btn btn-sm btn-secondary hide-md" id="cmp-add">' + U.icon("plus", "icon-sm") + "<span>" + esc(t("cmp.addPanel")) + "</span></button>" : "") +
             '<button type="button" class="icon-btn" data-cmp-reload-all title="' + esc(t("common.reload")) + '" aria-label="' + esc(t("common.reload")) + '">' + U.icon("refresh", "icon-sm") + "</button>" +
@@ -555,7 +561,7 @@
       var b;
       if ((b = e.target.closest("[data-cmp-device]"))) {
         st.device = b.getAttribute("data-cmp-device");
-        root.querySelectorAll("[data-cmp-device]").forEach(function (x) { x.classList.toggle("is-active", x === b); });
+        root.querySelectorAll("[data-cmp-device]").forEach(function (x) { x.classList.toggle("is-active", x === b); x.setAttribute("aria-pressed", String(x === b)); });
         fit(); return;
       }
       if ((b = e.target.closest("[data-cmp-tab]"))) {
@@ -606,7 +612,7 @@
   }
 
   FH.preview = {
-    DEVICES: DEVICES, SANDBOX: SANDBOX, heroHtml: heroHtml, heroThumbHtml: heroThumbHtml, heroState: heroState, heroStateMeta: heroStateMeta, heroPlaceholder: heroPlaceholder,
+    DEVICES: DEVICES, deviceKey: deviceKey, SANDBOX: SANDBOX, heroHtml: heroHtml, heroThumbHtml: heroThumbHtml, heroState: heroState, heroStateMeta: heroStateMeta, heroPlaceholder: heroPlaceholder,
     health: health, healthBadge: healthBadge, healthDetail: healthDetail, overlayHtml: overlayHtml, canEmbed: canEmbed, externalUrl: externalUrl,
     defaultMarket: defaultMarket, createQueue: createQueue, requestFullscreen: requestFullscreen, mountPreview: mountPreview, mountCompare: mountCompare
   };

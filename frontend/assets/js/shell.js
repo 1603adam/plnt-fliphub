@@ -145,6 +145,12 @@
         if (!shell.current || shell.current.page !== page) return;
         var qs = new URLSearchParams();
         Object.keys(query || {}).forEach(function (k) { if (query[k] !== undefined && query[k] !== null && query[k] !== "") qs.set(k, String(query[k])); });
+        // 2.6.4: keep active task workspace query parameters when a background list updates its URL.
+        if (FH.taskModal && FH.taskModal.isOpen && FH.taskModal.isOpen()) {
+          var cur = new URLSearchParams(window.location.search);
+          if (cur.has("task") && !qs.has("task")) qs.set("task", cur.get("task"));
+          if (cur.has("taskMarket") && !qs.has("taskMarket")) qs.set("taskMarket", cur.get("taskMarket"));
+        }
         var url = window.location.pathname + (qs.toString() ? "?" + qs.toString() : "");
         if (url === window.location.pathname + window.location.search) return;
         try { history.replaceState(Object.assign({}, history.state || {}, { fh: true }), "", url); } catch (e) {}
@@ -242,6 +248,12 @@
     var route = routeFor(a.href);
     if (!route) return;
     e.preventDefault();
+    /* 2.6.3: a task opens in the floating task workspace; the page behind keeps its filters, sorting and scroll position.
+       A link marked data-full-page, or a browser where the workspace is missing, still opens the standalone task page. */
+    if (route.page === "task-details" && !a.hasAttribute("data-full-page") && FH.taskModal && typeof FH.taskModal.open === "function") {
+      FH.taskModal.open(route.url.searchParams.get("id") || "", route.url.searchParams.get("market") || "", { opener: a });
+      return;
+    }
     navigate(a.href);
   }
 
@@ -304,7 +316,21 @@
     shell.user = user;
     renderChrome();
     document.addEventListener("click", onClick);
-    window.addEventListener("popstate", function () { shell.depth = Math.max(0, (shell.depth || 0) - 1); var r = routeFor(window.location.href); if (r) show(r, { pop: true }); });
+    function listSig(p) {
+      var q = new URLSearchParams(p.toString()); q.delete("task"); q.delete("taskMarket");
+      return q.toString();
+    }
+    var lastPage = page, lastListSig = listSig(new URLSearchParams(window.location.search));
+    window.addEventListener("popstate", function () {
+      shell.depth = Math.max(0, (shell.depth || 0) - 1);
+      var r = routeFor(window.location.href);
+      if (!r) return;
+      var sig = listSig(r.params);
+      // 2.6.4: when only ?task= / ?taskMarket= changed on the same page, leave the page & Forward stack intact for FH.taskModal.
+      if (r.page === lastPage && sig === lastListSig && FH.taskModal) return;
+      lastPage = r.page; lastListSig = sig;
+      show(r, { pop: true });
+    });
     document.addEventListener("fh:language-changed", onLang);
     shell.unsub = FH.data.subscribe(onData);
     if (FH.messages) FH.messages.start();
@@ -313,6 +339,9 @@
     var route = routeFor(window.location.href) || { page: page, params: U.params(), url: new URL(window.location.href) };
     if (opts.page) route.page = opts.page;
     show(route);
+    if (FH.taskModal && typeof FH.taskModal.restoreFromUrl === "function") {
+      setTimeout(function () { FH.taskModal.restoreFromUrl(); }, 0);
+    }
     if (!dataStarted) FH.data.watch().catch(function () {});
   }
 
