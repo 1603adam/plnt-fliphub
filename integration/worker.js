@@ -28,7 +28,7 @@ import { createMessaging } from "./messaging.js";
 import { HERO_LOGIC, KEYS } from "./shared.js";
 
 const SERVICE = "plnt-fliphub-api";
-const VERSION = "2.6.4";
+const VERSION = "2.6.5";
 const CLICKUP_BASE = "https://api.clickup.com/api/v2";
 const MAX_RETRIES = 2;
 const CLICKUP_TIMEOUT_MS = 15000;
@@ -101,6 +101,7 @@ class WorkerError extends Error {
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const normalizeName = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+function safeJson(text) { try { return JSON.parse(text); } catch (err) { return null; } }
 function escapeHtml(v) { return String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function securityHeaders(extra) {
   return Object.assign({ "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" }, extra || {});
@@ -367,6 +368,50 @@ function registeredDomain(host) {
   return reg;
 }
 function isIpHost(host) { return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.indexOf(":") >= 0 || /^\[/.test(host); }
+/* 2.6.5 §23: the browser recovery utility reports resource and image destinations. Every one of them is
+   re-validated here (defence in depth): approved HTTPS hosts only, no credentials, no non-standard ports and
+   never a private, loopback, link-local, CGNAT, metadata or otherwise non-public destination (SSRF + DNS
+   rebinding protection). Legitimate approved landing pages and image CDN hosts are unaffected. */
+const UNSAFE_HOSTNAME = /\.(localhost|local|internal|intranet|lan|home|corp|arpa|onion|ip6-arity\.invalid)$/i;
+function isUnsafeNetworkHost(host) {
+  const h = String(host || "").toLowerCase().replace(/\.$/, "");
+  if (!h) return true;
+  if (h === "localhost" || h.endsWith(".localhost") || UNSAFE_HOSTNAME.test(h)) return true;
+  if (h.indexOf(".") < 0) return true;
+  if (isIpHost(h)) {
+    const parts = h.split(".").map((x) => Number(x));
+    if (parts.length === 4 && parts.every((n) => n >= 0 && n <= 255)) {
+      const [a, b] = parts;
+      if (a === 0 || a === 10 || a === 127) return true;                                  // this-network, private, loopback
+      if (a === 169 && b === 254) return true;                                            // link-local + cloud metadata
+      if (a === 172 && b >= 16 && b <= 31) return true;                                   // private
+      if (a === 192 && b === 168) return true;                                            // private
+      if (a === 100 && b >= 64 && b <= 127) return true;                                  // CGNAT
+      if (a === 198 && (b === 18 || b === 19)) return true;                               // benchmarking
+      if (a >= 224) return true;                                                          // multicast / reserved / broadcast
+    }
+    return true;                                                                          // literal IPs that are not public IPv4 are refused
+  }
+  if (h.startsWith("[") || h.indexOf(":") >= 0) return true;                              // IPv6 literals are not approved destinations
+  return false;
+}
+/* A browser-reported source URL is only accepted when it is a public HTTPS URL on an approved image host or
+   on the same website host as the product itself. */
+function assertSafeRecoverySource(raw, env, websiteUrl) {
+  const clean = sanitizeLinkUrl(String(raw || ""));
+  if (!clean) throw new WorkerError(400, "UNSAFE_SOURCE_URL", "The reported image address is not a usable HTTPS URL.");
+  let u;
+  try { u = new URL(clean); } catch (err) { throw new WorkerError(400, "UNSAFE_SOURCE_URL", "The reported image address could not be parsed."); }
+  if (u.protocol !== "https:") throw new WorkerError(400, "UNSAFE_SOURCE_URL", "Only HTTPS image addresses are accepted.");
+  if (u.username || u.password) throw new WorkerError(400, "UNSAFE_SOURCE_URL", "Image addresses with credentials are refused.");
+  if (u.port && u.port !== "443") throw new WorkerError(400, "UNSAFE_SOURCE_URL", "Image addresses must use the standard HTTPS port.");
+  if (isUnsafeNetworkHost(u.hostname)) throw new WorkerError(400, "UNSAFE_SOURCE_URL", "Image addresses pointing at private or non-public destinations are blocked.");
+  const okImageHost = isApprovedImageUrl(clean, env);
+  const okWebsiteHost = Boolean(websiteUrl) && hostMatches(u.hostname, [urlInfo(websiteUrl).host || ""]);
+  if (!okImageHost && !okWebsiteHost) throw new WorkerError(400, "IMAGE_HOST_NOT_APPROVED", "The image address is not an approved image host for this product.");
+  return clean;
+}
+
 function isInternalHost(host) {
   host = String(host || "").toLowerCase().replace(/\.$/, "");
   return !host || isIpHost(host) || host === "localhost" || /\.(localhost|local|internal|intranet|lan|home|corp|arpa)$/.test(host) || host.indexOf(".") < 0;
@@ -2602,6 +2647,73 @@ const HERO_RETRY_MS = [30 * 60000, 6 * 3600000, 24 * 3600000];
 /* Confidence model (0–1). Images stored before 2.3.3 get the value implied by the rule that selected them. */
 const HERO_CONF = { "builder-hero-slot": 0.95, "opening-visual": 0.8, "browser-render": 0.97, "dominant-hero": 0.75, "first-large-image": 0.6, "product-intro": 0.6, "solution-intro": 0.65, "single-candidate": 0.55, "open-graph-only": 0.4, "alternate-candidate": 0.3, "same-creative": 0.7, "legacy-import": 0.5 };
 const HERO_STORE_MIN = 0.5, HERO_REPLACE_MIN = 0.8;
+/* 2.6.5 §23 + 2.6.5 audit: a visual mismatch between the proposed hero and the genuine opening artwork makes the
+   candidate UNCERTAIN. It is then never applied automatically — the stored image is kept and the proposed bytes are
+   held for administrator review and acceptance. Logging alone is not enough (2.6.4 audit finding).
+
+   EVIDENCE CONTRACT (single source of truth, shared with tests/hero-render.mjs and tests/hero-recover.mjs):
+     evidence.visualMatch = { same: boolean, dHashDistance: 0..64 raw differing bits, ssim: 0..1, diff: number|null, ratioDiff: number|null }
+   `ssim` is already a normalized 0..1 similarity; `dHashDistance` is a RAW bit distance and must be divided by 64
+   before it is compared with a ratio threshold. Aspect ratio alone is never a mismatch reason: a verified portrait
+   creative must not be rejected only because the previous stored image was square. */
+const VISUAL_MISMATCH = { ssim: 0.62, hashDistance: 0.42 };
+const DHASH_BITS = 64;
+function aspectOf(width, height) { const w = Number(width) || 0, h = Number(height) || 0; return w > 0 && h > 0 ? w / h : 0; }
+function aspectDrift(a, b) { const x = aspectOf(a[0], a[1]), y = aspectOf(b[0], b[1]); if (!x || !y) return 0; return Math.abs(x - y) / Math.min(x, y); }
+function numOrNull(v) { return typeof v === "number" && Number.isFinite(v) ? v : null; }
+/* Parses and validates whatever the browser recovery utility submitted. Malformed evidence degrades to "no
+   measurement" instead of throwing, so an import is never turned into a 500 by a bad evidence string. */
+function normalizeVisualEvidence(raw) {
+  const out = { parsed: false, error: null, visualMatch: null, similarity: null, hashDistance: null, same: null, dHashDistance: null, diff: null, ratioDiff: null, screenshotFallback: false, crossMarketFrom: null, viewport: null, sourceFrom: null };
+  if (raw === null || raw === undefined || raw === "") return out;
+  let ev = raw;
+  if (typeof raw === "string") { try { ev = JSON.parse(raw); } catch (err) { out.error = "EVIDENCE_NOT_JSON"; return out; } }
+  if (!ev || typeof ev !== "object") { out.error = "EVIDENCE_NOT_OBJECT"; return out; }
+  out.parsed = true;
+  out.screenshotFallback = ev.screenshotFallback === true;
+  out.crossMarketFrom = typeof ev.crossMarketFrom === "string" && /^(MY|SG)$/i.test(ev.crossMarketFrom) ? ev.crossMarketFrom.toUpperCase().slice(0, 8) : null;
+  out.viewport = typeof ev.viewport === "string" ? ev.viewport.slice(0, 24) : null;
+  out.sourceFrom = typeof ev.sourceFrom === "string" ? ev.sourceFrom.slice(0, 32) : null;
+  const vm = ev.visualMatch && typeof ev.visualMatch === "object" ? ev.visualMatch : null;
+  if (!vm) return out;
+  out.visualMatch = vm;
+  out.same = typeof vm.same === "boolean" ? vm.same : null;
+  out.similarity = numOrNull(vm.ssim);                       // normalized 0..1 structural similarity
+  out.dHashDistance = numOrNull(vm.dHashDistance);           // raw 0..64 differing bits
+  out.hashDistance = out.dHashDistance === null ? null : Math.min(1, Math.max(0, out.dHashDistance / DHASH_BITS));
+  out.diff = numOrNull(vm.diff);
+  out.ratioDiff = numOrNull(vm.ratioDiff);
+  return out;
+}
+/* Pure decision helper (unit tested): decides whether an incoming image may replace a stored one. */
+function visualMismatchDecision(prev, incoming, evidence) {
+  const ev = normalizeVisualEvidence(evidence);
+  const hasPrev = Boolean(prev && prev.state === "available" && prev.key);
+  const out = {
+    hasPrevious: hasPrev, manual: Boolean(prev && heroIsManual(prev)), measured: Boolean(ev.visualMatch),
+    similarity: ev.similarity, hashDistance: ev.hashDistance, same: ev.same, evidenceError: ev.error,
+    mismatch: false, review: false, reason: null
+  };
+  out.aspectDrift = Math.round(aspectDrift([prev && prev.width, prev && prev.height], [incoming && incoming.width, incoming && incoming.height]) * 100) / 100;
+  if (out.manual) { out.reason = "MANUAL_OVERRIDE"; return out; }
+  if (!hasPrev) { out.reason = "NO_STORED_IMAGE"; return out; }
+  if (prev.hash && incoming && incoming.hash && prev.hash === incoming.hash) { out.reason = "SAME_IMAGE"; return out; }
+  /* Without a real measurement nothing can be classified as uncertain: the automatic pipeline keeps working. */
+  if (!out.measured) { out.reason = ev.error || "NOT_MEASURED"; return out; }
+  /* The comparison itself says this is the same artwork: accept it, whatever the shapes are. */
+  if (out.same === true) { out.reason = "VISUAL_MATCH_SAME"; return out; }
+  if (out.same === false && out.similarity !== null && out.similarity < VISUAL_MISMATCH.ssim) {
+    out.mismatch = true; out.review = true; out.reason = "VISUAL_SIMILARITY_LOW"; return out;
+  }
+  if (out.same === false && out.hashDistance !== null && out.hashDistance > VISUAL_MISMATCH.hashDistance) {
+    out.mismatch = true; out.review = true; out.reason = "VISUAL_HASH_DISTANCE"; return out;
+  }
+  out.reason = out.same === false ? "VISUAL_DIFFERENCE_WITHIN_TOLERANCE" : "VISUALLY_CONSISTENT";
+  return out;
+}
+/* Where a proposed-but-uncertain image is held for administrator review. It is never written to a serving key. */
+function proposedReviewKey(taskId, market, hash, ext) { return `hero-review/${taskId}/${market}/proposed-${hash}.${ext || "img"}`; }
+function visualReviewDocKey(taskId, market) { return `state/hero-visual-review/${taskId}-${market}.json`; }
 /* The stored builder slot already proves that the older logic picked decoration (hero-background, hero-latar, …). */
 function heroKnownWrong(e) { return Boolean(e && e.state === "available" && !heroIsManual(e) && (e.logic || 0) < HERO_LOGIC && e.slot && /^hero/i.test(e.slot) && HERO_DECOR.test(String(e.slot).replace(/^hero/i, ""))); }
 /* 2.6.2: chosen from the rendered page in a real browser. Stronger than any reading of the markup: the background queue keeps it
@@ -3380,14 +3492,27 @@ async function importRenderedHero({ env, ctx, user, bucket, task, market, bytes,
   if (heroIsManual(prev)) throw new WorkerError(409, "MANUAL_OVERRIDE_KEPT", "An administrator chose this image by hand. It is not replaced automatically.");
   const sum = await shaBinary(bytes);
   if (rendered.sha256 && rendered.sha256 !== sum) throw new WorkerError(422, "IMAGE_DAMAGED", "The image was damaged during the transfer. Retry.");
-  const shot = rendered.method === "browser-screenshot", source = shot ? "" : sanitizeLinkUrl(rendered.sourceUrl) || "";
+  const shot = rendered.method === "browser-screenshot";
+  /* 2.6.5: the submitted evidence is parsed and validated ONCE, here, before anything reads it. The 2.6.5.0
+     regression was a use-before-declaration of this variable, which turned every browser import into HTTP 500. */
+  const evidenceInfo = normalizeVisualEvidence(rendered.evidence);
+  const evidence = evidenceInfo.parsed ? (typeof rendered.evidence === "string" ? safeJson(rendered.evidence) : rendered.evidence) : null;
+  /* 2.6.5 §23: the browser-reported image destination is re-validated on the server before anything is stored.
+     A labelled screenshot fallback carries no source URL, so there is nothing to validate for it. */
+  const source = shot ? "" : assertSafeRecoverySource(rendered.sourceUrl, env, url);
+  /* 2.6.5 §23 + audit §2: a genuine visual mismatch never replaces a verified stored image automatically. */
+  const sumForVisual = sum.slice(0, 24);
+  const incomingShape = imageDimensions(bytes);
+  const decision = visualMismatchDecision(prev, { hash: sumForVisual, width: incomingShape ? incomingShape.width : null, height: incomingShape ? incomingShape.height : null }, evidenceInfo);
+  if (decision.review) {
+    return await holdProposedForReview({ env, ctx, bucket, user, task, market, key, url, bytes, prev, decision, rendered, source, sum, evidenceInfo, evidence, shot });
+  }
   // Same image as the index says, but the stored file is not that image any more: write it again instead of keeping the damaged file.
   const held = prev && prev.state === "available" && prev.key && prev.hash === sum.slice(0, 24) ? await bucket.head(prev.key) : null;
   const damaged = Boolean(held && held.size !== undefined && held.size !== bytes.byteLength);
   const stored = Object.assign({}, await saveHeroBytes(env, bucket, bytes, task.id, market, source, url, rendered.method, prev, damaged));
   const stamp = new Date().toISOString();
   Object.assign(stored, { method: rendered.method, markup_source: "browser", source_url: source || null, slot: null, manual: false, suspect: false, last_known_good: false, retry_requested: false, confidence: shot ? 0.6 : 0.97, assessed_at: stamp, checked_at: stamp, logic: HERO_LOGIC });
-  let evidence = null; try { evidence = JSON.parse(rendered.evidence || "null"); } catch (err) {}
   if (evidence && evidence.crossMarketFrom && evidence.crossMarketFrom !== market) stored.shared_from = String(evidence.crossMarketFrom).slice(0, 8);
   if (prev && prev.key && prev.key !== stored.key) stored.previous_key = prev.key;
   let skipped = false;
@@ -3400,6 +3525,119 @@ async function importRenderedHero({ env, ctx, user, bucket, task, market, bytes,
     await rebuildViewsLater(env, ctx);
   }
   return json({ success: true, state: "available", method: rendered.method, sha256: sum, replaced: Boolean(prev && prev.key && prev.key !== stored.key), url: `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}/hero?v=${Date.parse(stored.updated_at)}`, width: stored.width, height: stored.height, size: stored.size }, 200);
+}
+
+/* 2.6.5: an uncertain candidate is HELD, not applied. The proposed bytes are stored under a review-only key
+   (never a serving key), the stored image stays exactly as it was, the index entry records why it is uncertain,
+   and an administrator can inspect and accept it through the two routes below. Nothing in the automatic recovery
+   queue is reset and no R2 object is deleted. */
+async function holdProposedForReview({ env, ctx, bucket, user, task, market, key, url, bytes, prev, decision, rendered, source, sum, evidenceInfo, evidence, shot }) {
+  const stamp = new Date().toISOString();
+  const detected = detectImageFormat(bytes, "");
+  const dims = imageDimensions(bytes);
+  const hash = sum.slice(0, 24);
+  const reviewKey = proposedReviewKey(task.id, market, hash, detected ? detected.ext : "img");
+  let storedReview = false;
+  if (detected) {
+    const existing = await bucket.head(reviewKey);
+    if (!existing) {
+      await bucket.put(reviewKey, bytes, {
+        httpMetadata: { contentType: detected.mime, cacheControl: "private, max-age=3600" },
+        customMetadata: { taskId: task.id, market, kind: "visual-review", sourceUrl: source || "", websiteUrl: url || "", format: detected.ext, sha256: hash, width: String((dims && dims.width) || ""), height: String((dims && dims.height) || ""), reason: decision.reason, updatedAt: stamp }
+      });
+      storedReview = Boolean(await bucket.head(reviewKey));
+    } else storedReview = true;
+  }
+  const doc = {
+    version: 1, taskId: task.id, market, at: stamp, by: user.name, reason: decision.reason,
+    similarity: decision.similarity, hashDistance: decision.hashDistance, same: decision.same, measured: decision.measured,
+    aspectDrift: decision.aspectDrift, screenshotFallback: shot, method: rendered.method || null,
+    proposed: storedReview ? { key: reviewKey, hash, size: bytes.byteLength, format: detected ? detected.ext : null, width: (dims && dims.width) || null, height: (dims && dims.height) || null, sourceUrl: source || null, websiteUrl: url || null } : null,
+    previous: prev && prev.key ? { key: prev.key, hash: prev.hash || null, width: prev.width || null, height: prev.height || null } : null,
+    crossMarketFrom: evidenceInfo.crossMarketFrom, viewport: evidenceInfo.viewport, evidence: evidence || null, accepted: null
+  };
+  await writeJson(bucket, visualReviewDocKey(task.id, market), doc);
+  /* The stored image is preserved; it is only marked uncertain so the Asset Library and coverage explain it. */
+  const keep = Object.assign({}, prev, {
+    state: prev && prev.state === "available" ? "available" : "review",
+    suspect: true, last_known_good: Boolean(prev && prev.key), reason: decision.reason,
+    last_error: decision.reason, last_error_at: stamp, retry_requested: false,
+    previous_key: prev && prev.key ? (prev.previous_key || null) : null,
+    assessed_at: stamp, checked_at: stamp
+  });
+  await commitIndex(bucket, KEYS.heroIndex, { [key]: keep }, env);
+  memoClear("idx:");
+  await appendActivity(env, { kind: "hero.visual_review", actor: { name: user.name, email: user.email, role: user.role }, taskId: task.id, taskName: task.name, fields: [`hero:${market}`], changes: [{ field: `hero:${market}`, previousValue: prev && prev.key ? prev.key : null, newValue: null }], result: "review", note: decision.reason });
+  if (ctx && ctx.waitUntil) ctx.waitUntil(rebuildViewsLater(env, ctx).catch(() => {}));
+  return json({
+    success: false, review: true, code: "VISUAL_MISMATCH_REVIEW", reason: decision.reason,
+    similarity: decision.similarity, hashDistance: decision.hashDistance, measured: decision.measured,
+    kept: prev && prev.key ? prev.key : null, held: storedReview ? reviewKey : null,
+    reviewUrl: storedReview ? `/api/fh/private/hero/proposed?taskId=${encodeURIComponent(task.id)}&market=${market.toLowerCase()}` : null,
+    message: "The proposed image differs visually from the opening artwork. The stored image is kept and the candidate is held for administrator review."
+  }, 409);
+}
+
+/* GET the held candidate so an administrator can compare it with the stored hero. Administrator only. */
+async function handleHeroProposed(request, env, url) {
+  const user = await authed(request, env, ["admin"]);
+  assertRecordRoleMapping(user);
+  const bucket = assetBucket(env);
+  if (!bucket) return jsonError(503, "R2_NOT_CONFIGURED", "Storage is not configured.");
+  const taskId = String(url.searchParams.get("taskId") || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80);
+  const market = String(url.searchParams.get("market") || "MY").toUpperCase() === "SG" ? "SG" : "MY";
+  if (!taskId) return jsonError(400, "INVALID_REQUEST", "taskId is required.");
+  const doc = (await readJson(bucket, visualReviewDocKey(taskId, market))).data;
+  if (!doc || !doc.proposed || !doc.proposed.key) return jsonError(404, "NO_PROPOSED_IMAGE", "No candidate is held for review.");
+  const object = await bucket.get(doc.proposed.key);
+  if (!object) return jsonError(404, "NO_PROPOSED_IMAGE", "The held candidate could not be read.");
+  const body = await object.arrayBuffer();
+  return new Response(body, { status: 200, headers: securityHeaders({ "Content-Type": doc.proposed.format === "jpg" ? "image/jpeg" : `image/${doc.proposed.format || "png"}`, "Cache-Control": "private, no-store", "X-FlipHub-Review-Reason": String(doc.reason || "") }) });
+}
+
+/* POST an administrator's acceptance of a held candidate: it becomes the stored hero through the same immutable
+   save path, so the previous version stays in R2 and can still be restored. */
+async function handleHeroAcceptProposed(request, env, ctx) {
+  const user = await authed(request, env, ["admin"]);
+  assertRecordRoleMapping(user);
+  const bucket = assetBucket(env);
+  if (!bucket) throw new WorkerError(503, "R2_NOT_CONFIGURED", "Storage is not configured.");
+  let body = {}; try { body = await request.json(); } catch (err) {}
+  const taskId = String(body.taskId || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80);
+  const market = String(body.market || "MY").toUpperCase() === "SG" ? "SG" : "MY";
+  if (!taskId) throw new WorkerError(400, "INVALID_REQUEST", "taskId is required.");
+  const docKey = visualReviewDocKey(taskId, market);
+  const doc = (await readJson(bucket, docKey)).data;
+  if (!doc || !doc.proposed || !doc.proposed.key) throw new WorkerError(404, "NO_PROPOSED_IMAGE", "No candidate is held for review.");
+  const object = await bucket.get(doc.proposed.key);
+  if (!object) throw new WorkerError(404, "NO_PROPOSED_IMAGE", "The held candidate could not be read.");
+  const bytes = new Uint8Array(await object.arrayBuffer());
+  const task = await getTaskRecord(env, taskId);
+  if (!task || !canManageHero(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted for this role.");
+  const url = marketUrl(task, market);
+  if (!url) throw new WorkerError(422, "NO_WEBSITE", "This product has no website link for that market.");
+  const key = `${taskId}::${market}`;
+  const idx = decodeIndex((await readJson(bucket, KEYS.heroIndex)).data, "hero");
+  const prev = idx.entries ? idx.entries[key] : null;
+  if (heroIsManual(prev)) throw new WorkerError(409, "MANUAL_OVERRIDE_KEPT", "An administrator already chose this image by hand.");
+  const stored = Object.assign({}, await saveHeroBytes(env, bucket, bytes, taskId, market, doc.proposed.sourceUrl || "", url, "admin-accepted-render", prev, false));
+  const stamp = new Date().toISOString();
+  Object.assign(stored, {
+    manual: false, suspect: false, last_known_good: false, retry_requested: false, confidence: 1,
+    assessed_at: stamp, checked_at: stamp, logic: HERO_LOGIC, reason: null, last_error: null, last_error_at: null,
+    attempts: 0, next_attempt_at: null, markup_source: "browser",
+    previous_key: prev && prev.key && prev.key !== stored.key ? prev.key : (stored.previous_key || null)
+  });
+  if (doc.crossMarketFrom && doc.crossMarketFrom !== market) stored.shared_from = String(doc.crossMarketFrom).slice(0, 8);
+  let skipped = false;
+  await commitIndex(bucket, KEYS.heroIndex, { [key]: stored }, env, null, { [key]: prev }, () => { skipped = true; });
+  if (skipped) throw new WorkerError(409, "CHANGED_MEANWHILE", "This image was changed by someone else at the same moment. Nothing was replaced.");
+  await writeJson(bucket, docKey, Object.assign({}, doc, { accepted: { at: stamp, by: user.name, key: stored.key } }));
+  await writeJson(bucket, `state/hero-evidence/${taskId}-${market}.json`, { at: stamp, by: user.name, method: "admin-accepted-render", screenshotFallback: Boolean(doc.screenshotFallback), crossMarketFrom: doc.crossMarketFrom || null, sourceUrl: doc.proposed.sourceUrl || null, websiteUrl: url, sha256: doc.proposed.hash || null, width: stored.width, height: stored.height, replaced: prev && prev.key !== stored.key ? prev.key || null : null, evidence: doc.evidence || null, acceptedFrom: doc.proposed.key });
+  memoClear("idx:"); memoClear("hero-coverage");
+  await appendActivity(env, { kind: "hero.review_accepted", actor: { name: user.name, email: user.email, role: user.role }, taskId, taskName: task.name, fields: [`hero:${market}`], changes: [{ field: `hero:${market}`, previousValue: prev && prev.key ? prev.key : null, newValue: stored.key }], result: "success", note: doc.reason || null });
+  await rebuildViewsLater(env, ctx);
+  return json({ success: true, state: "available", accepted: true, reason: doc.reason || null, url: `/api/fh/private/assets/${encodeURIComponent(taskId)}/${market.toLowerCase()}/hero?v=${Date.parse(stored.updated_at)}`, key: stored.key, replaced: Boolean(prev && prev.key && prev.key !== stored.key), width: stored.width, height: stored.height, size: stored.size }, 200);
 }
 
 /* Trigger one bounded background recovery step for one item (admin "Retry" button in Asset Library) and mark it due now. */
@@ -4332,7 +4570,7 @@ async function handleTaskOptions(request, env) {
     nativeAllowed: user.role === "admin" ? [...WRITE_NATIVE_KEYS] : [...(allowedKeys || [])].filter((k) => WRITE_NATIVE_KEYS.has(k))
   }, 200);
 }
-/* 2.6.4: on-demand ClickUp task comments (never stored in R2 snapshots, kept separate from employee Messages).
+/* 2.6.5: on-demand ClickUp task comments (never stored in R2 snapshots, kept separate from employee Messages).
    POST requires CLICKUP_WRITE_ENABLED=1 and admin role. Refused token scopes report an honest unsupported state. */
 async function handleTaskComments(request, env) {
   const method = request.method.toUpperCase();
@@ -4970,6 +5208,8 @@ async function handleHeroCache(request, env, ctx) {
   const imageUrl = String(body.imageUrl || "").trim();
   if (!taskId || !imageUrl) return jsonError(400, "INVALID_REQUEST", "taskId and imageUrl are required.");
   if (!isApprovedImageUrl(imageUrl, env)) return jsonError(400, "INVALID_IMAGE_URL", "Image URL must be an approved HTTPS source.");
+  /* 2.6.5 §23: direct image downloads may never point at private, loopback or metadata destinations. */
+  if (isUnsafeNetworkHost((() => { try { return new URL(imageUrl).hostname; } catch (err) { return ""; } })())) return jsonError(400, "UNSAFE_IMAGE_URL", "Image URL points at a non-public destination.");
   const task = await getTaskRecord(env, taskId);
   if (!task || !canManageHero(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted for this role.");
   if (!marketUrl(task, market)) return jsonError(422, "NO_WEBSITE", "Add a MY or SG website URL before selecting an image.");
@@ -5884,6 +6124,8 @@ export default {
         if (path === "/api/fh/private/meta" && method === "GET") return await handleMeta(request, env);
         if (path === "/api/fh/private/assets" && method === "GET") return await handleAssetLibrary(request, env);
         if (path === "/api/fh/private/hero/upload" && method === "POST") return await handleHeroUpload(request, env, ctx);
+        if (path === "/api/fh/private/hero/proposed" && method === "GET") return await handleHeroProposed(request, env, url);
+        if (path === "/api/fh/private/hero/accept-proposed" && method === "POST") return await handleHeroAcceptProposed(request, env, ctx);
         if (path === "/api/fh/private/hero/retry-one" && method === "POST") return await handleHeroRetryOne(request, env, ctx);
         if (path === "/api/fh/private/hero/confirm" && method === "POST") return await handleHeroConfirm(request, env, ctx);
         if (path === "/api/fh/private/hero/restore" && method === "POST") return await handleHeroRestore(request, env, ctx);
@@ -5940,4 +6182,4 @@ export default {
 };
 /* Only functions may be exported here: a number or string stops the Worker from starting in `wrangler dev`. Constants shared
    with the tests live in shared.js. */
-export { websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, canonicalTeamName, migratePeopleDoc, extractHeroCandidates, chooseHero, parkedPage, parseElementorBackgrounds, heroNeedsStyles, updatedValueMs, fetchFieldDefs, detectImageFormat, saveHeroBytes, commitIndex, heroStaleWrite, heroStamp, heroUsableFor, heroDue, heroCarryOk, heroKnownWrong, heroOutdated, queuePlan, decodeH, unrelatedDestination, heroRendered, discoverHero };
+export { websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, canonicalTeamName, migratePeopleDoc, extractHeroCandidates, chooseHero, parkedPage, parseElementorBackgrounds, heroNeedsStyles, updatedValueMs, fetchFieldDefs, detectImageFormat, saveHeroBytes, commitIndex, heroStaleWrite, heroStamp, heroUsableFor, heroDue, heroCarryOk, heroKnownWrong, heroOutdated, queuePlan, decodeH, unrelatedDestination, heroRendered, discoverHero, isUnsafeNetworkHost, assertSafeRecoverySource, visualMismatchDecision, normalizeVisualEvidence, proposedReviewKey, visualReviewDocKey };

@@ -373,7 +373,7 @@
         window.__plntPubSig = sig;
         window.__plntPubStructSig = structSig;
         products = next;
-        // 2.6.4: clear stale failed-image state whenever a product newly gains an image or gets a new image version.
+        // 2.6.5: clear stale failed-image state whenever a product newly gains an image or gets a new image version.
         next.forEach(function (p) {
           var prev = prevByPid[p.pid];
           if (p.image && (!prev || !prev.image || prev.iv !== p.iv)) {

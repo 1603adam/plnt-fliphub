@@ -145,7 +145,7 @@
         if (!shell.current || shell.current.page !== page) return;
         var qs = new URLSearchParams();
         Object.keys(query || {}).forEach(function (k) { if (query[k] !== undefined && query[k] !== null && query[k] !== "") qs.set(k, String(query[k])); });
-        // 2.6.4: keep active task workspace query parameters when a background list updates its URL.
+        // 2.6.5: keep active task workspace query parameters when a background list updates its URL.
         if (FH.taskModal && FH.taskModal.isOpen && FH.taskModal.isOpen()) {
           var cur = new URLSearchParams(window.location.search);
           if (cur.has("task") && !qs.has("task")) qs.set("task", cur.get("task"));
@@ -326,7 +326,7 @@
       var r = routeFor(window.location.href);
       if (!r) return;
       var sig = listSig(r.params);
-      // 2.6.4: when only ?task= / ?taskMarket= changed on the same page, leave the page & Forward stack intact for FH.taskModal.
+      // 2.6.5: when only ?task= / ?taskMarket= changed on the same page, leave the page & Forward stack intact for FH.taskModal.
       if (r.page === lastPage && sig === lastListSig && FH.taskModal) return;
       lastPage = r.page; lastListSig = sig;
       show(r, { pop: true });

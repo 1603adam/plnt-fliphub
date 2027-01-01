@@ -1229,10 +1229,10 @@
       task: FH.data.getTaskById(id), detail: null, activity: [], market: "", error: null, showAll: false,
       editing: false, options: null, draft: null, initial: null, saving: false,
       saveMsg: null, fieldErrors: {}, conflicts: null, retryOnlyFields: null,
-      inlineKey: null, inlineValue: null, inlineOriginal: null, inlineSaving: {}, inlineStatuses: Object.create(null), inlineStatus: null, inlineError: null, addFieldOpen: false, reloadPending: false, savedTimers: Object.create(null), alive: true, saveSeq: Object.create(null), unsavedPrompt: null, comments: null, commentsOpen: false, commentsLoading: false, commentDraft: "", commentSaving: false, commentError: null
+      inlineKey: null, inlineValue: null, inlineOriginal: null, inlineSaving: {}, inlineStatuses: Object.create(null), inlineStatus: null, inlineError: null, addFieldOpen: false, autoTimers: Object.create(null), autoQueued: Object.create(null), reloadPending: false, savedTimers: Object.create(null), alive: true, saveSeq: Object.create(null), unsavedPrompt: null, comments: null, commentsOpen: false, commentsLoading: false, commentDraft: "", commentSaving: false, commentError: null
     };
     var E = FH.eligibility;
-    var wantEdit = ctx.params.get("edit") === "1";      // "Edit Details" links open this page directly in edit mode
+    var wantEdit = false;                               // 2.6.5: the bulk edit mode was removed; fields edit in place
 
     function hasValue(v) {
       if (v === false || v === 0) return true;
@@ -1324,7 +1324,7 @@
       if (type === "long_text" || type === "textarea" || key === "description" || key === "remarks" || key === "content_brief") return "area";
       return "text";
     }
-    function inlineBusy(key) { return Boolean(st.inlineSaving && st.inlineSaving[key]); }
+    function inlineBusy(key) { return queueState(key) === "saving" || Boolean(st.inlineSaving && st.inlineSaving[key]); }
     function inlineDateKey(key) { var d = fieldDef(key), ty = d ? String(d.type || "").toLowerCase() : ""; return ty === "date" || key === "start_date" || key === "due_date"; }
     function inlineNumberKey(key) { var d = fieldDef(key), ty = d ? String(d.type || "").toLowerCase() : ""; return ty === "number" || ty === "currency" || key === "total_variants"; }
     function inlineControlHtml(key, val) {
@@ -1354,9 +1354,97 @@
       if (f.state === "retry") return '<span class="td-inline-fb">' + U.icon("alert", "icon-xs") + esc(t("inline.failed")) + "</span>" + (f.message ? '<span class="td-inline-fb-msg">' + esc(f.message) + "</span>" : "") + '<button type="button" class="btn btn-xs btn-secondary" data-inline-retry="' + esc(key) + '"' + (inlineBusy(key) ? " disabled" : "") + ">" + esc(t("common.retry")) + "</button>";
       return '<span class="td-inline-fb">' + U.icon("alert", "icon-xs") + esc(t("inline.failed")) + "</span>" + (f.message ? '<span class="td-inline-fb-msg">' + esc(f.message) + "</span>" : "") + (f.reload ? '<button type="button" class="btn btn-xs btn-secondary" data-inline-reload="' + esc(key) + '">' + esc(t("inline.reload")) + "</button>" : '<button type="button" class="btn btn-xs btn-secondary" data-inline-retry="' + esc(key) + '"' + (inlineBusy(key) ? " disabled" : "") + ">" + esc(t("common.retry")) + "</button>");
     }
+    /* 2.6.5 §7: ordinary field editing saves automatically. No Save / Cancel controls are shown; only
+       subtle state feedback ("Saving…", "Saved", "Could not save — Retry") next to the field. */
     function inlineActionsHtml(key) {
-      var busy = inlineBusy(key), area = inlineMode(key) === "area";
-      return '<div class="td-inline-actions"><button type="button" class="btn btn-xs btn-primary" data-inline-save="1"' + (busy ? " disabled" : "") + ">" + esc(busy ? t("inline.saving") : t("common.save")) + '</button><button type="button" class="btn btn-xs btn-ghost" data-inline-cancel="1"' + (busy ? " disabled" : "") + ">" + esc(t("common.cancel")) + '</button><span class="t-meta">' + esc(t(area ? "inline.keyHintArea" : "inline.keyHint")) + "</span>" + inlineFeedbackHtml(key) + "</div>";
+      var area = inlineMode(key) === "area";
+      var hint = area ? t("inline.autoHintArea") : t("inline.autoHint");
+      return '<div class="td-inline-actions is-auto"><span class="t-meta">' + esc(hint) + "</span>" + inlineFeedbackHtml(key) + "</div>";
+    }
+    var AUTO_DELAY = { picker: 0, toggle: 0, area: 1300, text: 900 };
+    function FDEBOUNCE(mode) { return AUTO_DELAY[mode] === undefined ? 900 : AUTO_DELAY[mode]; }
+    function autoDelay(key) { return FDEBOUNCE(inlineMode(key)); }
+    /* 2.6.5 audit §4: the task interface does NOT keep a second, untested autosave implementation. Every field write
+       is coordinated by FH.fields.createSaveQueue — the module covered by tests/v265.test.mjs — so request sequencing,
+       pending-draft protection against background sync, exact-intent retry and conflict handling are the tested
+       behaviour. This wrapper only translates queue state into the existing field feedback markup. */
+    function saveQueue() {
+      if (st.queue || !(FH.fields && FH.fields.createSaveQueue)) return st.queue;
+      st.writeOpts = Object.create(null);
+      st.queue = FH.fields.createSaveQueue({
+        payload: function (key, value, base) {
+          var b = base && typeof base === "object" && Object.prototype.hasOwnProperty.call(base, key) ? base : {};
+          if (!Object.prototype.hasOwnProperty.call(b, key)) b[key] = serverValue(st.detail || st.task || {}, key);
+          return { key: key, value: value, base: b, opts: st.writeOpts[key] || {} };
+        },
+        send: function (payload) { return sendFieldWrite(payload.key, payload.value, payload.opts || {}, payload.base); },
+        onTask: function (task) { applyServerTask(task); }
+      });
+      return st.queue;
+    }
+    function queueState(key) { var q = saveQueue(); return q ? q.state(key) : "idle"; }
+    /* The confirmed remote value for a field; refused while that field has an unsent draft (background sync safe). */
+    function noteServerValue(key) {
+      var q = saveQueue();
+      if (!q) return true;
+      return q.setServer(key, serverValue(st.detail || st.task || {}, key));
+    }
+    function scheduleAutoSave(key) {
+      if (!key || inlineMode(key) === "picker" || inlineMode(key) === "toggle") return;
+      var q = saveQueue();
+      var raw = readInlineValue(key);
+      var value = parseInlineValue(key, raw);
+      if (value === INVALID) { setKeyStatus(key, { key: key, state: "retry", message: key === "name" ? t("inline.nameRequired") : t("inline.invalid"), retry: null }); decorateField(key); return; }
+      st.inlineValue = raw;
+      st.writeOpts[key] = { keepEditor: true };
+      if (q) { q.draft(key, value, autoDelay(key), inlineMode(key)); mirrorQueueStatus(key); return; }
+      clearTimeout(st.autoTimers[key]);
+      st.autoTimers[key] = setTimeout(function () { st.autoTimers[key] = null; saveInline({ auto: true }); }, autoDelay(key));
+      var f = { key: key, state: "dirty", message: "" }; st.inlineStatuses[key] = f; st.inlineStatus = f; decorateField(key);
+    }
+    function flushAutoSave(key) {
+      if (!key) return;
+      var q = saveQueue();
+      if (q) { if (st.inlineKey === key && inlineMode(key) !== "picker" && inlineMode(key) !== "toggle") { st.inlineValue = readInlineValue(key); scheduleAutoSave(key); } return q.flush(key); }
+      clearTimeout(st.autoTimers[key]); st.autoTimers[key] = null;
+      if (st.inlineKey === key && inlineMode(key) !== "picker" && inlineMode(key) !== "toggle") { st.inlineValue = readInlineValue(key); }
+      return saveInline({ auto: true });
+    }
+    function flushAutoQueued(key) {
+      var q = st.autoQueued && st.autoQueued[key];
+      if (!q) return;
+      delete st.autoQueued[key];
+      commitInline(key, q.value, { base: q.base, keepEditor: false });
+    }
+    var INVALID = { __invalid: true };
+    function parseInlineValue(key, raw) {
+      if (key === "name" && !String(raw || "").trim()) return INVALID;
+      if (inlineDateKey(key)) return raw ? ((FH.editor && FH.editor.dateMs ? FH.editor.dateMs(raw) : Date.parse(raw)) || null) : null;
+      if (inlineNumberKey(key)) return (raw === "" || raw === null || raw === undefined) ? null : Number(raw);
+      return raw;
+    }
+    /* Queue state → the existing subtle field feedback ("Saving…", "Saved", "Could not save — Retry"). */
+    function mirrorQueueStatus(key) {
+      var q = st.queue;
+      if (!q) return;
+      var qs = q.state(key), msg = q.message(key), pending = q.pending(key);
+      if (qs === "saving") setKeyStatus(key, { key: key, state: "saving", message: "", retry: { key: key, value: pending } });
+      else if (qs === "dirty") setKeyStatus(key, { key: key, state: "dirty", message: "" });
+      else if (qs === "conflict") setKeyStatus(key, { key: key, state: "error", message: (msg || t("ed.conflictMsg")) + " — " + t("inline.reloadHint"), reload: true, retry: { key: key, value: pending } });
+      else if (qs === "error") setKeyStatus(key, { key: key, state: "retry", message: msg || t("inline.failed"), retry: { key: key, value: pending } });
+      decorateField(key);
+    }
+    function discardAutoSave(key) {
+      clearTimeout(st.autoTimers[key]); st.autoTimers[key] = null; delete st.autoQueued[key];
+      if (st.queue) { st.queue.discard(key); mirrorQueueStatus(key); }
+    }
+    /* 2.6.5 §9: Show All Fields / Hide Empty Fields preserves scroll position and unsaved drafts. */
+    function toggleShowAll() {
+      var scroll = inModal ? (root.querySelector(".modal-body") || root).scrollTop : window.scrollY;
+      st.showAll = !st.showAll;
+      render();
+      var box = inModal ? (root.querySelector(".modal-body") || root) : null;
+      if (box) box.scrollTop = scroll; else try { window.scrollTo(0, scroll); } catch (e) {}
     }
     function inlineEditorHtml(key) {
       return '<div class="td-inline-form">' + inlineControlHtml(key, st.inlineValue) + inlineActionsHtml(key) + "</div>";
@@ -1382,15 +1470,15 @@
       render(); inlineFocus();
       if (mode === "text") { var inp = root.querySelector("#fh-inline-input"); if (inp && inp.select) inp.select(); }
     }
-    /* 2.6.4: never silently discard unsaved edits when switching to another field. */
+    /* 2.6.5: never silently discard unsaved edits when switching to another field. */
     function startInline(key, anchor) {
       var task = st.detail || st.task;
       if (!task || !canInline(key) || inlineBusy(key)) return;
+      /* 2.6.5 audit §4: clicking another field flushes the pending draft instead of discarding it, so no
+         unsaved value is lost and no confirmation dialog interrupts the flow. */
       if (st.inlineKey && st.inlineKey !== key && hasInlineDraft()) {
         st.inlineValue = readInlineValue(st.inlineKey);
-        st.unsavedPrompt = { nextKey: key, activeKey: st.inlineKey };
-        render();
-        return;
+        flushAutoSave(st.inlineKey);
       }
       openInlineConfirmed(key, anchor);
     }
@@ -1399,6 +1487,8 @@
       var key = st.inlineKey;
       if (!force && hasInlineDraft() && !window.confirm(t("ed.discardConfirm"))) return false;
       st.inlineKey = null; st.inlineValue = null; st.inlineOriginal = null; st.inlineError = null; st.unsavedPrompt = null;
+      clearTimeout(st.autoTimers[key]); st.autoTimers[key] = null; delete st.autoQueued[key];
+      if (st.queue) { st.queue.discard(key); delete st.writeOpts[key]; }
       if (statusOfKey(key) && statusOfKey(key).state !== "saving") setKeyStatus(key, null);
       render();
       if (st.reloadPending && !Object.keys(st.inlineSaving).length) { st.reloadPending = false; loadDetail(true); }
@@ -1408,7 +1498,15 @@
       var spec = M.pickerSpec(task, key, st.options);
       if (!spec) return;
       var field = root.querySelector('.td-field[data-key="' + key + '"]') || anchor || root;
-      M.openPicker(field, Object.assign({}, spec, { onApply: function (values) { applyPickerValue(key, values); } }));
+      /* 2.6.5 §3: the selector is anchored inside the field wrapper — it opens next to the field,
+         stays inside the viewport and scrolls with it. No centred dialog, no second modal. */
+      var open = FH.fields && FH.fields.openPicker ? FH.fields.openPicker(field, {
+        label: spec.title || key, multiple: Boolean(spec.multiple), searchable: spec.searchable !== false,
+        selected: (spec.selected || []).map(String), removable: Boolean(spec.multiple),
+        groups: FH.fields.splitPickerGroups ? FH.fields.splitPickerGroups(spec, key) : [{ label: spec.title || "", options: (spec.options || []).map(function (o) { return { value: String(o.value), label: o.label || String(o.value), swatch: o.color || (o.html && /#[0-9a-f]{6}/i.test(o.html) ? (o.html.match(/#[0-9a-f]{6}/i) || [])[0] : ""), hint: o.hint || "" }; }) }],
+        onApply: function (values) { applyPickerValue(key, values); }
+      }) : null;
+      if (!open) M.openPicker(field, Object.assign({}, spec, { onApply: function (values) { applyPickerValue(key, values); } }));
     }
     function applyPickerValue(key, values) {
       var task = st.detail || st.task, spec = M.pickerSpec(task, key, st.options) || { selected: [] };
@@ -1431,17 +1529,24 @@
       var fb = box.querySelector(".td-field-fb");
       if (fb) fb.innerHTML = inlineFeedbackHtml(key);
     }
-    /* One field, one request. 2.6.4: preserves exact intended retry payload & conflict baseline,
+    /* One field, one request. 2.6.5: preserves exact intended retry payload & conflict baseline,
        guards against stale/destroyed responses, and never clobbers a different active editor. */
-    async function commitInline(key, value, opts2) {
+    /* One field, one request. Sequencing, single-in-flight and retry intent are the queue's job; this function is
+       only the transport plus the field feedback the 2.6.3/2.6.4 UI already relies on. */
+    function applyServerTask(task) {
+      if (!task) return;
+      st.detail = task; st.task = task;
+      st.market = st.market || P.defaultMarket(task, "MY");
+      if (FH.data.updateTaskDetailCache) FH.data.updateTaskDetailCache(task);
+    }
+    async function sendFieldWrite(key, value, opts2, baseIn) {
       opts2 = opts2 || {};
       var task = st.detail || st.task;
-      if (!task || !canInline(key) || inlineBusy(key)) return false;
-      var base = opts2.base || {};
-      if (!opts2.base) base[key] = serverValue(task, key);
+      if (!task || !canInline(key)) return { ok: false, code: "NOT_WRITABLE", message: t("task.readOnlyNote") };
+      var base = baseIn && typeof baseIn === "object" ? baseIn : {};
+      if (!Object.prototype.hasOwnProperty.call(base, key)) base[key] = serverValue(task, key);
       var confirmPublic = Boolean(opts2.confirmPublic || touchesPublished(key, value));
-      if (!opts2.confirmPublic && confirmPublic && !window.confirm(t("ed.publicConfirm"))) return false;
-      var seq = (st.saveSeq[key] = (st.saveSeq[key] || 0) + 1);
+      if (!opts2.confirmPublic && confirmPublic && !window.confirm(t("ed.publicConfirm"))) return { ok: false, code: "CANCELLED", message: "", silent: true };
       var attempt = { key: key, value: JSON.parse(JSON.stringify(value)), base: JSON.parse(JSON.stringify(base)), keepEditor: Boolean(opts2.keepEditor), confirmPublic: confirmPublic, taskId: id };
       st.inlineSaving[key] = true;
       setKeyStatus(key, { key: key, state: "saving", message: "", retry: attempt });
@@ -1456,16 +1561,15 @@
       var otherEditorActive = function () { return Boolean(st.inlineKey && st.inlineKey !== key && hasInlineDraft()); };
       try {
         var res = await FH.data.updateTask(payload);
-        if (!st.alive || st.saveSeq[key] !== seq) return false;
         delete st.inlineSaving[key];
-        if (res && res.task) { st.detail = res.task; st.task = res.task; st.market = st.market || P.defaultMarket(res.task, "MY"); if (FH.data.updateTaskDetailCache) FH.data.updateTaskDetailCache(res.task); }
+        if (res && res.task) applyServerTask(res.task);
         if (res && res.partial) {
           var msg = ((res.failed || []).map(function (f) { return f.field + ": " + (f.error || f.code); }).join("; ") || t("ed.saveFailed"));
           setKeyStatus(key, { key: key, state: "retry", message: msg, retry: attempt });
           if (otherEditorActive()) decorateField(key); else render();
-          return false;
+          return { ok: false, code: "PARTIAL", message: msg, partial: res.failed || [] };
         }
-        if (opts2.keepEditor && st.inlineKey === key) { st.inlineKey = null; st.inlineValue = null; st.inlineOriginal = null; }
+        if (opts2.keepEditor && st.inlineKey === key && !opts2.keepOpen) { st.inlineKey = null; st.inlineValue = null; st.inlineOriginal = null; }
         setKeyStatus(key, { key: key, state: "saved", message: "", retry: null });
         if (otherEditorActive()) { st.reloadPending = true; decorateField(key); } else render();
         clearTimeout(st.savedTimers[key]);
@@ -1474,40 +1578,69 @@
           var cur = statusOfKey(key);
           if (cur && cur.state === "saved") { setKeyStatus(key, null); decorateField(key); }
         }, 1800);
+        noteServerValue(key);
         setTimeout(function () { FH.data.loadSnapshot(true).catch(function () {}); if (FH.data.checkVersion) FH.data.checkVersion(); }, 500);
         document.dispatchEvent(new CustomEvent("fh:task-written", { detail: { taskId: id, created: false, task: res && res.task } }));
-        return true;
+        return { ok: true, value: value, task: res && res.task };
       } catch (err) {
-        if (!st.alive || st.saveSeq[key] !== seq) return false;
         delete st.inlineSaving[key];
         if (err && err.code === "CONFLICT") {
           setKeyStatus(key, { key: key, state: "error", message: (err.message || t("ed.conflictMsg")) + " — " + t("inline.reloadHint"), reload: true, retry: null });
           if (otherEditorActive()) decorateField(key); else render();
-          return false;
+          return { ok: false, code: "CONFLICT", message: err.message || t("ed.conflictMsg") };
         }
-        setKeyStatus(key, { key: key, state: "retry", message: err && err.message ? err.message : U.errText(err), retry: attempt });
+        var text = err && err.message ? err.message : U.errText(err);
+        setKeyStatus(key, { key: key, state: "retry", message: text, retry: attempt });
         if (otherEditorActive()) decorateField(key); else { render(); if (opts2.keepEditor && st.inlineKey === key) inlineFocus(); }
-        return false;
+        return { ok: false, code: (err && err.code) || "FAILED", message: text };
       }
     }
-    async function saveInline() {
-      if (!st.inlineKey || inlineBusy(st.inlineKey)) return false;
-      var key = st.inlineKey, raw = readInlineValue(key);
-      if (key === "name" && !String(raw || "").trim()) { setKeyStatus(key, { key: key, state: "retry", message: t("inline.nameRequired"), retry: null }); render(); inlineFocus(); return false; }
-      var value = inlineDateKey(key) ? (raw ? ((FH.editor.dateMs ? FH.editor.dateMs(raw) : Date.parse(raw)) || null) : null) : inlineNumberKey(key) ? (raw === "" || raw === null || raw === undefined ? null : Number(raw)) : raw;
-      if (JSON.stringify(value) === JSON.stringify(st.inlineOriginal)) { cancelInline(true); return true; }
-      st.inlineValue = raw;
-      return await commitInline(key, value, { keepEditor: true });
+    async function commitInline(key, value, opts2) {
+      opts2 = opts2 || {};
+      var task = st.detail || st.task;
+      if (!task || !canInline(key)) return false;
+      var q = saveQueue();
+      if (!q) return (await sendFieldWrite(key, value, opts2, opts2.base)).ok === true;
+      st.writeOpts[key] = opts2;
+      /* Pickers, toggles and explicit commits save immediately; the queue still guarantees ordering. */
+      var started = q.draft(key, value, 0, "picker");
+      mirrorQueueStatus(key);
+      var done = await started;
+      mirrorQueueStatus(key);
+      return done === true;
     }
-    /* 2.6.4: Retry ALWAYS sends the exact intended value & original conflict baseline — never the old server value. */
+    async function saveInline(opts) {
+      opts = opts || {};
+      var key = st.inlineKey;
+      if (!key) return false;
+      var raw = readInlineValue(key);
+      var value = parseInlineValue(key, raw);
+      if (value === INVALID) {
+        setKeyStatus(key, { key: key, state: "retry", message: key === "name" ? t("inline.nameRequired") : t("inline.invalid"), retry: null });
+        if (!opts.auto) render();
+        inlineFocus();
+        return false;
+      }
+      if (JSON.stringify(value) === JSON.stringify(st.inlineOriginal)) { if (!opts.auto) cancelInline(true); return true; }
+      st.inlineValue = raw;
+      return await commitInline(key, value, { keepEditor: true, keepOpen: opts.auto });
+    }
+    /* 2.6.5: Retry ALWAYS sends the exact intended value & original conflict baseline — never the old server value. */
+    /* 2.6.5 + audit §4: Retry ALWAYS resends the exact intended value held by the queue — never the old server value. */
     function retryInline(targetKey) {
       var key = targetKey || (st.inlineStatus && st.inlineStatus.key);
       if (!key) return;
+      var q = saveQueue();
+      if (q) {
+        if (st.inlineKey === key && inlineMode(key) !== "picker" && inlineMode(key) !== "toggle") scheduleAutoSave(key);
+        var run = q.retry(key);
+        mirrorQueueStatus(key);
+        Promise.resolve(run).then(function () { mirrorQueueStatus(key); });
+        return;
+      }
       if (st.inlineKey === key && inlineMode(key) !== "picker") { saveInline(); return; }
       var f = statusOfKey(key);
-      if (f && f.retry) {
-        commitInline(key, f.retry.value, { base: f.retry.base, keepEditor: f.retry.keepEditor, confirmPublic: f.retry.confirmPublic });
-      }
+      if (f && f.retry) commitInline(key, f.retry.value, { base: f.retry.base, keepEditor: f.retry.keepEditor, confirmPublic: f.retry.confirmPublic });
     }
     function row(label, valueHtml, filled, opts) {
       opts = opts || {};
@@ -1762,6 +1895,7 @@
     }
 
     function renderEditBar() {
+      return ""; /* 2.6.5: bulk edit mode removed — fields save automatically, so there is no edit bar. */
       if (!st.editing) return "";
       var count = Object.keys(computeChanges()).length;
       return '<div class="td-edit-bar" id="td-edit-bar">' +
@@ -1900,23 +2034,32 @@
         '<section class="panel td-people-panel"><div class="panel-head"><h3>' + esc(t("task.people")) + '</h3></div><div class="panel-body stack-8"><div class="td-person"><span class="t-label">' + esc(t("col.marketer")) + "</span>" + M.marketerHtml(task) + (task.marketers || []).filter(function (m) { return m.confirmed !== false; }).map(function (m) { return M.messageLink("m:" + m.key, m.name, task.id, st.market); }).join("") + '</div><div class="td-person"><span class="t-label">' + esc(t("col.websiteAssignee")) + "</span>" + M.websiteHtml(task) + M.websitePeople(task).map(function (p) { return M.messageLink(p.key, p.name, task.id, st.market); }).join("") + "</div></div></section></div>" +
         '<div class="detail-main">' + (!st.editing ? '<div class="td-toolbar"><span class="t-meta">' + U.icon("shield", "icon-xs") + " " + esc(st.options && st.options.canWrite ? t("inline.hint") : st.writeReason || t("task.readOnlyNote")) + '</span><div class="row-xs row-wrap">' +
           (st.options && st.options.canWrite && st.options.writableFields ? '<div class="popover-anchor"><button type="button" class="btn btn-xs btn-secondary" id="td-add-field"' + (st.addFieldOpen ? " disabled" : "") + '>+ ' + esc(t("ed.addField")) + '</button>' + (st.addFieldOpen ? '<div class="menu td-add-menu"><select class="select select-sm" id="td-add-field-select"><option value="">—</option>' + st.options.writableFields.filter(function (k) { return !hasValue((st.detail || task)[k]) && k !== "my_link" && k !== "sg_link"; }).map(function (k) { var lbl = (st.options.fields && st.options.fields[k] && st.options.fields[k].name) || k; return '<option value="' + esc(k) + '">' + esc(lbl) + "</option>"; }).join("") + '</select></div>' : "") + '</div>' : "") +
-          (canEditThis ? '<button type="button" class="btn btn-xs btn-ghost" id="td-bulk-edit">' + U.icon("sliders", "icon-xs") + "<span>" + esc(t("td.editAll")) + "</span></button>" : "") +
-          '<button type="button" class="btn btn-xs btn-secondary" id="td-show-all">' + U.icon("sliders", "icon-xs") + "<span>" + esc(st.showAll ? t("td.filledOnly") : t("td.showAll")) + "</span></button></div></div>" : "") +
+          '<button type="button" class="btn btn-xs btn-secondary" id="td-show-all" aria-pressed="' + String(st.showAll) + '">' + U.icon("sliders", "icon-xs") + "<span>" + esc(st.showAll ? t("td.hideEmpty") : t("td.showAll")) + "</span></button>" +
+          (st.options && st.options.canWrite && st.options.writableFields ? '<button type="button" class="btn btn-xs btn-ghost" id="td-add-empty">' + U.icon("plus", "icon-xs") + "<span>" + esc(t("ed.addField")) + "</span></button>" : "") +
+          "</div></div>" : "") +
         mainBody + (st.error && st.task ? '<div class="note note-warn">' + esc(U.errText(st.error)) + "</div>" : "") + "</div></div>";
     }
 
+    /* Seeds the queue's confirmed values, so conflict baselines and background-sync protection are accurate.
+       Refused automatically for any field that still has an unsent draft. */
+    function seedServerValues() {
+      if (!st.queue || !st.detail) return;
+      var keys = (st.options && st.options.writableFields) || [];
+      keys.forEach(function (k) { noteServerValue(k); });
+    }
     function loadDetail(force) {
       st.error = null;
       FH.data.getTaskDetail(id, force).then(function (task) {
         st.detail = task;
         st.task = task;
+        seedServerValues();
         render();
-        if (wantEdit) { wantEdit = false; ctx.replaceQuery({ id: id, market: st.market }); enterEditMode(); return; }
+        wantEdit = false; /* 2.6.5: no edit mode — every field edits in place with automatic saving. */
         if (!st.options && !st.writeReason && ctx.user.role === "admin" && FH.editor && !FH.editor.canEdit(ctx.user)) {
           FH.data.taskOptions().then(function (o) { st.writeReason = M.writeReason(o); st.writeInfo = st.writeReason ? o : null; if (st.writeReason && !st.editing) render(); }).catch(function () {});
         }
         if (!st.options && FH.editor && FH.editor.canEdit(ctx.user) && task.can_edit_task !== false) {
-          FH.data.taskOptions(false, id).then(function (opts) { if (!st.editing) { st.options = opts; render(); } }).catch(function () {});
+          FH.data.taskOptions(false, id).then(function (opts) { if (!st.editing) { st.options = opts; seedServerValues(); render(); } }).catch(function () {});
         }
       }).catch(function (err) {
         if (FH.data.isAuthError(err) && err.code !== "FORBIDDEN") return;
@@ -1930,74 +2073,9 @@
       if (FH.data.taskActivity) FH.data.taskActivity(id).then(function (res) { st.activity = (res && res.items) || []; if (!st.editing) render(); }).catch(function () {});
     }
 
-    function enterEditMode() {
-      var task = st.detail || st.task;
-      if (!task) return;
-      FH.data.taskOptions(false, id).then(function (opts) {
-        if (!opts || !opts.canWrite) { U.toast(M.writeReason(opts), "warn"); return; }
-        st.options = opts;
-        st.initial = buildInitialDraft(task, opts);
-        st.baseTask = JSON.parse(JSON.stringify(task));
-        st.draft = cloneDraft(st.initial);
-        st.editing = true; st.saveMsg = null; st.fieldErrors = {}; st.conflicts = null; st.retryOnlyFields = null;
-        render();
-      }).catch(function (err) { U.toast(err && err.message ? err.message : U.errText(err), "error"); });
-    }
-    function exitEditMode(force) {
-      if (!force && Object.keys(computeChanges()).length && !window.confirm(t("ed.discardConfirm"))) return;
-      st.editing = false; st.draft = null; st.initial = null; st.saveMsg = null; st.fieldErrors = {}; st.conflicts = null; st.retryOnlyFields = null;
-      render();
-    }
-    function submitEdit(resolveConflicts) {
-      if (st.saving || !st.draft || !st.initial) return;
-      var task = st.detail || st.task;
-      var changes = computeChanges(st.retryOnlyFields);
-      if (!Object.keys(changes).length) { st.saveMsg = { kind: "info", text: t("ed.noChanges") }; render(); return; }
-      var beforeStatus = U.statusKey(task.status), afterStatus = U.statusKey(changes.status || task.status);
-      var touchesPublic = Boolean((changes.status !== undefined || changes.my_link !== undefined || changes.sg_link !== undefined) && (beforeStatus === "RUNNING" || afterStatus === "RUNNING"));
-      if (touchesPublic && !window.confirm(t("ed.publicConfirm"))) return;
-      var payload = { taskId: task.id, baseUpdatedAt: task.date_updated, baseValues: baseFor(st.baseTask || task, Object.keys(changes)), changes: changes, tzOffset: -new Date().getTimezoneOffset() };
-      if (touchesPublic) payload.confirmPublic = true;
-      if (resolveConflicts) payload.resolveConflicts = true;
-      st.saving = true; st.saveMsg = { kind: "info", text: t("ed.saving") }; st.fieldErrors = {};
-      render();
-      FH.data.updateTask(payload).then(function (res) {
-        st.saving = false; st.conflicts = null;
-        if (res && res.partial) {
-          (res.saved || []).forEach(function (k) { st.initial[k] = cloneDraft(st.draft)[k]; });
-          var errs = {}, failedKeys = [];
-          (res.failed || []).forEach(function (f) { errs[f.field] = f.error || f.code || "Save failed"; failedKeys.push(f.field); });
-          st.fieldErrors = errs;
-          st.retryOnlyFields = failedKeys.length ? failedKeys : null;
-          if (res.latestUpdatedAt && st.detail) st.detail.date_updated = res.latestUpdatedAt;
-          if (res.task) { st.baseTask = JSON.parse(JSON.stringify(res.task)); if (FH.data.updateTaskDetailCache) FH.data.updateTaskDetailCache(res.task); }
-          var savedTxt = (res.saved || []).join(", ");
-          st.saveMsg = { kind: "warn", text: t("ed.partialDetail", { saved: savedTxt || "—", failed: failedKeys.join(", ") }) };
-          U.toast(st.saveMsg.text, "warn");
-          if (res.task) { st.detail = res.task; FH.data.loadSnapshot(true).catch(function () {}); }
-          render();
-          return;
-        }
-        st.editing = false; st.draft = null; st.initial = null; st.saveMsg = null; st.fieldErrors = {}; st.retryOnlyFields = null;
-        // the saved record replaces the cached one at once, so Websites and portfolios show it without waiting for a sync
-        if (res && res.task) { st.detail = res.task; if (FH.data.updateTaskDetailCache) FH.data.updateTaskDetailCache(res.task); }
-        U.toast(t("ed.savedToast"), "ok");
-        render();
-        setTimeout(function () { loadDetail(true); FH.data.loadSnapshot(true).catch(function () {}); if (FH.data.checkVersion) FH.data.checkVersion(); }, 900);
-      }).catch(function (err) {
-        st.saving = false;
-        if (err && err.code === "CONFLICT" && err.body && Array.isArray(err.body.conflicts)) {
-          st.conflicts = err.body.conflicts;
-          st.saveMsg = { kind: "warn", text: t("ed.conflictTitle") };
-          render(); return;
-        }
-        if (err && err.code === "CONFIRM_REQUIRED") { st.saveMsg = { kind: "warn", text: t("ed.publicConfirm") }; render(); return; }
-        var message = err && err.message ? err.message : U.errText(err);
-        st.saveMsg = { kind: "error", text: message || t("ed.saveFailed") };
-        U.toast(st.saveMsg.text, "error");
-        render();
-      });
-    }
+    /* 2.6.5: the bulk edit mode (enterEditMode / exitEditMode / submitEdit) and its Save & Cancel bar were
+       removed. Fields edit in place and save automatically, so there is no editing mode to enter or leave,
+       and no global "Edit all fields" button exists any more. */
 
     function onEditInput(e) {
       if (!st.editing || !st.draft) return;
@@ -2057,7 +2135,7 @@
       if (st.editing && Object.keys(computeChanges()).length) { e.preventDefault(); e.returnValue = ""; }
     };
     window.addEventListener("beforeunload", beforeUnload);
-    var navGuard = function () { return Boolean(st.editing && Object.keys(computeChanges()).length); };
+    var navGuard = function () { return Boolean(pendingAutoSaves() || (st.inlineKey && hasInlineDraft())); };
     if (!inModal) FH.navGuard = navGuard;
 
     function onClick(e) {
@@ -2070,7 +2148,6 @@
       if ((b = e.target.closest("[data-verify]"))) { b.disabled = true; FH.data.admin.verifyNow(id, b.getAttribute("data-verify")).then(function () { U.toast(t("admin.verifyDone"), "ok"); loadDetail(true); }).catch(function (err) { U.toast(U.errText(err), "error"); b.disabled = false; }); return; }
       if ((b = e.target.closest("[data-copy-url]"))) { e.preventDefault(); U.copyText(b.getAttribute("data-copy-url")).then(function (ok) { U.toast(ok ? t("common.copied") : t("common.copyFailed"), ok ? "ok" : "warn"); }); return; }
       if (e.target.closest("#td-img-manage")) { openImageModal(st.detail || st.task, st.market); return; }
-      if (e.target.closest("#td-bulk-edit")) { enterEditMode(); return; }
       if (e.target.closest("#td-add-field")) { st.addFieldOpen = !st.addFieldOpen; render(); return; }
       if (e.target.closest("#tw-close")) { if (mod.close) mod.close(); return; }
       if ((b = e.target.closest("#tw-expand"))) {
@@ -2110,24 +2187,29 @@
         });
         return;
       }
-      if (e.target.closest("[data-inline-save]")) { saveInline(); return; }
-      if (e.target.closest("[data-inline-cancel]")) { cancelInline(false); return; }
       if ((b = e.target.closest("[data-inline-retry]"))) { retryInline(b.getAttribute("data-inline-retry")); return; }
       if ((b = e.target.closest("[data-inline-reload]"))) {
         var rk = b.getAttribute("data-inline-reload");
         if (rk) setKeyStatus(rk, null);
         st.inlineKey = null; st.inlineValue = null; st.inlineOriginal = null; st.inlineStatus = null; loadDetail(true); return;
       }
-      if ((b = e.target.closest("[data-inline-open]")) && !e.target.closest("a, summary, label, input, select, textarea, [data-inline-save], [data-inline-cancel], [data-inline-retry], [data-inline-reload]")) { startInline(b.getAttribute("data-inline-open"), b); return; }
+      if ((b = e.target.closest("[data-inline-open]")) && !e.target.closest("a, summary, label, input, select, textarea, [data-inline-retry], [data-inline-reload]")) { startInline(b.getAttribute("data-inline-open"), b); return; }
       if (e.target.closest("#td-cancel-edit")) { exitEditMode(false); return; }
       if (e.target.closest("#td-save-edit")) { submitEdit(false); return; }
       if (e.target.closest("#td-conflict-force")) { submitEdit(true); return; }
       if (e.target.closest("#td-conflict-reload")) { exitEditMode(true); loadDetail(true); return; }
-      if (e.target.closest("#td-show-all")) { st.showAll = !st.showAll; render(); return; }
+      if (e.target.closest("#td-show-all")) { toggleShowAll(); return; }
+      if (e.target.closest("#td-add-empty")) {
+        var empties = (st.options && st.options.writableFields || []).filter(function (k) { return !hasValue((st.detail || task)[k]) && k !== "my_link" && k !== "sg_link"; });
+        if (!empties.length) { U.toast(t("td.noEmptyFields")); return; }
+        if (!st.showAll) toggleShowAll();
+        return;
+      }
     }
     function onWritten(e) {
-      if (st.editing || !e || !e.detail || String(e.detail.taskId) !== String(id)) return;
-      if (st.inlineKey && inlineMode(st.inlineKey) !== "picker") { st.reloadPending = true; return; }
+      if (!e || !e.detail || String(e.detail.taskId) !== String(id)) return;
+      /* A write from elsewhere must never replace what the user is typing right now. */
+      if (pendingFieldKeys().length || (st.inlineKey && inlineMode(st.inlineKey) !== "picker")) { st.reloadPending = true; return; }
       setTimeout(function () { loadDetail(true); }, 900);
     }
     function onInlineInput(e) {
@@ -2135,36 +2217,58 @@
       if (cm) { st.commentDraft = cm.value; return; }
       if (!st.inlineKey || inlineMode(st.inlineKey) === "picker") return;
       var ctrl = e.target && e.target.closest ? e.target.closest("#fh-inline-input") : null;
-      if (ctrl) st.inlineValue = ctrl.value;
+      if (!ctrl) return;
+      st.inlineValue = ctrl.value;
+      scheduleAutoSave(st.inlineKey);
     }
     function onKeyDown(e) {
       if (!st.inlineKey || inlineMode(st.inlineKey) === "picker") return;
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelInline(false); return; }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); discardAutoSave(st.inlineKey); cancelInline(true); return; }
       if (e.key !== "Enter") return;
       var ctrl = root.querySelector("#fh-inline-input");
       if (!ctrl || document.activeElement !== ctrl) return;
       if (inlineMode(st.inlineKey) === "area" && !(e.metaKey || e.ctrlKey)) return;      // a line break, not a save
-      e.preventDefault(); saveInline();
+      e.preventDefault(); flushAutoSave(st.inlineKey);
     }
+    /* Leaving the field flushes any valid pending edit; an invalid value is kept as a draft. */
+    function onFocusOut(e) {
+      if (!st.inlineKey || inlineMode(st.inlineKey) === "picker") return;
+      var form = root.querySelector(".td-inline-form");
+      if (!form || form.contains(e.target)) return;
+      var ctrl = root.querySelector("#fh-inline-input");
+      if (ctrl && String(ctrl.value || "").length > 100000) return;
+      if (e.relatedTarget && form.contains(e.relatedTarget)) return;
+      flushAutoSave(st.inlineKey);
+    }
+    function discardAutoSave(key) { clearTimeout(st.autoTimers[key]); st.autoTimers[key] = null; delete st.autoQueued[key]; }
     root.addEventListener("click", onClick);
     root.addEventListener("keydown", onKeyDown);
     root.addEventListener("input", onEditInput);
     root.addEventListener("input", onInlineInput);
-    root.addEventListener("change", function (e) { if (e.target && e.target.id === "td-add-field-select" && e.target.value) { startInline(e.target.value); return; } onEditInput(e); });
+    root.addEventListener("change", function (e) { if (e.target && e.target.id === "td-add-field-select" && e.target.value) { startInline(e.target.value); return; } if (e.target && e.target.id === "fh-inline-input" && (inlineDateKey(st.inlineKey) || inlineNumberKey(st.inlineKey))) { st.inlineValue = e.target.value; flushAutoSave(st.inlineKey); return; } onEditInput(e); });
+    root.addEventListener("focusout", onFocusOut, true);
     document.addEventListener("fh:task-written", onWritten);
     if (!id) { st.error = new FH.data.ApiError("NOT_FOUND", 404, "Missing task"); render(); return {}; }
     render();
     loadDetail(false);
     function hasUnsaved() {
-      if (st.editing && Object.keys(computeChanges()).length) return true;
-      if (!st.inlineKey || inlineMode(st.inlineKey) === "picker") return false;
-      return JSON.stringify(readInlineValue(st.inlineKey)) !== JSON.stringify(st.inlineOriginal);
+      return Boolean(pendingAutoSaves() || (st.inlineKey && inlineMode(st.inlineKey) !== "picker" && JSON.stringify(readInlineValue(st.inlineKey)) !== JSON.stringify(st.inlineOriginal)));
     }
+    /* 2.6.5 + audit §4: a field with an unsent, in-flight or failed automatic save is a real pending change, so
+       closing the task asks first instead of silently losing it. */
+    function pendingAutoSaves() {
+      if (st.queue && st.queue.hasPending()) return true;
+      var keys = Object.keys(st.inlineStatuses || {});
+      for (var i = 0; i < keys.length; i += 1) { var f = st.inlineStatuses[keys[i]]; if (f && (f.state === "dirty" || f.state === "saving" || f.state === "error" || f.state === "conflict")) return true; }
+      return Boolean(st.autoQueued && Object.keys(st.autoQueued).length);
+    }
+    function pendingFieldKeys() { return st.queue ? st.queue.pendingKeys() : []; }
     return {
       onData: function (evt) {
-        if (st.editing || evt.type !== "data" || evt.changed.indexOf(id) < 0) return;
-        /* 2.6.3: a field being edited is never replaced by a background refresh. */
-        if (st.inlineKey && inlineMode(st.inlineKey) !== "picker") { st.reloadPending = true; return; }
+        if (evt.type !== "data" || evt.changed.indexOf(id) < 0) return;
+        /* 2.6.3 + 2.6.5 audit §4: a field being edited, or one with an unsent automatic save, is never replaced by a
+           background refresh. The queue itself also refuses a server value while a draft is pending. */
+        if (pendingFieldKeys().length || (st.inlineKey && inlineMode(st.inlineKey) !== "picker")) { st.reloadPending = true; return; }
         st.task = FH.data.getTaskById(id); loadDetail(true);
       },
       onLang: render,
@@ -2172,8 +2276,11 @@
       cancelActiveEdit: function () { if (st.inlineKey && inlineMode(st.inlineKey) !== "picker") { return cancelInline(false) !== false; } return false; },
       refresh: function () { loadDetail(true); },
       destroy: function () {
+        /* Flush any valid pending edit before the view goes away, so closing a task never loses confirmed work. */
+        if (st.queue) { try { st.queue.flushAll(); } catch (e) {} }
         st.alive = false;
         Object.keys(st.savedTimers || {}).forEach(function (k) { clearTimeout(st.savedTimers[k]); });
+        Object.keys(st.autoTimers || {}).forEach(function (k) { clearTimeout(st.autoTimers[k]); });
         window.removeEventListener("beforeunload", beforeUnload);
         if (FH.navGuard === navGuard) FH.navGuard = null;
         root.removeEventListener("click", onClick);
@@ -2370,5 +2477,7 @@
     preview: { title: "preview.title", mount: mountPreviewPage },
     compare: { title: "nav.compare", mount: mountComparePage }
   });
-  FH.directory = { matches: matches, sortTasks: sortTasks };
+  FH.directory = { matches: matches, sortTasks: sortTasks, readFilters: readFilters, filterQuery: filterQuery };
+  /* 2.6.5: the conventional table stays available as the "Table" view of the Tasks workspace. */
+  FH.directoryPage = directoryPage;
 })(window);

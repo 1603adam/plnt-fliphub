@@ -4,7 +4,7 @@
   var existing = window.FLIPHUB_CONFIG || {};
   window.FLIPHUB_CONFIG = Object.assign({
     appName: "PLNT FlipHub",
-    version: "2.6.4",
+    version: "2.6.5",
     apiBase: "/api/fh",
     publicPortalUrl: "https://plnt-fliphub-public.1603adam.workers.dev/",
     authTimeoutMs: 6000,
@@ -26,6 +26,7 @@
     /* Same modules and versions as the employee pages. editor.js and insights.js were missing, so an employee who entered
        through "/" never saw Edit Details or Create Task. 2.6.2: people.js was still missing here, which emptied the Website
        Assignee filter and showed unformatted employee names for everyone who entered through "/". */
-    privateScripts: ["assets/js/people.js?v=2.6.4", "assets/js/dashboard.js?v=2.6.4", "assets/js/workspace-extra.js?v=2.6.4", "assets/js/insights.js?v=2.6.4", "assets/js/editor.js?v=2.6.4", "assets/js/messages.js?v=2.6.4", "assets/js/shell.js?v=2.6.4"]
+    /* 2.6.5: status.js and fields.js must load before dashboard.js; tasksviews.js and overview.js register their pages after it. */
+    privateScripts: ["assets/js/people.js?v=2.6.5", "assets/js/status.js?v=2.6.5", "assets/js/fields.js?v=2.6.5", "assets/js/dashboard.js?v=2.6.5", "assets/js/tasksviews.js?v=2.6.5", "assets/js/overview.js?v=2.6.5", "assets/js/workspace-extra.js?v=2.6.5", "assets/js/insights.js?v=2.6.5", "assets/js/editor.js?v=2.6.5", "assets/js/messages.js?v=2.6.5", "assets/js/shell.js?v=2.6.5"]
   }, existing);
 })(window);

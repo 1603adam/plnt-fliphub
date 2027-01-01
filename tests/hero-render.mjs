@@ -74,7 +74,14 @@ export function validateSafeUrl(raw, options = {}) {
   const host = u.hostname.toLowerCase().replace(/\.$/, "");
   if (isUnsafeHost(host)) return { ok: false, reason: "UNSAFE_HOST" };
   if (options.requireHttps && u.protocol !== "https:") return { ok: false, reason: "NOT_HTTPS" };
-  if (options.allowedDomains && !hostMatches(host, options.allowedDomains)) return { ok: false, reason: "DOMAIN_NOT_APPROVED" };
+  /* 2.6.5 audit §3: an approved IMAGE CDN is a legitimate destination even when it is not a product domain.
+     The allowlists are distinct: approved product domains (landing pages) and approved image hosts (creatives).
+     A host is approved when it matches either list; every other safety check still applies. */
+  const domainList = options.allowedDomains || null;
+  const imageList = options.approvedImageHosts || options.imageHosts || null;
+  const onDomains = Boolean(domainList) && hostMatches(host, domainList);
+  const onImageHosts = Boolean(imageList) && hostMatches(host, imageList);
+  if ((domainList || imageList) && !onDomains && !onImageHosts) return { ok: false, reason: "DOMAIN_NOT_APPROVED" };
   if (u.port && u.port !== "443" && u.port !== "80") return { ok: false, reason: "UNSAFE_PORT" };
   return { ok: true, url: u.toString(), host };
 }
@@ -498,10 +505,34 @@ async function inspect(browser, url, options, opened) {
         if (!bytes) {
           const allowedImg = options.allowTestHosts || options.allowLoopbackForTest || options.prepare || isApprovedImageUrl(target.url, approvedDomains, approvedImageHosts, out.finalUrl);
           if (allowedImg) {
-            const r = await context.request.get(target.url, { headers: { referer: out.finalUrl }, timeout: 15000 }).catch(() => null);
-            if (r && r.ok()) {
-              const buf = await r.body().catch(() => null);
-              if (buf && buf.length <= LIMITS.maxNetBytes && mimeFromBytes(buf)) bytes = buf;
+            /* 2.6.5 §23: a direct image download is a real network request, so its destination (and every
+               redirect hop it takes) is validated again — protocol, public IP after DNS resolution and
+               approved host. Nothing here disables TLS or browser security. */
+            const downloadCheck = options.allowLoopbackForTest || options.allowTestHosts
+              ? validateSafeUrl(target.url, { approvedImageHosts, allowedDomains: approvedDomains })
+              : await assertSafeDestination(target.url, { allowedDomains: approvedDomains, approvedImageHosts, requireHttps: true });
+            if (!downloadCheck.ok) { out.stage = "image-security"; out.ok = false; out.error = downloadCheck.reason || "UNSAFE_IMAGE_DESTINATION"; out.detail = `Direct image download blocked: ${downloadCheck.reason}`; return out; }
+            /* Redirects are followed one hop at a time so each destination is validated before it is contacted. */
+            let hopUrl = target.url, r = null;
+            for (let hop = 0; hop < 4 && !bytes; hop += 1) {
+              if (hop > 0) {
+                const hopCheck = options.allowLoopbackForTest || options.allowTestHosts
+                  ? validateSafeUrl(hopUrl, { approvedImageHosts, allowedDomains: approvedDomains })
+                  : await assertSafeDestination(hopUrl, { allowedDomains: approvedDomains, approvedImageHosts, requireHttps: true });
+                if (!hopCheck.ok) { out.stage = "image-security"; out.ok = false; out.error = hopCheck.reason || "UNSAFE_REDIRECT"; out.detail = `Image redirect blocked: ${hopCheck.reason}`; return out; }
+              }
+              r = await context.request.get(hopUrl, { maxRedirects: 0, headers: { referer: out.finalUrl }, timeout: 15000 }).catch(() => null);
+              if (!r) break;
+              const loc = r.headers() && r.headers()["location"];
+              if (r.status() >= 300 && r.status() < 400 && loc) {
+                try { hopUrl = new URL(loc, hopUrl).toString(); } catch (e) { break; }
+                continue;
+              }
+              if (r.ok()) {
+                const buf = await r.body().catch(() => null);
+                if (buf && buf.length <= LIMITS.maxNetBytes && mimeFromBytes(buf)) { bytes = buf; out.sourceFinalUrl = hopUrl; }
+              }
+              break;
             }
           } else {
             out.stage = "image-security"; out.ok = false; out.error = "IMAGE_HOST_NOT_APPROVED";
