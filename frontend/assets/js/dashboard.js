@@ -1232,7 +1232,7 @@
       inlineKey: null, inlineValue: null, inlineOriginal: null, inlineSaving: {}, inlineStatuses: Object.create(null), inlineStatus: null, inlineError: null, addFieldOpen: false, autoTimers: Object.create(null), autoQueued: Object.create(null), reloadPending: false, savedTimers: Object.create(null), alive: true, saveSeq: Object.create(null), unsavedPrompt: null, comments: null, commentsOpen: false, commentsLoading: false, commentDraft: "", commentSaving: false, commentError: null
     };
     var E = FH.eligibility;
-    var wantEdit = false;                               // 2.6.5: the bulk edit mode was removed; fields edit in place
+    var wantEdit = false;                               // 2.6.6: the bulk edit mode was removed; fields edit in place
 
     function hasValue(v) {
       if (v === false || v === 0) return true;
@@ -1354,7 +1354,7 @@
       if (f.state === "retry") return '<span class="td-inline-fb">' + U.icon("alert", "icon-xs") + esc(t("inline.failed")) + "</span>" + (f.message ? '<span class="td-inline-fb-msg">' + esc(f.message) + "</span>" : "") + '<button type="button" class="btn btn-xs btn-secondary" data-inline-retry="' + esc(key) + '"' + (inlineBusy(key) ? " disabled" : "") + ">" + esc(t("common.retry")) + "</button>";
       return '<span class="td-inline-fb">' + U.icon("alert", "icon-xs") + esc(t("inline.failed")) + "</span>" + (f.message ? '<span class="td-inline-fb-msg">' + esc(f.message) + "</span>" : "") + (f.reload ? '<button type="button" class="btn btn-xs btn-secondary" data-inline-reload="' + esc(key) + '">' + esc(t("inline.reload")) + "</button>" : '<button type="button" class="btn btn-xs btn-secondary" data-inline-retry="' + esc(key) + '"' + (inlineBusy(key) ? " disabled" : "") + ">" + esc(t("common.retry")) + "</button>");
     }
-    /* 2.6.5 §7: ordinary field editing saves automatically. No Save / Cancel controls are shown; only
+    /* 2.6.6 §7: ordinary field editing saves automatically. No Save / Cancel controls are shown; only
        subtle state feedback ("Saving…", "Saved", "Could not save — Retry") next to the field. */
     function inlineActionsHtml(key) {
       var area = inlineMode(key) === "area";
@@ -1364,7 +1364,7 @@
     var AUTO_DELAY = { picker: 0, toggle: 0, area: 1300, text: 900 };
     function FDEBOUNCE(mode) { return AUTO_DELAY[mode] === undefined ? 900 : AUTO_DELAY[mode]; }
     function autoDelay(key) { return FDEBOUNCE(inlineMode(key)); }
-    /* 2.6.5 audit §4: the task interface does NOT keep a second, untested autosave implementation. Every field write
+    /* 2.6.6 audit §4: the task interface does NOT keep a second, untested autosave implementation. Every field write
        is coordinated by FH.fields.createSaveQueue — the module covered by tests/v265.test.mjs — so request sequencing,
        pending-draft protection against background sync, exact-intent retry and conflict handling are the tested
        behaviour. This wrapper only translates queue state into the existing field feedback markup. */
@@ -1438,7 +1438,7 @@
       clearTimeout(st.autoTimers[key]); st.autoTimers[key] = null; delete st.autoQueued[key];
       if (st.queue) { st.queue.discard(key); mirrorQueueStatus(key); }
     }
-    /* 2.6.5 §9: Show All Fields / Hide Empty Fields preserves scroll position and unsaved drafts. */
+    /* 2.6.6 §9: Show All Fields / Hide Empty Fields preserves scroll position and unsaved drafts. */
     function toggleShowAll() {
       var scroll = inModal ? (root.querySelector(".modal-body") || root).scrollTop : window.scrollY;
       st.showAll = !st.showAll;
@@ -1470,11 +1470,11 @@
       render(); inlineFocus();
       if (mode === "text") { var inp = root.querySelector("#fh-inline-input"); if (inp && inp.select) inp.select(); }
     }
-    /* 2.6.5: never silently discard unsaved edits when switching to another field. */
+    /* 2.6.6: never silently discard unsaved edits when switching to another field. */
     function startInline(key, anchor) {
       var task = st.detail || st.task;
       if (!task || !canInline(key) || inlineBusy(key)) return;
-      /* 2.6.5 audit §4: clicking another field flushes the pending draft instead of discarding it, so no
+      /* 2.6.6 audit §4: clicking another field flushes the pending draft instead of discarding it, so no
          unsaved value is lost and no confirmation dialog interrupts the flow. */
       if (st.inlineKey && st.inlineKey !== key && hasInlineDraft()) {
         st.inlineValue = readInlineValue(st.inlineKey);
@@ -1498,7 +1498,7 @@
       var spec = M.pickerSpec(task, key, st.options);
       if (!spec) return;
       var field = root.querySelector('.td-field[data-key="' + key + '"]') || anchor || root;
-      /* 2.6.5 §3: the selector is anchored inside the field wrapper — it opens next to the field,
+      /* 2.6.6 §3: the selector is anchored inside the field wrapper — it opens next to the field,
          stays inside the viewport and scrolls with it. No centred dialog, no second modal. */
       var open = FH.fields && FH.fields.openPicker ? FH.fields.openPicker(field, {
         label: spec.title || key, multiple: Boolean(spec.multiple), searchable: spec.searchable !== false,
@@ -1529,7 +1529,7 @@
       var fb = box.querySelector(".td-field-fb");
       if (fb) fb.innerHTML = inlineFeedbackHtml(key);
     }
-    /* One field, one request. 2.6.5: preserves exact intended retry payload & conflict baseline,
+    /* One field, one request. 2.6.6: preserves exact intended retry payload & conflict baseline,
        guards against stale/destroyed responses, and never clobbers a different active editor. */
     /* One field, one request. Sequencing, single-in-flight and retry intent are the queue's job; this function is
        only the transport plus the field feedback the 2.6.3/2.6.4 UI already relies on. */
@@ -1625,8 +1625,8 @@
       st.inlineValue = raw;
       return await commitInline(key, value, { keepEditor: true, keepOpen: opts.auto });
     }
-    /* 2.6.5: Retry ALWAYS sends the exact intended value & original conflict baseline — never the old server value. */
-    /* 2.6.5 + audit §4: Retry ALWAYS resends the exact intended value held by the queue — never the old server value. */
+    /* 2.6.6: Retry ALWAYS sends the exact intended value & original conflict baseline — never the old server value. */
+    /* 2.6.6 + audit §4: Retry ALWAYS resends the exact intended value held by the queue — never the old server value. */
     function retryInline(targetKey) {
       var key = targetKey || (st.inlineStatus && st.inlineStatus.key);
       if (!key) return;
@@ -1895,7 +1895,7 @@
     }
 
     function renderEditBar() {
-      return ""; /* 2.6.5: bulk edit mode removed — fields save automatically, so there is no edit bar. */
+      return ""; /* 2.6.6: bulk edit mode removed — fields save automatically, so there is no edit bar. */
       if (!st.editing) return "";
       var count = Object.keys(computeChanges()).length;
       return '<div class="td-edit-bar" id="td-edit-bar">' +
@@ -2054,7 +2054,7 @@
         st.task = task;
         seedServerValues();
         render();
-        wantEdit = false; /* 2.6.5: no edit mode — every field edits in place with automatic saving. */
+        wantEdit = false; /* 2.6.6: no edit mode — every field edits in place with automatic saving. */
         if (!st.options && !st.writeReason && ctx.user.role === "admin" && FH.editor && !FH.editor.canEdit(ctx.user)) {
           FH.data.taskOptions().then(function (o) { st.writeReason = M.writeReason(o); st.writeInfo = st.writeReason ? o : null; if (st.writeReason && !st.editing) render(); }).catch(function () {});
         }
@@ -2073,7 +2073,7 @@
       if (FH.data.taskActivity) FH.data.taskActivity(id).then(function (res) { st.activity = (res && res.items) || []; if (!st.editing) render(); }).catch(function () {});
     }
 
-    /* 2.6.5: the bulk edit mode (enterEditMode / exitEditMode / submitEdit) and its Save & Cancel bar were
+    /* 2.6.6: the bulk edit mode (enterEditMode / exitEditMode / submitEdit) and its Save & Cancel bar were
        removed. Fields edit in place and save automatically, so there is no editing mode to enter or leave,
        and no global "Edit all fields" button exists any more. */
 
@@ -2254,7 +2254,7 @@
     function hasUnsaved() {
       return Boolean(pendingAutoSaves() || (st.inlineKey && inlineMode(st.inlineKey) !== "picker" && JSON.stringify(readInlineValue(st.inlineKey)) !== JSON.stringify(st.inlineOriginal)));
     }
-    /* 2.6.5 + audit §4: a field with an unsent, in-flight or failed automatic save is a real pending change, so
+    /* 2.6.6 + audit §4: a field with an unsent, in-flight or failed automatic save is a real pending change, so
        closing the task asks first instead of silently losing it. */
     function pendingAutoSaves() {
       if (st.queue && st.queue.hasPending()) return true;
@@ -2266,7 +2266,7 @@
     return {
       onData: function (evt) {
         if (evt.type !== "data" || evt.changed.indexOf(id) < 0) return;
-        /* 2.6.3 + 2.6.5 audit §4: a field being edited, or one with an unsent automatic save, is never replaced by a
+        /* 2.6.3 + 2.6.6 audit §4: a field being edited, or one with an unsent automatic save, is never replaced by a
            background refresh. The queue itself also refuses a server value while a draft is pending. */
         if (pendingFieldKeys().length || (st.inlineKey && inlineMode(st.inlineKey) !== "picker")) { st.reloadPending = true; return; }
         st.task = FH.data.getTaskById(id); loadDetail(true);
@@ -2478,6 +2478,6 @@
     compare: { title: "nav.compare", mount: mountComparePage }
   });
   FH.directory = { matches: matches, sortTasks: sortTasks, readFilters: readFilters, filterQuery: filterQuery };
-  /* 2.6.5: the conventional table stays available as the "Table" view of the Tasks workspace. */
+  /* 2.6.6: the conventional table stays available as the "Table" view of the Tasks workspace. */
   FH.directoryPage = directoryPage;
 })(window);

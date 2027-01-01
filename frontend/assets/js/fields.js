@@ -1,5 +1,5 @@
-/* PLNT FlipHub 2.6.5 — anchored field selectors + reliable automatic saving.
-   PART A/B of the 2.6.5 upgrade:
+/* PLNT FlipHub 2.6.6 — anchored field selectors + reliable automatic saving.
+   PART A/B of the 2.6.6 upgrade:
    - every selectable field opens a selector that is visually anchored to the field itself
      (rendered inside the field wrapper, never a centred popup, secondary modal or new tab);
    - selected values are shown with a checkmark indicator, never a checkbox input;
@@ -13,7 +13,7 @@
   var doc = window.document;
   function esc(v) { return String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, function (c) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]; }); }
 
-  /* ---------- PLNT team identity (2.6.5 §4/§5). IDs come from ClickUp; nothing is invented here. ---------- */
+  /* ---------- PLNT team identity (2.6.6 §4/§5). IDs come from ClickUp; nothing is invented here. ---------- */
   var CURRENT_MARKETERS = [
     { key: "helmi", name: "Helmi", label: "Helmi" },
     { key: "qisaidi", name: "Qi Saidi", label: "Qi Saidi" },
@@ -407,7 +407,7 @@
   }
 
   FH.fields = {
-    version: "2.6.5",
+    version: "2.6.6",
     CURRENT_MARKETERS: CURRENT_MARKETERS, CURRENT_WEBSITE_TEAM: CURRENT_WEBSITE_TEAM,
     DEBOUNCE: DEBOUNCE, debounceFor: debounceFor,
     splitPeople: splitPeople, marketerOptions: marketerOptions, splitPickerGroups: splitPickerGroups,

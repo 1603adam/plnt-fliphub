@@ -1,3 +1,15 @@
+# Changelog
+
+## 2.6.6 — Emergency functional correction, workspace usability and hero image recovery
+
+* Tasks workspace rebuilt as a split panel: sticky toolbar, persistent workflow navigation (All active tasks, New, In Planning, Request, Pending Form, Ready, Running, Pause, Killed) with accurate counts and semantic colours, compact rows, board with independently scrolling lanes, and the original table kept as Table view. The long accordion layout was removed.
+* Exactly one Killed control (the two duplicated Show killed toggles were deleted); COMPLETE is not a workflow option and its tasks are neither merged into the Killed count nor modified.
+* Ranked local search index (name, SKU, MY/SG domain, URL, marketer, assignee, category), debounced ~180 ms, independent of rendered rows, with status-restricted notices, an 'additional matches in Killed' hint and a real Clear filters action.
+* Marketer task creation: new operation-scoped `CLICKUP_CREATE_ROLES` (default admin), `assertCreator()` guard, server-enforced self-assignment, `IMPERSONATION_NOT_ALLOWED`, fail-closed on invalid configuration, master switch still disables every write; idempotency unchanged.
+* Hero recovery: a JavaScript-rendered or ambiguous page is stored with `browser_required` so the rendered-browser utility picks it up instead of repeating the same static extraction; pages without candidates keep their previous outcome.
+* Customer portal: manual Load more removed, the next batch is appended automatically through IntersectionObserver with bounded preloading, search covers the entire catalogue, sorting is Recently added / A–Z / Z–A (Images first removed), heroes are contain-rendered and the placeholder is quiet.
+* Version 2.6.6 asset keys everywhere so browsers cannot reuse stale 2.6.5 JavaScript or CSS.
+
 # PLNT FlipHub 2.6.1 — final stabilisation
 - **Duplicate tasks:** durable create lifecycle (reserved / executing / completed / rejected / uncertain), content-bound request IDs, name guard, administrator reconciliation with a recovery panel. Fixes the audit case.
 - **Editing:** People fields written as `{add, rem}`; multiple website assignees; no false conflicts for checkboxes, dropdowns, dates, line endings.
@@ -283,7 +295,6 @@ Same folders, file names, pages, private Worker name, Access policy, R2 bucket a
 - Hero cards show status-aware placeholders instead of "Pending import" wording.
 - Tests: `tests/v231.test.mjs` (14 new). Stale expectations in three existing test files were corrected to the documented behaviour (listed in tests/RESULTS-2.3.1.md).
 
-# Changelog
 
 ## PLNT FlipHub 2.3.0 — Complete import, any-domain websites, domain management, HTTPS causes, directories
 

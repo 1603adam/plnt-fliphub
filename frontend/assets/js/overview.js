@@ -1,4 +1,4 @@
-/* PLNT FlipHub 2.6.5 — operational Overview dashboard (PART E).
+/* PLNT FlipHub 2.6.6 — operational Overview dashboard (PART E).
    Answers the daily questions directly: how many websites are waiting to be built, which requests need
    attention, how many are waiting for order forms, how many are ready, how many are running, who carries
    the most outstanding work, what is unassigned and how healthy the customer catalogue is.
@@ -113,7 +113,7 @@
     return items.sort(function (a, b) { return a.severity - b.severity || (b.task.updatedMs || 0) - (a.task.updatedMs || 0); }).slice(0, 12);
   }
 
-  FH.metrics = { version: "2.6.5", compute: compute, isBuilt: isBuilt, hasLink: hasLink, unassigned: unassigned, heroOk: heroOk, verifyFailed: verifyFailed, overdue: overdue, personStat: personStat, attention: attention };
+  FH.metrics = { version: "2.6.6", compute: compute, isBuilt: isBuilt, hasLink: hasLink, unassigned: unassigned, heroOk: heroOk, verifyFailed: verifyFailed, overdue: overdue, personStat: personStat, attention: attention };
 
   /* ============================ rendering ============================ */
   function kpiCard(label, value, foot, href, cls, unit) {
@@ -289,7 +289,7 @@
         });
       });
     }
-    /* 2.6.5: the Overview uses the same data bootstrap as every other page, so its KPIs and charts are never
+    /* 2.6.6: the Overview uses the same data bootstrap as every other page, so its KPIs and charts are never
        rendered from an empty snapshot while the first synchronised view is still loading. */
     var st0 = FH.data.getState();
     if (st0.loaded) render();
@@ -301,8 +301,8 @@
     };
   }
 
-  /* The 2.6.5 Overview replaces the flat statistical presentation while keeping navigation and identity. */
+  /* The 2.6.6 Overview replaces the flat statistical presentation while keeping navigation and identity. */
   FH.pages = FH.pages || {};
   FH.pages.dashboard = { title: "page.dashboard", keepAlive: true, mount: mount };
-  FH.overview = { version: "2.6.5", mount: mount };
+  FH.overview = { version: "2.6.6", mount: mount };
 })(window);

@@ -80,7 +80,7 @@
   .studio-tools .btn span { display: none; }
 }
 
-/* PLNT FlipHub 2.6.5 responsive rules: view switcher, grouped list, board, overview */
+/* PLNT FlipHub 2.6.6 responsive rules: view switcher, grouped list, board, overview */
 @media (max-width: 1440px) {
   .fh-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .fh-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -102,4 +102,16 @@
   .fh-at-side { grid-column: 1 / -1; padding-left: 2px; }
   .fhsel { position: fixed; left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-width: none; max-height: 70vh; }
   .fhsel-list { max-height: 52vh; }
+}
+
+/* PLNT FlipHub 2.6.6: split-panel workspace collapses to a scrollable status strip on smaller screens */
+@media (max-width: 1024px) {
+  .fh-ws { grid-template-columns: minmax(0, 1fr); }
+  .fh-nav { position: static; max-height: none; overflow: visible; padding: 4px; }
+  .fh-nav-list { flex-direction: row; overflow-x: auto; gap: 6px; padding-bottom: 2px; }
+  .fh-nav-item { min-height: 32px; white-space: nowrap; flex: 0 0 auto; box-shadow: none !important; border: 1px solid var(--border-subtle); border-radius: var(--radius-pill); }
+  .fh-nav-item.is-active { border-color: var(--fh-st, var(--brand-2)); }
+  .fh-nav-foot { display: none; }
+  .fh-view-switch { margin-left: 0; }
+  .fh-ws-toolbar { position: static; backdrop-filter: none; background: transparent; }
 }

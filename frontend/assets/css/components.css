@@ -879,7 +879,7 @@ html.tw-open, html.tw-open body { overflow: hidden; }
 .qe.is-saving { opacity: .55; }
 .qe.is-error { box-shadow: inset 0 0 0 1px var(--danger, #c0392b); }
 
-/* ---------- 2.6.5 URL edit separation, unsaved choice bar, collapsible activity/comments ---------- */
+/* ---------- 2.6.6 URL edit separation, unsaved choice bar, collapsible activity/comments ---------- */
 .url-edit-row { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; flex-wrap: nowrap; }
 .url-val { cursor: pointer; min-width: 0; text-decoration: underline dotted color-mix(in srgb, var(--brand) 55%, transparent); text-underline-offset: 2px; }
 .url-val:hover { color: var(--brand); }
@@ -894,7 +894,7 @@ html.tw-open, html.tw-open body { overflow: hidden; }
 .td-cm-form { display: grid; gap: 8px; margin-top: 10px; }
 .d-card:hover .hero-img, .g-card:hover .hero-img { transform: none; }
 
-/* ================= PLNT FlipHub 2.6.5 — anchored field selectors, automatic saving, status system, views, overview ================= */
+/* ================= PLNT FlipHub 2.6.6 — anchored field selectors, automatic saving, status system, views, overview ================= */
 /* ---------- 1. centralized semantic status badges (colour + icon + label: never colour alone) ---------- */
 .fh-badge { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px 0 6px; border-radius: var(--radius-pill);
   background: var(--fh-st-soft); border: 1px solid var(--fh-st-bd); color: var(--fh-st-ink); font-size: 11.5px; font-weight: 700; letter-spacing: .01em; white-space: nowrap; }
@@ -1112,3 +1112,42 @@ html[data-color-mode="dark"] .fh-pill.is-warn { color: #FCD34D; }
 .fh-cat-row strong { font-variant-numeric: tabular-nums; color: var(--text); }
 .fh-empty { display: flex; align-items: center; gap: 9px; padding: 10px; color: var(--muted); }
 .fh-empty .icon { width: 18px; height: 18px; }
+
+/* ================= PLNT FlipHub 2.6.6 — split-panel Tasks workspace ================= */
+.fh-taskws { display: flex; flex-direction: column; gap: 10px; }
+.fh-ws-toolbar { position: sticky; top: 0; z-index: 5; display: flex; flex-direction: column; gap: 8px; padding: 8px 0;
+  background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(6px); border-bottom: 1px solid var(--border-subtle); }
+.fh-ws-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fh-ws-search { position: relative; flex: 1 1 260px; min-width: 200px; display: flex; align-items: center; }
+.fh-ws-search > svg { position: absolute; left: 10px; width: 15px; height: 15px; color: var(--muted); pointer-events: none; }
+.fh-ws-search .input { width: 100%; padding-left: 32px; padding-right: 32px; height: 34px; }
+.fh-ws-search .icon-btn { position: absolute; right: 4px; }
+.fh-ws-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fh-ws-filters .select { height: 30px; font-size: 12.5px; max-width: 190px; }
+.fh-view-switch { margin-left: auto; }
+.fh-ws { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; align-items: start; }
+.fh-nav { position: sticky; top: 92px; align-self: start; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); padding: 6px; max-height: calc(100vh - 120px); overflow-y: auto; }
+.fh-nav-list { display: flex; flex-direction: column; gap: 2px; }
+.fh-nav-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 0 8px;
+  border-radius: var(--radius-sm); text-align: left; font-size: 12.5px; color: var(--text-2); }
+.fh-nav-item:hover { background: var(--hover); color: var(--text); }
+.fh-nav-item.is-active { background: var(--fh-st-soft, var(--surface-2)); color: var(--text); font-weight: 700;
+  box-shadow: inset 3px 0 0 var(--fh-st, var(--brand-2)); }
+.fh-nav-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fh-nav-n { font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.fh-nav-item.is-active .fh-nav-n { color: var(--fh-st-ink, var(--text)); }
+.fh-nav-foot { margin: 8px 6px 2px; font-size: 11px; line-height: 1.4; color: var(--muted); }
+.fh-main { min-width: 0; }
+.fh-main-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 2px 8px; flex-wrap: wrap; }
+.fh-main-title { display: inline-flex; align-items: center; gap: 8px; }
+.fh-main-name { font-size: 15px; font-weight: 800; letter-spacing: -.01em; }
+.fh-main-tools { display: inline-flex; align-items: center; gap: 8px; }
+.fh-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; margin-bottom: 8px;
+  background: var(--surface-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 12px; color: var(--text-2); }
+.fh-main-body .fh-rows { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+.fh-sentinel { height: 1px; }
+.fh-main .fh-row-main { grid-template-columns: 34px minmax(150px, 1.7fr) minmax(150px, 1.1fr) auto; }
+
+/* 2.6.6b: per-column incremental rendering sentinel inside Board lanes */
+.fh-lane-sentinel { height: 1px; flex: 0 0 auto; }

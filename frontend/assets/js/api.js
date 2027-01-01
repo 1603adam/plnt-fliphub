@@ -95,7 +95,7 @@
       var raw = body && body.user ? body.user : null;
       var role = normalizeRole(raw && raw.role);
       if (!raw || ["admin", "marketer", "website_team"].indexOf(role) < 0) throw new ApiError("ROLES_NOT_CONFIGURED", 403, "Employee role is not configured");
-      state.user = { email: String(raw.email || ""), name: String(raw.name || raw.email || "Employee"), role: role, marketerKey: String(raw.marketerKey || ""), teamMemberKey: String(raw.teamMemberKey || ""), canWrite: Boolean(raw.canWrite) };
+      state.user = { email: String(raw.email || ""), name: String(raw.name || raw.email || "Employee"), role: role, marketerKey: String(raw.marketerKey || ""), teamMemberKey: String(raw.teamMemberKey || ""), canWrite: Boolean(raw.canWrite), canCreateTask: Boolean(raw.canCreateTask), createReason: String(raw.createReason || "") };
       state.apiAvailable = true;
       return state.user;
     })();

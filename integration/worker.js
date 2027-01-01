@@ -28,7 +28,7 @@ import { createMessaging } from "./messaging.js";
 import { HERO_LOGIC, KEYS } from "./shared.js";
 
 const SERVICE = "plnt-fliphub-api";
-const VERSION = "2.6.5";
+const VERSION = "2.6.6";
 const CLICKUP_BASE = "https://api.clickup.com/api/v2";
 const MAX_RETRIES = 2;
 const CLICKUP_TIMEOUT_MS = 15000;
@@ -368,7 +368,7 @@ function registeredDomain(host) {
   return reg;
 }
 function isIpHost(host) { return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.indexOf(":") >= 0 || /^\[/.test(host); }
-/* 2.6.5 §23: the browser recovery utility reports resource and image destinations. Every one of them is
+/* 2.6.6 §23: the browser recovery utility reports resource and image destinations. Every one of them is
    re-validated here (defence in depth): approved HTTPS hosts only, no credentials, no non-standard ports and
    never a private, loopback, link-local, CGNAT, metadata or otherwise non-public destination (SSRF + DNS
    rebinding protection). Legitimate approved landing pages and image CDN hosts are unaffected. */
@@ -2254,7 +2254,7 @@ function encodeH(e, taskKey) {
   // read a 2.3 index after a rollback and 2.3 reads every existing 2.2 entry exactly as before.
   const stdKey = e.format ? `heroes/${id}/${market}/original.${e.format}` : null;
   const stdThumb = `thumbnails/${id}/${market}/thumbnail.webp`;
-  return { s: H_CODE[e.state] || e.state, k: e.key && e.key !== stdKey ? e.key : undefined, f: e.format || undefined, z: e.size || undefined, t: e.thumb_key ? (e.thumb_key === stdThumb ? 1 : e.thumb_key) : undefined, hs: e.hash || undefined, wd: e.width || undefined, ht: e.height || undefined, u: e.source_url || undefined, w: e.website_url || undefined, lu: e.landing_url || undefined, d: sec(e.updated_at), c: sec(e.checked_at), ls: sec(e.last_success_at), lvf: sec(e.last_verify_at), me: e.method || undefined, mk: e.markup_source || undefined, sl: e.slot || undefined, a: e.attempts || undefined, n: sec(e.next_attempt_at), r: e.reason || undefined, le: e.last_error || undefined, lea: sec(e.last_error_at), ra: sec(e.retry_after), lkg: e.last_known_good ? 1 : undefined, ca: sec(e.claimed_at), e: e.excluded || undefined, x: e.retry_requested ? 1 : undefined, cf: typeof e.confidence === "number" ? Math.round(e.confidence * 100) : undefined, mn: e.manual ? 1 : undefined, sp: e.suspect ? 1 : undefined, as: sec(e.assessed_at), sf: e.shared_from || undefined, pk: e.previous_key || undefined, lv: e.logic || undefined };
+  return { s: H_CODE[e.state] || e.state, k: e.key && e.key !== stdKey ? e.key : undefined, f: e.format || undefined, z: e.size || undefined, t: e.thumb_key ? (e.thumb_key === stdThumb ? 1 : e.thumb_key) : undefined, hs: e.hash || undefined, wd: e.width || undefined, ht: e.height || undefined, u: e.source_url || undefined, w: e.website_url || undefined, lu: e.landing_url || undefined, d: sec(e.updated_at), c: sec(e.checked_at), ls: sec(e.last_success_at), lvf: sec(e.last_verify_at), me: e.method || undefined, mk: e.markup_source || undefined, sl: e.slot || undefined, a: e.attempts || undefined, n: sec(e.next_attempt_at), r: e.reason || undefined, le: e.last_error || undefined, lea: sec(e.last_error_at), ra: sec(e.retry_after), lkg: e.last_known_good ? 1 : undefined, ca: sec(e.claimed_at), e: e.excluded || undefined, x: e.retry_requested ? 1 : undefined, cf: typeof e.confidence === "number" ? Math.round(e.confidence * 100) : undefined, mn: e.manual ? 1 : undefined, sp: e.suspect ? 1 : undefined, as: sec(e.assessed_at), sf: e.shared_from || undefined, pk: e.previous_key || undefined, lv: e.logic || undefined, br: e.browser_required ? 1 : undefined };
 }
 function decodeH(c, taskKey) {
   if (!c || c.state !== undefined) return c;
@@ -2262,7 +2262,7 @@ function decodeH(c, taskKey) {
   const state = H_NAME[c.s] || c.s;
   const format = c.f || null;
   const key = c.k || (state === "available" && format ? `heroes/${id}/${market}/original.${format}` : null);
-  return { state, key, format, hash: c.hs || null, width: c.wd || null, height: c.ht || null, content_type: format ? `image/${format === "jpg" ? "jpeg" : format}` : null, size: c.z || null, thumb_key: c.t === 1 ? `thumbnails/${id}/${market}/thumbnail.webp` : (c.t || null), source_url: c.u || null, website_url: c.w || null, landing_url: c.lu || null, updated_at: iso(c.d), checked_at: iso(c.c), last_success_at: iso(c.ls) || iso(c.d), last_verify_at: iso(c.lvf), method: c.me || null, markup_source: c.mk || null, slot: c.sl || null, attempts: c.a || 0, next_attempt_at: iso(c.n), reason: c.r || null, last_error: c.le || null, last_error_at: iso(c.lea), retry_after: iso(c.ra), last_known_good: Boolean(c.lkg), claimed_at: iso(c.ca), excluded: c.e || 0, retry_requested: Boolean(c.x), confidence: c.cf !== undefined ? c.cf / 100 : null, manual: Boolean(c.mn), suspect: Boolean(c.sp), assessed_at: iso(c.as), shared_from: c.sf || null, previous_key: c.pk || null, logic: c.lv || 0 };
+  return { state, key, format, hash: c.hs || null, width: c.wd || null, height: c.ht || null, content_type: format ? `image/${format === "jpg" ? "jpeg" : format}` : null, size: c.z || null, thumb_key: c.t === 1 ? `thumbnails/${id}/${market}/thumbnail.webp` : (c.t || null), source_url: c.u || null, website_url: c.w || null, landing_url: c.lu || null, updated_at: iso(c.d), checked_at: iso(c.c), last_success_at: iso(c.ls) || iso(c.d), last_verify_at: iso(c.lvf), method: c.me || null, markup_source: c.mk || null, slot: c.sl || null, attempts: c.a || 0, next_attempt_at: iso(c.n), reason: c.r || null, last_error: c.le || null, last_error_at: iso(c.lea), retry_after: iso(c.ra), last_known_good: Boolean(c.lkg), claimed_at: iso(c.ca), excluded: c.e || 0, retry_requested: Boolean(c.x), confidence: c.cf !== undefined ? c.cf / 100 : null, manual: Boolean(c.mn), suspect: Boolean(c.sp), browser_required: Boolean(c.br), assessed_at: iso(c.as), shared_from: c.sf || null, previous_key: c.pk || null, logic: c.lv || 0 };
 }
 function decodeIndex(data, kind, env) {
   if (!data || !data.entries) return { version: "0", entries: {} };
@@ -2647,7 +2647,7 @@ const HERO_RETRY_MS = [30 * 60000, 6 * 3600000, 24 * 3600000];
 /* Confidence model (0–1). Images stored before 2.3.3 get the value implied by the rule that selected them. */
 const HERO_CONF = { "builder-hero-slot": 0.95, "opening-visual": 0.8, "browser-render": 0.97, "dominant-hero": 0.75, "first-large-image": 0.6, "product-intro": 0.6, "solution-intro": 0.65, "single-candidate": 0.55, "open-graph-only": 0.4, "alternate-candidate": 0.3, "same-creative": 0.7, "legacy-import": 0.5 };
 const HERO_STORE_MIN = 0.5, HERO_REPLACE_MIN = 0.8;
-/* 2.6.5 §23 + 2.6.5 audit: a visual mismatch between the proposed hero and the genuine opening artwork makes the
+/* 2.6.6 §23 + 2.6.6 audit: a visual mismatch between the proposed hero and the genuine opening artwork makes the
    candidate UNCERTAIN. It is then never applied automatically — the stored image is kept and the proposed bytes are
    held for administrator review and acceptance. Logging alone is not enough (2.6.4 audit finding).
 
@@ -2738,6 +2738,10 @@ function heroDue(entry, url, now, env) {
        forever and could crowd out the rest of the queue. */
     return entry.next_attempt_at ? Date.parse(entry.next_attempt_at) <= now : true;
   }
+  /* 2.6.6b: once static extraction has failed and routed a job to browser recovery (browser_required),
+     do NOT repeat the same unsuccessful static extraction strategy on later ticks. It waits for the
+     rendered-browser utility (tests/hero-recover.mjs) unless the URL changes or an admin requests retry. */
+  if (entry.browser_required && entry.state !== "available" && (entry.attempts || 0) >= 2) return false;
   // Older extraction (before HTTP-image upgrade and the HTTPS-queue decoupling) left recoverable failures. One retry, then normal backoff.
   if ((entry.logic || 0) < HERO_LOGIC && entry.state !== "available" && !heroIsManual(entry)) return true;
   if (entry.state === "available") {
@@ -3004,8 +3008,15 @@ async function heroPhase(tick) {
       }
       const reason = choice.decision === "none" ? (page.empty ? (looksClientRendered(page.html || "") ? "CLIENT_RENDERED" : "PAGE_DATA_EMPTY") : "NO_CANDIDATES") : choice.decision === "auto" ? "LOW_CONFIDENCE" : "AMBIGUOUS";
       const exhausted = nextAttempts >= 2;
+      /* 2.6.6 §14: static extraction already failed for this page. Repeating the same unsuccessful strategy is
+         useless, so the record is marked browser_required and handed to the rendered-browser strategy (the existing
+         tests/hero-recover.mjs utility) instead of re-running the same HTML extraction forever. Nothing is deleted:
+         the previous state, source URL and attempt history stay in the record. */
+      /* Only pages that actually need a rendered browser are re-routed (JavaScript-rendered or uncertain ranking);
+         pages with no candidates at all keep their previous "unavailable" outcome. */
+      const needsBrowser = /CLIENT_RENDERED|LOW_CONFIDENCE|AMBIGUOUS/.test(String(reason));
       changes[key] = {
-        state: exhausted ? (reason === "AMBIGUOUS" || reason === "LOW_CONFIDENCE" ? "review" : "unavailable") : "pending", reason, attempts: nextAttempts, website_url: item.url, landing_url: page.baseUrl, markup_source: page.source, excluded: candidates.excluded || 0,
+        state: exhausted ? (reason === "AMBIGUOUS" || reason === "LOW_CONFIDENCE" ? "review" : "unavailable") : "pending", reason, attempts: nextAttempts, browser_required: needsBrowser, logic: HERO_LOGIC, website_url: item.url, landing_url: page.baseUrl, markup_source: page.source, excluded: candidates.excluded || 0,
         candidates: mapCands(choice.candidates || candidates),
         checked_at: stamp, next_attempt_at: exhausted ? null : new Date(Date.now() + HERO_RETRY_MS[Math.min(attempts, HERO_RETRY_MS.length - 1)]).toISOString()
       };
@@ -3026,7 +3037,7 @@ async function heroPhase(tick) {
       const nextAttempts = attempts + 1;
       const exhausted = nextAttempts >= 3;
       const backoffMs = Math.max(HERO_RETRY_MS[Math.min(attempts, HERO_RETRY_MS.length - 1)], retryAfterMs);
-      changes[key] = { state: exhausted ? "unavailable" : "pending", reason: code, last_error: code, last_error_at: stamp, retry_after: retryAfterMs ? new Date(Date.now() + retryAfterMs).toISOString() : null, attempts: nextAttempts, website_url: item.url, checked_at: stamp, next_attempt_at: exhausted ? null : new Date(Date.now() + backoffMs).toISOString() };
+      changes[key] = { state: exhausted ? "unavailable" : "pending", reason: code, last_error: code, last_error_at: stamp, retry_after: retryAfterMs ? new Date(Date.now() + retryAfterMs).toISOString() : null, attempts: nextAttempts, logic: HERO_LOGIC, website_url: item.url, checked_at: stamp, next_attempt_at: exhausted ? null : new Date(Date.now() + backoffMs).toISOString() };
     }
   });
   for (const d of dups) {
@@ -3471,7 +3482,7 @@ async function handleHeroUpload(request, env, ctx) {
   const prev = hIndex.entries ? hIndex.entries[`${task.id}::${market}`] : null;
   if (rendered) return await importRenderedHero({ request, env, ctx, user, bucket, task, market, bytes, prev, rendered });
   const stored = await saveHeroBytes(env, bucket, bytes, task.id, market, "", marketUrl(task, market), label, prev, false, "task");
-  stored.manual = true; stored.confidence = 1; stored.assessed_at = stored.checked_at;
+  stored.manual = true; stored.confidence = 1; stored.browser_required = false; stored.logic = HERO_LOGIC; stored.assessed_at = stored.checked_at;
   await commitIndex(bucket, KEYS.heroIndex, { [`${task.id}::${market}`]: stored }, env);
   await appendActivity(env, { kind: "hero.uploaded", actor: { name: user.name, email: user.email, role: user.role }, taskId: task.id, taskName: task.name, fields: [`hero:${market}`], changes: [{ field: `hero:${market}`, previousValue: prev && prev.key ? prev.key : null, newValue: stored.key }], result: "success" });
   memoClear("idx:");
@@ -3493,14 +3504,14 @@ async function importRenderedHero({ env, ctx, user, bucket, task, market, bytes,
   const sum = await shaBinary(bytes);
   if (rendered.sha256 && rendered.sha256 !== sum) throw new WorkerError(422, "IMAGE_DAMAGED", "The image was damaged during the transfer. Retry.");
   const shot = rendered.method === "browser-screenshot";
-  /* 2.6.5: the submitted evidence is parsed and validated ONCE, here, before anything reads it. The 2.6.5.0
+  /* 2.6.6: the submitted evidence is parsed and validated ONCE, here, before anything reads it. The 2.6.6.0
      regression was a use-before-declaration of this variable, which turned every browser import into HTTP 500. */
   const evidenceInfo = normalizeVisualEvidence(rendered.evidence);
   const evidence = evidenceInfo.parsed ? (typeof rendered.evidence === "string" ? safeJson(rendered.evidence) : rendered.evidence) : null;
-  /* 2.6.5 §23: the browser-reported image destination is re-validated on the server before anything is stored.
+  /* 2.6.6 §23: the browser-reported image destination is re-validated on the server before anything is stored.
      A labelled screenshot fallback carries no source URL, so there is nothing to validate for it. */
   const source = shot ? "" : assertSafeRecoverySource(rendered.sourceUrl, env, url);
-  /* 2.6.5 §23 + audit §2: a genuine visual mismatch never replaces a verified stored image automatically. */
+  /* 2.6.6 §23 + audit §2: a genuine visual mismatch never replaces a verified stored image automatically. */
   const sumForVisual = sum.slice(0, 24);
   const incomingShape = imageDimensions(bytes);
   const decision = visualMismatchDecision(prev, { hash: sumForVisual, width: incomingShape ? incomingShape.width : null, height: incomingShape ? incomingShape.height : null }, evidenceInfo);
@@ -3512,7 +3523,7 @@ async function importRenderedHero({ env, ctx, user, bucket, task, market, bytes,
   const damaged = Boolean(held && held.size !== undefined && held.size !== bytes.byteLength);
   const stored = Object.assign({}, await saveHeroBytes(env, bucket, bytes, task.id, market, source, url, rendered.method, prev, damaged));
   const stamp = new Date().toISOString();
-  Object.assign(stored, { method: rendered.method, markup_source: "browser", source_url: source || null, slot: null, manual: false, suspect: false, last_known_good: false, retry_requested: false, confidence: shot ? 0.6 : 0.97, assessed_at: stamp, checked_at: stamp, logic: HERO_LOGIC });
+  Object.assign(stored, { method: rendered.method, markup_source: "browser", source_url: source || null, slot: null, manual: false, suspect: false, browser_required: false, last_known_good: false, retry_requested: false, confidence: shot ? 0.6 : 0.97, assessed_at: stamp, checked_at: stamp, logic: HERO_LOGIC });
   if (evidence && evidence.crossMarketFrom && evidence.crossMarketFrom !== market) stored.shared_from = String(evidence.crossMarketFrom).slice(0, 8);
   if (prev && prev.key && prev.key !== stored.key) stored.previous_key = prev.key;
   let skipped = false;
@@ -3527,7 +3538,7 @@ async function importRenderedHero({ env, ctx, user, bucket, task, market, bytes,
   return json({ success: true, state: "available", method: rendered.method, sha256: sum, replaced: Boolean(prev && prev.key && prev.key !== stored.key), url: `/api/fh/private/assets/${encodeURIComponent(task.id)}/${market.toLowerCase()}/hero?v=${Date.parse(stored.updated_at)}`, width: stored.width, height: stored.height, size: stored.size }, 200);
 }
 
-/* 2.6.5: an uncertain candidate is HELD, not applied. The proposed bytes are stored under a review-only key
+/* 2.6.6: an uncertain candidate is HELD, not applied. The proposed bytes are stored under a review-only key
    (never a serving key), the stored image stays exactly as it was, the index entry records why it is uncertain,
    and an administrator can inspect and accept it through the two routes below. Nothing in the automatic recovery
    queue is reset and no R2 object is deleted. */
@@ -4128,6 +4139,16 @@ const WRITE_RATE = new Map();
 const WRITE_NATIVE_KEYS = new Set(["name", "description", "status", "priority", "start_date", "due_date", "marketerIds", "tags"]);
 const WEBSITE_TEAM_WRITE_FIELDS = new Set(["my_link", "sg_link", "website_assignee", "html_order_form", "pixel_order_form", "state_status", "remarks", "content_brief", "request_sample", "launch_date", "campaign_labels"]);
 const MARKETER_WRITE_FIELDS = new Set(["my_link", "sg_link", "niche", "product_cost", "remarks", "content_brief", "tiktok_link", "shopee_link", "request_sample", "description", "launch_date", "unit_price", "contact_email", "contact_phone", "campaign_labels"]);
+/* 2.6.6b §3: strict server-side field allowlist specifically for marketer task creation.
+   Protected workflow/production/admin fields (status, website_assignee, state_status, html_order_form,
+   pixel_order_form, tags, start_date, due_date, public_approved, etc.) are rejected when a marketer creates a task.
+   Administrators retain all existing creation and editing permissions. */
+const MARKETER_CREATE_FIELDS = new Set([
+  "name", "description", "priority", "marketerIds",
+  "sku", "niche", "product_cost", "content_brief", "total_variants", "remarks",
+  "tiktok_link", "shopee_link", "my_link", "sg_link", "request_sample"
+]);
+function marketerCreateAllowedFields() { return [...MARKETER_CREATE_FIELDS]; }
 const WRITE_CUSTOM_KEYS = new Set(["my_link", "sg_link", "sku", "website_assignee", "product_cost", "state_status", "niche", "total_variants", "tiktok_link", "remarks", "pixel_order_form", "html_order_form", "request_sample", "shopee_link", "content_brief", "launch_date", "unit_price", "contact_email", "contact_phone", "campaign_labels"]);
 function clickupWriteEnabled(env) { return /^(1|true|yes|on)$/i.test(String((env && env.CLICKUP_WRITE_ENABLED) || "").trim()); }
 /* 2.5.0 (corrected): the documented default is ADMINISTRATOR-ONLY writes. The previous code defaulted to
@@ -4149,6 +4170,24 @@ function updatedValueMs(v) {
   return Number.isFinite(n) ? n : null;
 }
 function canWriteClickUp(user, env) { return Boolean(user && clickupWriteEnabled(env) && clickupWriteRoles(env).indexOf(normalizeRole(user.role)) >= 0); }
+/* 2.6.6 §6 — operation-specific permissions. Creating a task is a NARROW permission, separate from editing an
+   existing task: CLICKUP_CREATE_ROLES (default "admin"). Marketers are never added to the global write role, so
+   they can create their own tasks without gaining edit rights on existing ClickUp tasks. The master switch
+   CLICKUP_WRITE_ENABLED still disables every write. An explicit but unusable value fails CLOSED and explains why. */
+function clickupCreateRoles(env) {
+  if (!clickupWriteEnabled(env)) return [];
+  const raw = String((env && env.CLICKUP_CREATE_ROLES) || "").trim().toLowerCase();
+  if (!raw) return ["admin"];
+  return [...new Set(raw.split(/[,\s]+/).map(normalizeRole).filter((r) => ALLOWED_ROLES.indexOf(r) >= 0))];
+}
+function canCreateClickUp(user, env) { return Boolean(user && clickupWriteEnabled(env) && clickupCreateRoles(env).indexOf(normalizeRole(user.role)) >= 0); }
+function createReason(user, env) {
+  if (!clickupWriteEnabled(env)) return "Task creation is disabled: set CLICKUP_WRITE_ENABLED=1 on the private Worker.";
+  const roles = clickupCreateRoles(env);
+  if (!roles.length) return "CLICKUP_CREATE_ROLES contains no usable role. Set CLICKUP_CREATE_ROLES=admin,marketer (or leave it unset for admin only).";
+  if (!canCreateClickUp(user, env)) return `Role "${user && user.role}" cannot create ClickUp tasks. Configured create roles: ${roles.join(", ")}.`;
+  return "";
+}
 async function assertWriter(request, env) {
   const user = await authed(request, env);
   assertRecordRoleMapping(user);
@@ -4156,6 +4195,17 @@ async function assertWriter(request, env) {
   if (!canWriteClickUp(user, env)) throw new WorkerError(403, "WRITE_ROLE_NOT_ALLOWED", "This employee role is read-only for ClickUp writes.");
   const origin = request.headers.get("Origin") || "";
   const site = request.headers.get("Sec-Fetch-Site") || "";
+  if (origin) { let ok = false; try { ok = new URL(origin).origin === new URL(request.url).origin; } catch (err) {} if (!ok) throw new WorkerError(403, "ORIGIN_NOT_ALLOWED", "Cross-origin write request rejected."); }
+  else if (site && site !== "same-origin" && site !== "none") throw new WorkerError(403, "ORIGIN_NOT_ALLOWED", "Cross-site write request rejected.");
+  return user;
+}
+/* 2.6.6: the same origin, master-switch and rate-limit guards as a writer, but only the narrow create permission. */
+async function assertCreator(request, env) {
+  const user = await authed(request, env);
+  assertRecordRoleMapping(user);
+  if (!clickupWriteEnabled(env)) throw new WorkerError(403, "WRITE_DISABLED", "ClickUp write access is disabled on the server. Ask the administrator to set CLICKUP_WRITE_ENABLED=1 and redeploy.");
+  if (!canCreateClickUp(user, env)) throw new WorkerError(403, clickupCreateRoles(env).length ? "CREATE_NOT_ALLOWED" : "CREATE_ROLES_INVALID", createReason(user, env));
+  const origin = request.headers.get("Origin") || "", site = request.headers.get("Sec-Fetch-Site") || "";
   if (origin) { let ok = false; try { ok = new URL(origin).origin === new URL(request.url).origin; } catch (err) {} if (!ok) throw new WorkerError(403, "ORIGIN_NOT_ALLOWED", "Cross-origin write request rejected."); }
   else if (site && site !== "same-origin" && site !== "none") throw new WorkerError(403, "ORIGIN_NOT_ALLOWED", "Cross-site write request rejected.");
   return user;
@@ -4507,13 +4557,14 @@ async function handleTaskOptions(request, env) {
   if (user.role === "admin" && url.searchParams.get("diagnose") === "1") {
     return json({ success: true, writeEnabled: enabled, canWrite: can, role: user.role, state: await writeDiagnostics(env, user, String(url.searchParams.get("taskId") || "").replace(/[^0-9A-Za-z_-]/g, "").slice(0, 80)) }, 200);
   }
-  if (!can) {
+  const canCreateOnly = !can && canCreateClickUp(user, env) && enabled && tokenConfigured;
+  if (!can && !canCreateOnly) {
     const reason = !enabled
       ? "Task editing is disabled in production settings. An administrator must set CLICKUP_WRITE_ENABLED=1 on the private Worker and confirm the API token has write scope."
       : !tokenConfigured
         ? "ClickUp API token or List ID is not configured on the Worker."
         : `Role "${user.role}" is read-only. Configured write roles: ${roles.join(", ")}.`;
-    return json({ success: true, writeEnabled: enabled, tokenConfigured, writeRoles: roles, canWrite: false, canCreate: false, role: user.role, reason, note: reason, fields: {}, readOnlyFields: [] }, 200);
+    return json({ success: true, writeEnabled: enabled, tokenConfigured, writeRoles: roles, canWrite: false, canCreate: canCreateClickUp(user, env), createRoles: clickupCreateRoles(env), createReason: createReason(user, env), role: user.role, reason, note: reason, fields: {}, readOnlyFields: [] }, 200);
   }
   const bucket = assetBucket(env);
   const defsInfo = await fetchFieldDefs(env);
@@ -4543,34 +4594,43 @@ async function handleTaskOptions(request, env) {
   const profiles = getRoleProfiles(env) || {};
   Object.values(profiles).forEach((p) => { if (p.teamMemberKey && !users.has(String(p.teamMemberKey))) users.set(String(p.teamMemberKey), p.name || String(p.teamMemberKey)); });
   const fieldMap = writeFieldMap(defsInfo);
-  const allowedKeys = roleAllowedWriteKeys(user.role, env);
-  const fields = {}, writableFields = [];
+  const allowedKeys = canCreateOnly ? MARKETER_CREATE_FIELDS : roleAllowedWriteKeys(user.role, env);
+  const fields = {}, writableFields = [], createFields = [];
   WRITE_CUSTOM_KEYS.forEach((key) => {
     if (allowedKeys && !allowedKeys.has(key)) return;
     const id = fieldMap[key]; const def = id ? defsInfo.defs[id] : null;
     if (def) {
-      fields[key] = { id: def.id, name: def.name, type: def.type, options: def.options || [], writable: true };
-      writableFields.push(key);
+      fields[key] = { id: def.id, name: def.name, type: def.type, options: def.options || [], writable: !canCreateOnly, creatable: true };
+      if (!canCreateOnly) writableFields.push(key);
+      createFields.push(key);
     }
   });
   if (!allowedKeys) {
-    ["name", "description", "status", "priority", "start_date", "due_date", "marketerIds", "tags"].forEach((k) => writableFields.push(k));
+    ["name", "description", "status", "priority", "start_date", "due_date", "marketerIds", "tags"].forEach((k) => { writableFields.push(k); createFields.push(k); });
   } else {
-    allowedKeys.forEach((k) => { if (WRITE_NATIVE_KEYS.has(k)) writableFields.push(k); });
+    allowedKeys.forEach((k) => {
+      if (WRITE_NATIVE_KEYS.has(k)) {
+        if (!canCreateOnly) writableFields.push(k);
+        createFields.push(k);
+      }
+    });
   }
+  const marketerList = marketers.list
+    .filter((m) => !canCreateOnly || user.role !== "marketer" || m.key === user.marketerKey)
+    .map((m) => ({ key: m.key, name: m.name, ids: m.ids.filter((id) => m.verifiedIds.indexOf(id) >= 0 || m.ids.indexOf(id) >= 0) }));
   return json({
-    success: true, writeEnabled: true, tokenConfigured, writeRoles: roles, canWrite: true, canCreate: user.role === "admin",
+    success: true, writeEnabled: true, tokenConfigured, writeRoles: roles, canWrite: !canCreateOnly, canCreate: canCreateClickUp(user, env), createOnly: canCreateOnly, createRoles: clickupCreateRoles(env), createReason: createReason(user, env), marketerSelf: user.role === "marketer" ? user.marketerKey : null,
     role: user.role, schemaRefreshedAt: new Date().toISOString(), refreshed: refresh,
     listId: String(env.CLICKUP_LIST_ID), taskTypeId: await discoverTaskTypeId(env),
-    statuses, tags: listTags,
-    marketers: marketers.list.map((m) => ({ key: m.key, name: m.name, ids: m.ids.filter((id) => m.verifiedIds.indexOf(id) >= 0 || m.ids.indexOf(id) >= 0) })),
-    websiteUsers: [...users.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)),
+    statuses, tags: canCreateOnly ? [] : listTags,
+    marketers: marketerList,
+    websiteUsers: canCreateOnly ? [] : [...users.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)),
     fields, readOnlyFields: defsInfo.readOnlyDefs || [],
-    fieldsAllowed: Object.keys(fields), writableFields,
+    fieldsAllowed: Object.keys(fields), writableFields, createFields,
     nativeAllowed: user.role === "admin" ? [...WRITE_NATIVE_KEYS] : [...(allowedKeys || [])].filter((k) => WRITE_NATIVE_KEYS.has(k))
   }, 200);
 }
-/* 2.6.5: on-demand ClickUp task comments (never stored in R2 snapshots, kept separate from employee Messages).
+/* 2.6.6: on-demand ClickUp task comments (never stored in R2 snapshots, kept separate from employee Messages).
    POST requires CLICKUP_WRITE_ENABLED=1 and admin role. Refused token scopes report an honest unsupported state. */
 async function handleTaskComments(request, env) {
   const method = request.method.toUpperCase();
@@ -4734,8 +4794,9 @@ async function claimName(env, bucket, key, rec) {
   return createInProgress(rec, rec.requestId);
 }
 async function handleTaskCreate(request, env, ctx) {
-  const user = await assertWriter(request, env);
-  if (user.role !== "admin") throw new WorkerError(403, "CREATE_NOT_ALLOWED", "Only authorized administrators can create new ClickUp tasks.");
+  /* 2.6.6 §6/§7: administrators keep full creation; verified active marketers may create tasks that are assigned
+     to their OWN ClickUp user. This never grants edit rights on existing tasks. */
+  const user = await assertCreator(request, env);
   enforceWriteRate(user, "create");
   let body = {}; try { body = await request.json(); } catch (err) { body = {}; }
   const requestId = String(body.requestId || "").trim();
@@ -4743,7 +4804,25 @@ async function handleTaskCreate(request, env, ctx) {
   if (!/^[A-Za-z0-9_-]{8,80}$/.test(requestId)) throw new WorkerError(400, "REQUEST_ID_REQUIRED", "A valid request ID is required to create a task, so a repeated submission can never create it twice.");
   const bucket = assetBucket(env);
   if (!bucket) throw guardUnavailable();
-  const changes = body.changes && typeof body.changes === "object" ? body.changes : {};
+  const changes = JSON.parse(JSON.stringify(body.changes && typeof body.changes === "object" ? body.changes : {}));
+  /* A marketer can only create a task for themselves: the assignment is derived from the verified Cloudflare
+     Access identity on the SERVER, never from the browser profile and never from the request body. */
+  if (user.role === "marketer") {
+    /* 2.6.6b §3: strict server-side field allowlist for marketer creation. Any protected, administrative,
+       production or unknown field is rejected with 403 FORBIDDEN_CREATE_FIELD — never silently accepted. */
+    const forbidden = Object.keys(changes).filter((k) => changes[k] !== undefined && !MARKETER_CREATE_FIELDS.has(k));
+    if (forbidden.length) throw new WorkerError(403, "FORBIDDEN_CREATE_FIELD", "Marketers cannot set protected field(s) when creating a task: " + forbidden.join(", ") + ".");
+    const cfg = await loadMarketerConfig(env, bucket);
+    const own = cfg.list.find((m) => m.key === user.marketerKey);
+    if (!own || !own.ids || !own.ids.length) throw new WorkerError(403, "MARKETER_MAPPING_MISSING", "Your marketer account is not mapped to a ClickUp user, so a task cannot be assigned to you.");
+    const ownSet = new Set(own.ids.map(String));
+    if (changes.marketerIds !== undefined) {
+      const asked = Array.isArray(changes.marketerIds) ? changes.marketerIds.map((x) => String(x).trim()).filter(Boolean) : [String(changes.marketerIds).trim()].filter(Boolean);
+      const foreign = asked.some((val) => !ownSet.has(val) && val.toLowerCase() !== own.key);
+      if (foreign || asked.length > ownSet.size) throw new WorkerError(403, "IMPERSONATION_NOT_ALLOWED", "A marketer can only create tasks assigned to their own ClickUp account.");
+    }
+    changes.marketerIds = own.ids.map(String);
+  }
   const key = await createKey(user, requestId), payloadHash = await sha(stableJson(changes));
   const found = await readState(bucket, key), prior = found.data;
   if (prior) {
@@ -5044,7 +5123,7 @@ async function authed(request, env, roles) {
 }
 async function handleMe(request, env) {
   const user = await authed(request, env);
-  return json({ success: true, user: { email: user.email, name: user.name, role: user.role, marketerKey: user.marketerKey, teamMemberKey: user.teamMemberKey, canWrite: canWriteClickUp(user, env), source: "cloudflare-access" } }, 200);
+  return json({ success: true, user: { email: user.email, name: user.name, role: user.role, marketerKey: user.marketerKey, teamMemberKey: user.teamMemberKey, canWrite: canWriteClickUp(user, env), canCreateTask: canCreateClickUp(user, env), createReason: createReason(user, env), source: "cloudflare-access" } }, 200);
 }
 async function handleVersion(request, env, ctx) {
   const user = await authed(request, env);
@@ -5208,7 +5287,7 @@ async function handleHeroCache(request, env, ctx) {
   const imageUrl = String(body.imageUrl || "").trim();
   if (!taskId || !imageUrl) return jsonError(400, "INVALID_REQUEST", "taskId and imageUrl are required.");
   if (!isApprovedImageUrl(imageUrl, env)) return jsonError(400, "INVALID_IMAGE_URL", "Image URL must be an approved HTTPS source.");
-  /* 2.6.5 §23: direct image downloads may never point at private, loopback or metadata destinations. */
+  /* 2.6.6 §23: direct image downloads may never point at private, loopback or metadata destinations. */
   if (isUnsafeNetworkHost((() => { try { return new URL(imageUrl).hostname; } catch (err) { return ""; } })())) return jsonError(400, "UNSAFE_IMAGE_URL", "Image URL points at a non-public destination.");
   const task = await getTaskRecord(env, taskId);
   if (!task || !canManageHero(user, task)) throw new WorkerError(404, "NOT_FOUND", "Task not found or not permitted for this role.");
@@ -5810,22 +5889,102 @@ async function heroCoverageReport(env) {
     else if (stg === "storage") byStage.downloadedNotStored += 1;
     else if (stg === "discovery") byStage.staticFailures += 1;
   }
-  const unresolvedItems = c.items.slice(0, 60).map((x) => {
-    const tObj = ((data && data.tasks) || []).find((t) => t.id === x.id);
-    return { id: x.id, name: x.name, status: x.status, market: x.market || "", landingUrl: tObj && x.market ? (marketUrl(tObj, x.market) || "") : "", stage: stageOf(x.reason), reason: x.reason, next_attempt_at: x.next_attempt_at || null };
-  });
-  c.items = c.items.slice(0, 60);
-  c.unresolvedItems = unresolvedItems;
   const products = Array.isArray(pub.products) ? pub.products : [], queue = meta.heroQueue || {}, every = syncIntervalMs(env);
   const stored = new Set();
   for (const prefix of ["products/", "heroes/"]) { let cursor; for (let i = 0; i < 5; i += 1) { const page = await bucket.list(cursor ? { prefix, limit: 1000, cursor } : { prefix, limit: 1000 }); (page.objects || []).forEach((o) => stored.add(o.key)); if (!page.truncated) break; cursor = page.cursor; } }
-  const manifest = ((await readJson(bucket, KEYS.publicImages)).data || {}).images || {};
+  const pubImgsDoc = (await readJson(bucket, KEYS.publicImages)).data || {};
+  const manifest = pubImgsDoc.images || {};
+  const docGen = typeof pub.generation === "string" ? pub.generation : "";
+  const imgGen = typeof pubImgsDoc.generation === "string" ? pubImgsDoc.generation : "";
+  const generationMatch = Boolean(pub && pubImgsDoc) && (docGen ? docGen === imgGen : !imgGen);
   const all = (data && data.tasks) || [], day = now - 86400000, recent = (list, field) => Object.values(list || {}).filter((e) => e && Date.parse(e[field] || 0) > day).length;
-  const allHeroEntries = Object.values(hIndex.entries || {});
+  const allHeroPairs = Object.entries(hIndex.entries || {});
+  const allHeroEntries = allHeroPairs.map((p) => p[1]);
   const heroes = allHeroEntries.filter((e) => e.state === "available");
   const screenshotFallbacks = heroes.filter((e) => String(e.method || "") === "browser-screenshot").length;
   const processing = allHeroEntries.filter((e) => e.state === "importing").length;
   const websiteNotBuilt = all.filter((t) => isUnbuiltStatus(t.status) && !t.my_link && !t.sg_link).length;
+  const noValidWebsite = all.filter((t) => eligible.has(normStatus(t.status)) && !isUnbuiltStatus(t.status) && !t.my_link && !t.sg_link).length;
+
+  /* 2.6.6b §4: explicit R2 validation against actual stored objects. */
+  const brokenKeys = [];
+  let r2Checked = 0, r2Valid = 0;
+  for (const [k, e] of allHeroPairs) {
+    if (!e || e.state !== "available" || !e.key) continue;
+    r2Checked += 1;
+    if (stored.has(e.key)) r2Valid += 1;
+    else if (brokenKeys.length < 40) { const [tid, mkt] = k.split("::"); brokenKeys.push({ id: tid, market: mkt || "", key: e.key }); }
+  }
+  const r2Missing = r2Checked - r2Valid;
+
+  /* 2.6.6b §4: explicit public delivery verification — checks generation match, manifest entry, and readable R2 object. */
+  const manifestDeliverable = (m) => Boolean(m && (stored.has(m.key) || (m.altKey && stored.has(m.altKey)) || (m.prev && stored.has(m.prev))));
+  const withValidR2Hero = new Set();
+  for (const [k, e] of allHeroPairs) if (e && e.state === "available" && e.key && stored.has(e.key)) withValidR2Hero.add(k.split("::")[0]);
+  const ids = new Map(); for (const t of all) if (normStatus(t.status) === "RUNNING" && withValidR2Hero.has(t.id)) ids.set(await publicPid(t.id), t.id);
+  const failedPids = [];
+  let verifiedDeliverable = 0;
+  for (const p of products) {
+    if (!p.image) continue;
+    const m = manifest[p.pid];
+    if (generationMatch && manifestDeliverable(m)) verifiedDeliverable += 1;
+    else if (failedPids.length < 40) failedPids.push({ pid: p.pid, name: p.name || "", reason: !generationMatch ? "GENERATION_MISMATCH" : !m ? "MISSING_MANIFEST_ENTRY" : "MISSING_R2_OBJECT" });
+  }
+  const awaitingPublication = products.filter((p) => !p.image && ids.has(p.pid)).length;
+  const deliveryFailures = products.filter((p) => p.image).length - verifiedDeliverable;
+
+  /* 2.6.6b §4: explicit browser-required tracking and unified recovery stage classification. */
+  const browserRequiredItems = [];
+  const recoveryStages = {
+    pendingInspection: 0, staticExtractionFailed: 0, browserRequired: 0,
+    imageRecovered: c.usable, awaitingPublication, manualReviewRequired: 0,
+    missingR2Object: r2Missing, publicDeliveryFailed: deliveryFailures,
+    externalOriginFailure: 0, noValidWebsite
+  };
+  const recoveryStageOf = (x, entry) => {
+    const r = x.reason || "";
+    const br = Boolean((entry && entry.browser_required) || r === "CLIENT_RENDERED");
+    if (r === "MISSING_R2_OBJECT") return "missing_r2_object";
+    if (br) return "browser_required";
+    if (/^(NEEDS_REVIEW|AMBIGUOUS|LOW_CONFIDENCE|VISUAL_)/.test(r)) return "manual_review_required";
+    if (EXTERNAL_REASON.test(r)) return "external_origin_failure";
+    if (/^(NO_CANDIDATES|PAGE_DATA_EMPTY|IMAGE_|INVALID_IMAGE|IMPORT_FAILED)/.test(r)) return "static_extraction_failed";
+    if (/^DOMAIN_/.test(r)) return "no_valid_website";
+    return "pending_inspection";
+  };
+  const taskById = new Map(all.map((t) => [t.id, t]));
+  for (const x of c.items) {
+    const entry = x.market ? hIndex.entries[`${x.id}::${x.market}`] : null;
+    const rs = recoveryStageOf(x, entry);
+    x.browserRequired = Boolean((entry && entry.browser_required) || x.reason === "CLIENT_RENDERED");
+    x.recoveryStage = rs;
+    if (rs === "browser_required") {
+      recoveryStages.browserRequired += 1;
+      if (browserRequiredItems.length < 60) {
+        const tObj = taskById.get(x.id);
+        browserRequiredItems.push({ id: x.id, name: x.name, status: x.status, market: x.market || "", landingUrl: tObj && x.market ? (marketUrl(tObj, x.market) || "") : "", reason: x.reason, attempts: (entry && entry.attempts) || 0 });
+      }
+    } else if (rs === "manual_review_required") recoveryStages.manualReviewRequired += 1;
+    else if (rs === "external_origin_failure") recoveryStages.externalOriginFailure += 1;
+    else if (rs === "static_extraction_failed") recoveryStages.staticExtractionFailed += 1;
+    else if (rs === "no_valid_website") recoveryStages.noValidWebsite += 1;
+    else if (rs === "pending_inspection") recoveryStages.pendingInspection += 1;
+  }
+  const unresolvedItems = c.items.slice(0, 60).map((x) => {
+    const tObj = taskById.get(x.id);
+    return { id: x.id, name: x.name, status: x.status, market: x.market || "", landingUrl: tObj && x.market ? (marketUrl(tObj, x.market) || "") : "", stage: stageOf(x.reason), recoveryStage: x.recoveryStage || "pending_inspection", browserRequired: Boolean(x.browserRequired), reason: x.reason, next_attempt_at: x.next_attempt_at || null };
+  });
+  c.items = c.items.slice(0, 60);
+  c.unresolvedItems = unresolvedItems;
+  c.browserRequired = recoveryStages.browserRequired;
+  c.browserRequiredItems = browserRequiredItems;
+  c.recoveryStages = recoveryStages;
+  c.r2Validation = { checkedObjects: r2Checked, validObjects: r2Valid, missingObjects: r2Missing, brokenKeys };
+  c.publicDelivery = {
+    publicationEnabled: publicEnabled(env), catalogueGeneration: docGen || null, manifestGeneration: imgGen || null, generationMatch,
+    publishedProducts: products.length, publishedWithImage: products.filter((p) => p.image).length, publishedWithoutImage: products.filter((p) => !p.image).length,
+    verifiedDeliverable, deliveryFailures, awaitingPublication, failedPids
+  };
   c.system = {
     tasks: all.length, productsWithWebsite: all.filter((t) => t.my_link || t.sg_link).length, myWebsites: all.filter((t) => t.my_link).length, sgWebsites: all.filter((t) => t.sg_link).length,
     eligibleRunning: all.filter((t) => normStatus(t.status) === "RUNNING" && (t.my_link || t.sg_link)).length, publishedReadable: Object.values(manifest).filter((m) => stored.has(m.key)).length,
@@ -5833,14 +5992,13 @@ async function heroCoverageReport(env) {
     lastSync: meta.syncedAt || null, lastImport: heroes.map((e) => e.updated_at || "").sort().pop() || null, lastPublication: pub.updatedAt || null,
     websiteNotBuilt
   };
-  const withHero = new Set(); for (const k in hIndex.entries) if (hIndex.entries[k].state === "available" && hIndex.entries[k].key) withHero.add(k.split("::")[0]);
-  const ids = new Map(); for (const t of all) if (normStatus(t.status) === "RUNNING" && withHero.has(t.id)) ids.set(await publicPid(t.id), t.id);
   c.stages = Object.assign(byStage, {
     eligible: c.products, verified: Math.max(0, c.usable - new Set(c.suspiciousItems.map((x) => x.id)).size),
     screenshotFallbacks, processing, websiteNotBuilt,
+    browserRequired: recoveryStages.browserRequired,
     suspicious: c.suspicious, missing: c.missing, missingByStatus,
-    brokenReferences: heroes.filter((e) => e.key && !stored.has(e.key)).length, notPublished: products.filter((p) => !p.image && ids.has(p.pid)).length,
-    routeErrors: Object.values(manifest).filter((m) => !stored.has(m.key) && !(m.altKey && stored.has(m.altKey)) && !(m.prev && stored.has(m.prev))).length,
+    brokenReferences: r2Missing, notPublished: awaitingPublication,
+    routeErrors: Object.values(manifest).filter((m) => !manifestDeliverable(m)).length,
     browserRecovered: heroes.filter((e) => /^browser-/.test(String(e.method || ""))).length, external: c.externalFailures, review: c.review, oldRules: heroes.filter(heroOutdated).length
   });
   return Object.assign(c, {
@@ -6182,4 +6340,4 @@ export default {
 };
 /* Only functions may be exported here: a number or string stops the Worker from starting in `wrangler dev`. Constants shared
    with the tests live in shared.js. */
-export { websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, canonicalTeamName, migratePeopleDoc, extractHeroCandidates, chooseHero, parkedPage, parseElementorBackgrounds, heroNeedsStyles, updatedValueMs, fetchFieldDefs, detectImageFormat, saveHeroBytes, commitIndex, heroStaleWrite, heroStamp, heroUsableFor, heroDue, heroCarryOk, heroKnownWrong, heroOutdated, queuePlan, decodeH, unrelatedDestination, heroRendered, discoverHero, isUnsafeNetworkHost, assertSafeRecoverySource, visualMismatchDecision, normalizeVisualEvidence, proposedReviewKey, visualReviewDocKey };
+export { clickupCreateRoles, canCreateClickUp, canWriteClickUp, createReason, marketerCreateAllowedFields, websiteKey, sameWebsite, upgradeHttpsImage, publicationDecision, canonicalTeamName, migratePeopleDoc, extractHeroCandidates, chooseHero, parkedPage, parseElementorBackgrounds, heroNeedsStyles, updatedValueMs, fetchFieldDefs, detectImageFormat, saveHeroBytes, commitIndex, heroStaleWrite, heroStamp, heroUsableFor, heroDue, heroCarryOk, heroKnownWrong, heroOutdated, queuePlan, decodeH, unrelatedDestination, heroRendered, discoverHero, isUnsafeNetworkHost, assertSafeRecoverySource, visualMismatchDecision, normalizeVisualEvidence, proposedReviewKey, visualReviewDocKey };

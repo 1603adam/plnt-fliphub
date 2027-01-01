@@ -8,15 +8,14 @@ export const dynamic = "force-dynamic";
 type Change = { area: string; detail: string };
 
 const CHANGES: Change[] = [
-  { area: "Part A · Editing", detail: "Edit All Fields button and the mandatory edit mode removed (enterEditMode / exitEditMode / submitEdit deleted). Every field edits in place." },
-  { area: "Part A §3–§6", detail: "frontend/assets/js/fields.js — anchored field selectors rendered inside the field wrapper: listbox rows, checkmark indicator, no checkboxes, keyboard navigation, viewport clamping, modal-safe." },
-  { area: "Part A §4/§5", detail: "Marketer selector (Helmi, Qi Saidi, Zul Alif, Akhmal) and Website Assignee selector split into Current website team (Hasnul, Adam Iskandar, Nadeel, Farah, Arisha) and Other / former employees, plus Unassigned." },
-  { area: "Part B · Autosave", detail: "Debounced automatic saving (900 ms text, 700 ms number, 1300 ms multiline, immediate for pickers/toggles) with a per-field save queue: sequence guards, pending-value protection against background sync, exact-intended retry, real conflict state. No Save / Cancel buttons." },
-  { area: "Part C · Show All Fields", detail: "Repaired: reveals every approved field, empty ones clickable, label switches to Hide empty fields, scroll position and unsaved drafts preserved. Add Field reveals existing optional fields only." },
-  { area: "Part D · Views", detail: "frontend/assets/js/tasksviews.js — Tasks page becomes Grouped List (default, collapsible status sections in workflow order, remembered state, archive behind Show killed tasks), Board (status/marketer/assignee lanes, real authorised drag updates with rollback) and Table (the original directory mount)." },
-  { area: "Part D §14", detail: "frontend/assets/js/status.js — centralized semantic status colours (NEW #78828E … KILL #DC2626) applied with badges, icons, labels, slim accents and tints across Tasks, Websites, Board, Overview, Portfolios, modal, filters and charts." },
-  { area: "Part E · Overview", detail: "frontend/assets/js/overview.js — operational dashboard: six primary KPI cards (products, never MY/SG twice), secondary metrics, stacked workload bar with clickable legend, marketer and website-team workload, prioritised attention panel, real recent activity, compact hero health." },
-  { area: "Part F · Hero recovery", detail: "2.6.4 engine preserved untouched. visualMismatchDecision() classifies a visual mismatch as uncertain and queues it for review instead of replacing a stored image; isUnsafeNetworkHost() / assertSafeRecoverySource() validate every browser-reported destination (private, loopback, link-local, CGNAT, metadata and non-public hosts blocked)." },
+  { area: "§2 Killed control", detail: "Both duplicated Show killed toggles removed; one Killed item in the persistent workflow navigation. COMPLETE is not a workflow option and its tasks are untouched." },
+  { area: "§3 Workspace", detail: "frontend/assets/js/tasksviews.js — split panel: sticky toolbar (search, one Create Task, filters, sort, view selector), 220 px sticky status navigation with accurate counts, compact rows, bounded incremental rendering (60 rows + IntersectionObserver), board with independently scrolling lanes, original table kept." },
+  { area: "§4 Discovery", detail: "Local ranked search index over name, SKU, MY/SG domain, URL, marketer, assignee and category; debounced ~180 ms, independent of rendered rows, with status-restricted notices and a real Clear filters action." },
+  { area: "§6/§7 Creation", detail: "New operation-scoped CLICKUP_CREATE_ROLES (default admin; admin,marketer for marketers). Server-enforced self-assignment, IMPERSONATION_NOT_ALLOWED, fail-closed invalid config, master switch still disables every write, existing idempotency kept." },
+  { area: "§9–§14 Hero", detail: "JavaScript-rendered or ambiguous pages are stored with browser_required so the rendered-browser utility recovers them instead of repeating static extraction; 2.6.4/2.6.5 recovery engine, R2 keys, manual overrides and media validation untouched." },
+  { area: "§16–§19 Portal", detail: "Load more removed (automatic incremental append, bounded preloading), whole-catalogue ranked search, honest sorting (Recently added / A–Z / Z–A), contain-rendered non-square heroes, quiet placeholder." },
+  { area: "2.6.6b Patch", detail: "Removed 200-task Board cap (per-column incremental scroll), fixed Board parent-lane DnD, enforced strict MARKETER_CREATE_FIELDS server allowlist, upgraded hero diagnostics (recoveryStages, browserRequired, r2Validation, publicDelivery), stopped static retry loops on browser_required jobs, added dual private+public image route verification in hero-recover.mjs, and added accessible fallback pagination when IntersectionObserver is unavailable." },
+  { area: "Release", detail: "Version 2.6.6 (patch 2.6.6b) in the Worker, config and every asset URL." },
 ];
 
 function countJs(dir: string): number {
@@ -32,11 +31,11 @@ export default async function HomePage() {
 
   let report = "";
   try {
-    report = fs.readFileSync(path.join(process.cwd(), "UPGRADE_2.6.5.md"), "utf8");
+    report = fs.readFileSync(path.join(process.cwd(), "UPGRADE_2.6.6.md"), "utf8");
   } catch {
-    report = "UPGRADE_2.6.5.md is not present in this checkout.";
+    report = "UPGRADE_2.6.6.md is not present in this checkout.";
   }
-  const version = (report.match(/PLNT FlipHub (2\.\d+\.\d+)/) || [, "2.6.5"])[1] as string;
+  const version = (report.match(/PLNT FlipHub (2\.\d+\.\d+)/) || [, "2.6.6"])[1] as string;
   const workerVersion = (() => {
     try {
       return (fs.readFileSync(path.join(process.cwd(), "integration/worker.js"), "utf8").match(/const VERSION = "([^"]+)"/) || [, "?"])[1] as string;
@@ -46,10 +45,10 @@ export default async function HomePage() {
   })();
 
   const stats = [
-    { label: "Worker version", value: workerVersion },
+    { label: "Worker version", value: `${workerVersion} (2.6.6b)` },
     { label: "Frontend modules", value: String(countJs(path.join(process.cwd(), "frontend/assets/js"))) },
-    { label: "Unit tests (v265)", value: "20 / 20" },
-    { label: "Browser scenarios", value: "17 / 17" },
+    { label: "Node test suites", value: "226 / 226" },
+    { label: "Browser scenarios", value: "25 / 25" },
   ];
 
   return (
@@ -119,10 +118,10 @@ export default async function HomePage() {
               <li>frontend/assets/js/status.js <span className="text-[#52665B]">· semantic status system</span></li>
               <li>frontend/assets/js/tasksviews.js <span className="text-[#52665B]">· grouped / board / table</span></li>
               <li>frontend/assets/js/overview.js <span className="text-[#52665B]">· operational dashboard</span></li>
-              <li>frontend/assets/js/dashboard.js <span className="text-[#52665B]">· edit mode removed, autosave wired</span></li>
+              <li>frontend/assets/js/dashboard.js <span className="text-[#52665B]">· inline editing + autosave</span></li>
               <li>integration/worker.js <span className="text-[#52665B]">· hero hardening only</span></li>
-              <li>tests/v265.test.mjs · tests/e2e-265.mjs <span className="text-[#52665B]">· regression suites</span></li>
-              <li>UPGRADE_2.6.5.md <span className="text-[#52665B]">· full report</span></li>
+              <li>tests/v265.test.mjs · tests/v266.test.mjs · tests/e2e-265.mjs <span className="text-[#52665B]">· regression suites</span></li>
+              <li>UPGRADE_2.6.6.md <span className="text-[#52665B]">· full report</span></li>
             </ul>
           </div>
         </section>

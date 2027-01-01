@@ -235,16 +235,17 @@ test("2.6.5 grouped list: distribution keeps the workflow order and counts every
   assert.equal(S.countTasks(tasks, "RUNNING"), 2);
 });
 
-test("2.6.5 the tasks workspace exists, remembers its view and keeps the table available", () => {
+test("2.6.5/2.6.6 the tasks workspace exists, remembers its view and keeps the table available", () => {
   const src = JS("tasksviews.js");
   assert.ok(src.includes('FH.storage.read(STORAGE_VIEW)'), "the selected view is remembered");
-  assert.ok(/readView\(\).*grouped|v === "grouped"/s.test(src), "Grouped List is the default view");
-  assert.ok(src.includes('FH.pages.tasks ='), "the Tasks page uses the new workspace");
+  assert.ok(src.includes('return v === "board" || v === "table" ? v : "list"'), "List is the default view");
+  assert.ok(src.includes('FH.pages.tasks ='), "the Tasks page uses the workspace");
   assert.ok(src.includes("FH.directoryPage"), "the conventional table stays reachable");
-  assert.ok(src.includes('data-fh-toggle-group'), "groups are collapsible");
-  assert.ok(src.includes("views.showKilled"), "killed tasks need an explicit opt-in");
-  assert.ok(src.includes("dataTransfer") && src.includes("moveStatus"), "board drag performs a real authorised update");
-  assert.ok(src.includes("render(); /* the card returns to its confirmed lane */"), "a rejected move returns the card");
+  assert.ok(src.includes('data-fh-status-nav'), "the persistent workflow navigation renders the statuses");
+  assert.ok(src.includes('data-fh-view'), "the compact view selector exists");
+  assert.ok(src.includes("IntersectionObserver"), "rows are added in bounded chunks while scrolling");
+  assert.ok(src.includes("moveStatus"), "board drag performs a real authorised update");
+  assert.ok(src.includes("board.moveFailed"), "a rejected move returns the card to its confirmed lane");
 });
 
 /* ============================== 4. overview dashboard metrics (PART E) ============================== */
@@ -432,9 +433,9 @@ test("2.6.5 hero recovery: browser-reported source URLs are validated before sto
 /* ============================== 7. repository & version consistency ============================== */
 test("2.6.5 version, scripts and pages are consistent across the repository", () => {
   const worker = fs.readFileSync(WORKER, "utf8");
-  assert.ok(worker.includes('const VERSION = "2.6.5";'));
+  assert.ok(worker.includes('const VERSION = "2.6.6";'));
   const cfg = JS("config.js");
-  assert.ok(cfg.includes('version: "2.6.5"'));
+  assert.ok(cfg.includes('version: "2.6.6"'));
   const order = ["people.js", "status.js", "fields.js", "dashboard.js", "tasksviews.js", "overview.js", "workspace-extra.js", "insights.js", "editor.js", "messages.js", "shell.js"];
   const priv = cfg.slice(cfg.indexOf("privateScripts"));
   let last = -1;
@@ -444,9 +445,9 @@ test("2.6.5 version, scripts and pages are consistent across the repository", ()
   assert.ok(employee.length >= 14, "employee pages found");
   employee.forEach((f) => {
     const html = fs.readFileSync(path.join(ROOT, "frontend", f), "utf8");
-    assert.ok(html.includes("assets/js/status.js?v=2.6.5"), f + " loads the status system");
-    assert.ok(html.includes("assets/js/fields.js?v=2.6.5"), f + " loads the anchored selectors");
-    assert.ok(html.includes("assets/js/dashboard.js?v=2.6.5"), f + " loads the workspace");
+    assert.ok(html.includes("assets/js/status.js?v=2.6.6"), f + " loads the status system");
+    assert.ok(html.includes("assets/js/fields.js?v=2.6.6"), f + " loads the anchored selectors");
+    assert.ok(html.includes("assets/js/dashboard.js?v=2.6.6"), f + " loads the workspace");
     assert.ok(html.indexOf("assets/js/status.js") < html.indexOf("assets/js/dashboard.js"), f + " load order");
     assert.ok(!html.includes("2.6.4"), f + " must not reference the previous version");
   });

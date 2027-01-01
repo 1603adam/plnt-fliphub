@@ -21,6 +21,11 @@
     if (task.can_edit_task === false) return false;
     return canEdit(user);
   }
+  function canCreate(user) {
+    if (!user) return false;
+    if (typeof user.canCreateTask === "boolean") return user.canCreateTask;
+    return canEdit(user) && user.role === "admin";
+  }
 
   function optionValue(options, current) {
     var want = norm(current);
@@ -132,7 +137,7 @@
   function buildChanges(initial, current, isEdit, options, onlyKeys) {
     var changes = {};
     var fields = (options && options.fields) || {};
-    var allowed = (options && options.writableFields) || null;
+    var allowed = (!isEdit && options && options.createFields && options.createFields.length) ? options.createFields : ((options && options.writableFields) || null);
     var keys = onlyKeys && onlyKeys.length ? onlyKeys : Object.keys(current);
     keys.forEach(function (k) {
       if (allowed && allowed.indexOf(k) < 0) return;
@@ -184,15 +189,16 @@
     opts = opts || {};
     var isEdit = Boolean(taskIn && taskIn.id);
     var user = FH.data.getState().user || {};
-    if (!canEdit(user)) { U.toast(t("writecfg.disabledToast"), "warn"); return; }
+    if (isEdit ? !canEdit(user) : !canCreate(user)) { U.toast(user.createReason || t("writecfg.disabledToast"), "warn"); return; }
     var task = taskIn || null;
     var loadDetail = isEdit ? FH.data.getTaskDetail(task.id, true) : Promise.resolve(null);
     loadDetail.then(function (detail) {
       if (isEdit && detail) task = detail;
       return FH.data.taskOptions();
     }).then(function (options) {
-      if (!options || options.canWrite === false) { U.toast(options && options.reason ? options.reason : t("writecfg.disabledToast"), "warn"); return; }
-      if (!isEdit && options.canCreate === false) { U.toast("Only administrators can create new ClickUp tasks.", "warn"); return; }
+      if (!options) { U.toast(t("writecfg.disabledToast"), "warn"); return; }
+      if (isEdit && options.canWrite === false) { U.toast(options.reason || t("writecfg.disabledToast"), "warn"); return; }
+      if (!isEdit && options.canCreate === false) { U.toast(options.createReason || options.reason || "Task creation is not permitted for your role.", "warn"); return; }
       renderForm(task, options);
     }).catch(function (err) {
       U.toast(err && err.code === "WRITE_DISABLED" ? err.message : U.errText(err), "error");
@@ -209,12 +215,16 @@
     var currentStatus = task ? task.status : (statuses.filter(function (s) { return statusName(s.status) === "NEW"; })[0] || statuses[0] || { status: "" }).status;
     var statusOpts = statuses.map(function (s) { return '<option value="' + esc(s.status) + '"' + (statusName(s.status) === statusName(currentStatus) ? " selected" : "") + ">" + esc(s.status) + "</option>"; }).join("");
     if (currentStatus && !statuses.some(function (s) { return statusName(s.status) === statusName(currentStatus); })) statusOpts = '<option value="' + esc(currentStatus) + '" selected>' + esc(currentStatus) + "</option>" + statusOpts;
+    var activeFields = (!isEdit && options.createFields && options.createFields.length) ? options.createFields : (options.writableFields || []);
+    var selfMarketerMode = Boolean(!isEdit && options.createOnly && options.marketerSelf);
     var selectedMarketers = (task && task.marketers || []).filter(function (m) { return m.confirmed !== false; }).map(function (m) { return m.key; });
     var webCurrent = task && task.website_assignees && task.website_assignees[0] ? task.website_assignees[0].id : "";
-    var marketerHtml = marketers.map(function (m) {
-      var on = selectedMarketers.indexOf(m.key) >= 0;
-      return '<label class="ed-check"><input type="checkbox" data-ed-marketer value="' + esc((m.ids || []).join(",")) + '"' + (on ? " checked" : "") + '><span>' + esc(m.name) + "</span></label>";
-    }).join("");
+    var marketerHtml = selfMarketerMode
+      ? marketers.map(function (m) { return '<span class="chip" data-ed-self-marketer="' + esc(m.key) + '">' + esc(m.name) + " (auto-assigned)</span>"; }).join("")
+      : marketers.map(function (m) {
+          var on = selectedMarketers.indexOf(m.key) >= 0;
+          return '<label class="ed-check"><input type="checkbox" data-ed-marketer value="' + esc((m.ids || []).join(",")) + '"' + (on ? " checked" : "") + '><span>' + esc(m.name) + "</span></label>";
+        }).join("");
     var webOpts = '<option value="">—</option>' + webUsers.map(function (u) { return '<option value="' + esc(u.id) + '"' + (String(u.id) === String(webCurrent) ? " selected" : "") + ">" + esc(u.name) + "</option>"; }).join("");
     var tagsVal = task && Array.isArray(task.tags) ? task.tags.join(", ") : "";
     var extraCustom = Object.keys(fields).filter(function (k) {
@@ -227,20 +237,20 @@
       '<div id="ed-msg" class="ed-msg" hidden></div>' +
       '<div class="ed-grid">' +
         '<label class="ed-field ed-span2"><span class="ed-label">' + esc(t("field.product")) + ' *</span><input class="input" id="ed-name" required maxlength="240" value="' + esc(task ? task.name : "") + '"></label>' +
-        (options.writableFields && options.writableFields.indexOf("status") >= 0 ? '<label class="ed-field"><span class="ed-label">' + esc(t("col.status")) + '</span><select class="select" id="ed-status">' + statusOpts + "</select></label>" : "") +
+        (activeFields.indexOf("status") >= 0 ? '<label class="ed-field"><span class="ed-label">' + esc(t("col.status")) + '</span><select class="select" id="ed-status">' + statusOpts + "</select></label>" : "") +
         (fields.state_status ? '<label class="ed-field"><span class="ed-label">' + esc(fields.state_status.name) + '</span><select class="select" id="ed-state">' + fieldOptionsHtml(fields.state_status.options, task ? task.state_status : "", "—") + "</select></label>" : "") +
         (fields.niche ? '<label class="ed-field"><span class="ed-label">' + esc(fields.niche.name) + '</span><select class="select" id="ed-niche">' + fieldOptionsHtml(fields.niche.options, task ? task.niche : "", "—") + "</select></label>" : "") +
         (fields.sku ? '<label class="ed-field"><span class="ed-label">SKU</span><input class="input" id="ed-sku" maxlength="120" value="' + esc(task ? (task.sku || "") : "") + '"></label>' : "") +
-        (marketerHtml && (!options.writableFields || options.writableFields.indexOf("marketerIds") >= 0) ? '<div class="ed-field ed-span2"><span class="ed-label">' + esc(t("ed.marketers")) + '</span><div class="ed-checks">' + marketerHtml + "</div></div>" : "") +
+        (marketerHtml && (!activeFields.length || activeFields.indexOf("marketerIds") >= 0) ? '<div class="ed-field ed-span2"><span class="ed-label">' + esc(t("ed.marketers")) + '</span><div class="ed-checks">' + marketerHtml + "</div></div>" : "") +
         (fields.website_assignee ? '<label class="ed-field"><span class="ed-label">' + esc(t("col.websiteAssignee")) + '</span><select class="select" id="ed-webuser">' + webOpts + "</select></label>" : "") +
-        (options.writableFields && options.writableFields.indexOf("priority") >= 0 ? '<label class="ed-field"><span class="ed-label">' + esc(t("ed.priority")) + '</span><select class="select" id="ed-priority"><option value="">—</option><option value="1"' + (task && String(task.priority) === "1" ? " selected" : "") + '>Urgent</option><option value="2"' + (task && String(task.priority) === "2" ? " selected" : "") + '>High</option><option value="3"' + (task && String(task.priority) === "3" ? " selected" : "") + '>Normal</option><option value="4"' + (task && String(task.priority) === "4" ? " selected" : "") + '>Low</option></select></label>' : "") +
-        (options.writableFields && options.writableFields.indexOf("start_date") >= 0 ? '<label class="ed-field"><span class="ed-label">' + esc(t("ed.startDate")) + '</span><input class="input" type="date" id="ed-start" value="' + esc(task ? dateInput(task.start_date) : "") + '"></label>' : "") +
-        (options.writableFields && options.writableFields.indexOf("due_date") >= 0 ? '<label class="ed-field"><span class="ed-label">' + esc(t("ed.dueDate")) + '</span><input class="input" type="date" id="ed-due" value="' + esc(task ? dateInput(task.due_date) : "") + '"></label>' : "") +
-        (options.writableFields && options.writableFields.indexOf("tags") >= 0 ? '<label class="ed-field ed-span2"><span class="ed-label">' + esc(t("ed.tags")) + '</span><input class="input" id="ed-tags" placeholder="launch, priority-my" value="' + esc(tagsVal) + '"></label>' : "") +
+        (activeFields.indexOf("priority") >= 0 ? '<label class="ed-field"><span class="ed-label">' + esc(t("ed.priority")) + '</span><select class="select" id="ed-priority"><option value="">—</option><option value="1"' + (task && String(task.priority) === "1" ? " selected" : "") + '>Urgent</option><option value="2"' + (task && String(task.priority) === "2" ? " selected" : "") + '>High</option><option value="3"' + (task && String(task.priority) === "3" ? " selected" : "") + '>Normal</option><option value="4"' + (task && String(task.priority) === "4" ? " selected" : "") + '>Low</option></select></label>' : "") +
+        (activeFields.indexOf("start_date") >= 0 ? '<label class="ed-field"><span class="ed-label">' + esc(t("ed.startDate")) + '</span><input class="input" type="date" id="ed-start" value="' + esc(task ? dateInput(task.start_date) : "") + '"></label>' : "") +
+        (activeFields.indexOf("due_date") >= 0 ? '<label class="ed-field"><span class="ed-label">' + esc(t("ed.dueDate")) + '</span><input class="input" type="date" id="ed-due" value="' + esc(task ? dateInput(task.due_date) : "") + '"></label>' : "") +
+        (activeFields.indexOf("tags") >= 0 ? '<label class="ed-field ed-span2"><span class="ed-label">' + esc(t("ed.tags")) + '</span><input class="input" id="ed-tags" placeholder="launch, priority-my" value="' + esc(tagsVal) + '"></label>' : "") +
         (fields.my_link ? '<label class="ed-field"><span class="ed-label">' + esc(fields.my_link.name) + '</span><input class="input" type="url" id="ed-my" inputmode="url" placeholder="https://…" value="' + esc(task && task.markets && task.markets.MY ? (task.markets.MY.url || "") : "") + '"></label>' : "") +
         (fields.sg_link ? '<label class="ed-field"><span class="ed-label">' + esc(fields.sg_link.name) + '</span><input class="input" type="url" id="ed-sg" inputmode="url" placeholder="https://…" value="' + esc(task && task.markets && task.markets.SG ? (task.markets.SG.url || "") : "") + '"></label>' : "") +
         (fields.total_variants ? '<label class="ed-field"><span class="ed-label">' + esc(fields.total_variants.name) + '</span><input class="input" type="number" step="1" min="0" id="ed-variants" value="' + esc(task && task.total_variants !== undefined && task.total_variants !== null ? String(task.total_variants) : "") + '"></label>' : "") +
-        (options.writableFields && options.writableFields.indexOf("description") >= 0 ? '<div class="ed-field ed-span2"><span class="ed-label">' + esc(t("field.productDescription")) + '</span><textarea class="textarea" id="ed-description" rows="3" maxlength="8000">' + esc(task ? (task.description || "") : "") + "</textarea></div>" : "") +
+        (activeFields.indexOf("description") >= 0 ? '<div class="ed-field ed-span2"><span class="ed-label">' + esc(t("field.productDescription")) + '</span><textarea class="textarea" id="ed-description" rows="3" maxlength="8000">' + esc(task ? (task.description || "") : "") + "</textarea></div>" : "") +
         (fields.content_brief ? '<div class="ed-field ed-span2"><span class="ed-label">' + esc(fields.content_brief.name) + '</span><textarea class="textarea" id="ed-brief" rows="2" maxlength="1500">' + esc(briefText(task ? task.content_brief : "")) + "</textarea></div>" : "") +
         (fields.product_cost ? '<div class="ed-field ed-span2"><span class="ed-label">' + esc(fields.product_cost.name) + '</span><textarea class="textarea" id="ed-cost" rows="2" maxlength="2000">' + esc(task && task.product_cost !== undefined && task.product_cost !== null ? String(task.product_cost) : "") + "</textarea></div>" : "") +
         (fields.remarks ? '<div class="ed-field ed-span2"><span class="ed-label">' + esc(fields.remarks.name) + '</span><textarea class="textarea" id="ed-remarks" rows="3" maxlength="4000">' + esc(task && task.remarks !== undefined && task.remarks !== null ? String(task.remarks) : "") + "</textarea></div>" : "") +
@@ -388,6 +398,7 @@
   FH.editor = {
     canEdit: canEdit,
     canEditTask: canEditTask,
+    canCreate: canCreate,
     dateInput: dateInput,
     dateMs: dateMs,
     optionValue: optionValue,

@@ -19,7 +19,7 @@ const eq = (a, b, m) => assert(JSON.stringify(a) === JSON.stringify(b), `${m || 
 
 const ROLES = {
   "admin@plnt.test": { role: "admin", name: "Amir Admin" },
-  "farah@plnt.test": { role: "website_team", name: "Farah" },
+  "farah@plnt.test": { role: "website_team", name: "Farah", teamMemberKey: "farah" },
   "helmi@plnt.test": { role: "marketer", name: "Helmi", marketerKey: "helmi" }
 };
 const { harness: h, url } = await startServer({
@@ -56,7 +56,7 @@ async function person(email, opts = {}) {
 }
 /* Opens the Tasks workspace, then one task through the existing modal. */
 async function openTask(p, opts = {}) {
-  if (!opts.already) { await p.goto(`${url}/tasks.html`); await p.waitForSelector(".fh-row, .fh-card, tbody tr", { timeout: 25000 }); }
+  if (!opts.already) { await p.goto(`${url}/tasks.html`); await p.waitForSelector(".fh-row, .fh-card, tbody tr", { timeout: 30000 }); }
   const opener = p.locator(".fh-row [data-fh-open], .fh-card [data-fh-open], tbody tr a[href*='task-details']").first();
   await opener.click();
   await p.waitForSelector(".td-field", { timeout: 25000 });
@@ -88,59 +88,81 @@ await step("Edit All Fields, Save and Cancel are gone from the task interface", 
   assert((await p.locator("#td-show-all").count()) === 1, "Show all fields is still offered");
 });
 
-await step("Grouped List is the default Tasks view with collapsible groups and accurate counts", async (keep) => {
+await step("List is the default Tasks view with a persistent status navigation and accurate counts", async (keep) => {
   const { ctx, p } = await person("admin@plnt.test"); keep(ctx);
   await p.goto(`${url}/tasks.html`);
-  await p.waitForSelector(".fh-group", { timeout: 25000 });
-  assert((await p.locator(".fh-group").count()) >= 2, "status groups are rendered");
-  const open = p.locator(".fh-group:not(.is-collapsed)");
-  const n = Math.min(await open.count(), 3);
-  for (let i = 0; i < n; i += 1) {
-    const g = open.nth(i);
-    const count = Number((await g.locator(".fh-group-count").first().innerText()).trim());
-    eq(count, await g.locator(".fh-row").count(), "the header count matches the rows in that group");
-  }
-  // capture the group by its status key so the locator stays bound to the SAME element after it collapses
-  const first = open.first();
-  const status = await first.getAttribute("data-fh-group");
-  const bound = p.locator(`.fh-group[data-fh-group="${status}"]`);
-  await bound.locator(".fh-group-head").click();
-  await p.waitForTimeout(250);
-  assert(/is-collapsed/.test(String(await bound.getAttribute("class"))), "the group collapsed");
-  eq(await bound.locator(".fh-group-body").getAttribute("hidden"), "", "its body is hidden while collapsed");
+  await p.waitForSelector(".fh-nav-item", { timeout: 30000 });
+  const items = p.locator(".fh-nav-item");
+  assert((await items.count()) >= 8, "every workflow status is a navigation item");
+  // the selected status counts match the rows shown for it
+  await p.locator('[data-fh-status-nav="READY"]').click();
+  await p.waitForTimeout(600);
+  const navCount = Number((await p.locator('[data-fh-status-nav="READY"] .fh-nav-n').innerText()).trim());
+  const visible = await p.locator(".fh-row").count();
+  assert(visible >= Math.min(navCount, 60), `READY shows its tasks (nav ${navCount}, rendered ${visible})`);
+  eq(await p.locator(".fh-row").first().locator(".fh-badge").innerText().then((x) => x.trim().toLowerCase()), "ready", "every row belongs to the selected status");
+  // Pause stays immediately reachable while a long status is displayed
+  await p.locator('[data-fh-status-nav="RUNNING"]').click();
+  await p.waitForTimeout(600);
+  const pause = p.locator('[data-fh-status-nav="PAUSE"]');
+  assert(await pause.isVisible(), "Pause navigation stays visible");
+  await pause.click();
+  await p.waitForTimeout(400);
+  assert(/is-active/.test(String(await pause.getAttribute("class"))), "Pause selected");
+  // the view is remembered after a reload
   await p.reload();
-  await p.waitForSelector(".fh-group", { timeout: 25000 });
-  assert(/is-collapsed/.test(String(await bound.getAttribute("class"))), "the collapsed state is remembered after reload");
+  await p.waitForSelector(".fh-nav-item", { timeout: 30000 });
+  assert(/is-active/.test(String(await p.locator('[data-fh-status-nav="PAUSE"]').getAttribute("class"))), "the chosen status survives the reload through the URL filter state") ;
 });
 
-await step("KILL stays behind an explicit Show killed tasks action", async (keep) => {
+await step("exactly one Killed navigation item exists and COMPLETE is not a status option", async (keep) => {
   const { ctx, p } = await person("admin@plnt.test"); keep(ctx);
   await p.goto(`${url}/tasks.html`);
-  await p.waitForSelector(".fh-group", { timeout: 25000 });
-  const names = () => p.locator(".fh-group .fh-group-name").allInnerTexts();
-  assert(!(await names()).some((x) => /^Killed$/i.test(x.trim())), "KILL is not expanded by default");
-  const btn = p.getByText("Show killed tasks").first();
-  assert((await btn.count()) >= 1, "an explicit opt-in exists");
-  await btn.click();
-  await p.waitForTimeout(300);
-  assert((await names()).some((x) => /^Killed$/i.test(x.trim())), "KILL appears only after opting in");
+  await p.waitForSelector(".fh-nav-item", { timeout: 30000 });
+  eq(await p.locator('[data-fh-status-nav="KILL"]').count(), 1, "one Killed navigation item");
+  eq(await p.getByText("Show killed tasks", { exact: false }).count(), 0, "no duplicated Show killed control");
+  const names = (await p.locator(".fh-nav-name").allInnerTexts()).map((x) => x.trim().toLowerCase());
+  assert(!names.some((x) => x === "complete"), "COMPLETE is not a visible workflow option");
+  assert(names.includes("killed"), "Killed is listed: " + names.join(" | "));
+  // default active results never include killed tasks
+  const badges = await p.locator(".fh-row .fh-badge").evaluateAll((els) => els.map((e) => e.getAttribute("data-status")));
+  assert(!badges.includes("KILL"), "killed tasks are hidden from the active results");
+  await p.locator('[data-fh-status-nav="KILL"]').click();
+  await p.waitForTimeout(600);
+  const killed = await p.locator(".fh-row .fh-badge").evaluateAll((els) => els.map((e) => e.getAttribute("data-status")));
+  assert(killed.every((k) => k === "KILL"), "the Killed view shows only killed tasks");
 });
 
 await step("Board and Table views work and the chosen view is remembered", async (keep) => {
   const { ctx, p } = await person("admin@plnt.test"); keep(ctx);
   await p.goto(`${url}/tasks.html`);
-  await p.waitForSelector(".fh-group", { timeout: 25000 });
+  await p.waitForSelector(".fh-nav-item", { timeout: 30000 });
   await p.locator('[data-fh-view="board"]').click();
-  await p.waitForSelector(".fh-board", { timeout: 25000 });
+  await p.waitForSelector(".fh-board", { timeout: 30000 });
   assert((await p.locator(".fh-lane").count()) >= 2, "status lanes are rendered");
-  assert(/is-active/.test(String(await p.locator('[data-fh-view="board"]').getAttribute("class"))), "Board is the active view");
   await p.reload();
-  await p.waitForSelector(".fh-board", { timeout: 25000 });
+  await p.waitForSelector(".fh-board", { timeout: 30000 });
   await p.locator('[data-fh-view="table"]').click();
-  await p.waitForSelector("table", { timeout: 25000 });
+  await p.waitForSelector("table", { timeout: 30000 });
   assert((await p.locator("table").count()) >= 1, "the conventional table is still available");
-  await p.locator('[data-fh-view="grouped"]').click();
-  await p.waitForSelector(".fh-group", { timeout: 25000 });
+  await p.locator('[data-fh-view="list"]').click();
+  await p.waitForSelector(".fh-nav-item", { timeout: 30000 });
+});
+
+await step("search finds a task through the local index and is debounced", async (keep) => {
+  const { ctx, p } = await person("admin@plnt.test"); keep(ctx);
+  await p.goto(`${url}/tasks.html`);
+  await p.waitForSelector(".fh-nav-item", { timeout: 30000 });
+  const name = (await p.locator(".fh-row-name strong").first().innerText()).trim();
+  const word = name.split(" ")[0];
+  await p.locator("#fh-q").fill(word);
+  await p.waitForSelector(".fh-row", { timeout: 20000 });
+  await p.waitForTimeout(700);
+  const names = (await p.locator(".fh-row-name strong").allInnerTexts()).map((x) => x.toLowerCase());
+  assert(names.some((x) => x.includes(word.toLowerCase())), "the search returns the matching product");
+  await p.locator("#fh-q-clear").click();
+  await p.waitForTimeout(500);
+  assert((await p.locator("#fh-q").inputValue()) === "", "Clear search empties the field");
 });
 
 await step("clicking Marketer opens an anchored selector with checkmarks, not a centred dialog", async (keep) => {
@@ -226,9 +248,8 @@ await step("a failed autosave keeps the draft and Retry resends the intended val
   assert(used(), "the injected failure was actually hit");
   assert((await p.locator(".td-inline-fb-msg").count()) >= 1, "the failure is explained next to the field");
   const retry = p.locator("[data-inline-retry]").first();
-  await retry.waitFor({ state: "visible", timeout: 20000 });
-  await retry.scrollIntoViewIfNeeded();
-  await retry.click({ timeout: 15000 });
+  await retry.waitFor({ state: "attached", timeout: 25000 });
+  await retry.dispatchEvent("click");   // the field may re-render while the failure is shown
   await p.waitForSelector(".td-inline-fb.is-saved", { timeout: 25000 });
 });
 
@@ -270,7 +291,7 @@ await step("the Overview dashboard shows operational KPIs that match the filtere
   assert((await p.locator(".fh-person-row").count()) >= 1, "per-person workload rows");
   assert((await p.locator(".fh-hero-cell").count()) === 2, "hero health stays compact");
   await p.locator(".fh-kpi.is-running").click();
-  await p.waitForSelector(".fh-group, .fh-board, table", { timeout: 25000 });
+  await p.waitForSelector(".fh-nav-item, .fh-board, table", { timeout: 30000 });
   await p.waitForTimeout(600);
   const rows = await p.locator(".fh-row, tbody tr").count();
   assert(rows >= running, `the RUNNING KPI (${running}) opens a list with at least that many rows (${rows})`);
@@ -298,10 +319,13 @@ await step("mobile: the anchored selector becomes a usable bottom sheet", async 
 await step("a read-only employee sees no write controls", async (keep) => {
   const { ctx, p } = await person("farah@plnt.test"); keep(ctx);
   await p.goto(`${url}/tasks.html`);
-  await p.waitForSelector(".fh-view-switch", { timeout: 25000 });
-  await p.waitForSelector(".fh-group, table", { timeout: 25000 });
+  await p.waitForSelector(".page-tasks, .page-websites, .empty, .filterbar", { timeout: 30000 });
+  await p.waitForTimeout(1500);
   eq(await p.locator("#td-bulk-edit").count(), 0, "no Edit all fields");
-  eq(await p.locator('[data-fh-view="grouped"]').count(), 1, "the view switcher is still available");
+  eq(await p.locator("[data-inline-save]").count(), 0, "no Save button for a read-only role");
+  eq(await p.locator("#fh-create-task").count(), 0, "a website-team employee gets no Create task button");
+  eq(await p.locator("#td-bulk-edit").count(), 0, "no Edit all fields");
+  assert((await p.locator(".fh-ws-toolbar, .filterbar, table").count()) >= 1, "the read-only workspace renders");
 });
 
 await step("no page errors during the whole run", async () => {

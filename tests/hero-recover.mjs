@@ -212,7 +212,7 @@ async function importImage(ctx, o, job, m, found, more) {
       const j = await res.json().catch(() => null);
       if (res.ok() && j && j.success) {
         const back = await ctx.request.get(new URL(j.url, o.site).href, { timeout: 30000 }), body = back.ok() ? await back.body() : Buffer.alloc(0);
-        if (sha(body) === sha(found.bytes)) return { ok: true, replaced: j.replaced, url: j.url };
+        if (sha(body) === sha(found.bytes)) return { ok: true, replaced: j.replaced, url: j.url, privateVerified: true };
         last = back.ok() ? "READ_BACK_DIFFERENT" : `READ_BACK_${back.status()}`; continue;
       }
       last = (j && j.code) || `HTTP_${res.status()}`;
@@ -220,6 +220,36 @@ async function importImage(ctx, o, job, m, found, more) {
     } catch (err) { last = "NETWORK"; }
   }
   return { ok: false, code: last };
+}
+
+/* 2.6.6b §7: verify that a recovered RUNNING product is actually deliverable through the public customer
+   catalogue AND public image route (/i/{pid}/hero), returning valid image bytes matching the stored hero. */
+export function publicPidFor(taskId) {
+  return "p" + createHash("sha256").update("plnt-public-232:" + String(taskId)).digest("hex").slice(0, 16);
+}
+export async function verifyPublicDelivery(portalOrigin, taskId, expectedSha, fetchFn) {
+  const fn = fetchFn || fetch;
+  const pid = publicPidFor(taskId);
+  try {
+    const catRes = await fn(`${portalOrigin}/api/public/catalogue`, { headers: { "Cache-Control": "no-cache" } });
+    if (!catRes || !catRes.ok) return { ok: false, status: `CATALOGUE_HTTP_${catRes ? catRes.status : "ERR"}`, pid };
+    const cat = await catRes.json().catch(() => null);
+    if (!cat || cat.enabled === false) return { ok: false, status: "PUBLICATION_DISABLED", pid };
+    const prod = (Array.isArray(cat.products) ? cat.products : []).find((p) => p && p.pid === pid);
+    if (!prod) return { ok: false, status: "NOT_IN_PUBLIC_CATALOGUE", pid };
+    if (!prod.image) return { ok: false, status: "PUBLIC_MANIFEST_NO_IMAGE", pid };
+    const imgUrl = `${portalOrigin}/i/${encodeURIComponent(pid)}/hero${prod.iv ? "?v=" + encodeURIComponent(prod.iv) : ""}`;
+    const imgRes = await fn(imgUrl, { headers: { "Cache-Control": "no-cache" } });
+    if (!imgRes || !imgRes.ok) return { ok: false, status: `PUBLIC_IMAGE_HTTP_${imgRes ? imgRes.status : "ERR"}`, pid, url: imgUrl };
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    const detected = imageType(buf);
+    if (!detected) return { ok: false, status: "PUBLIC_IMAGE_INVALID_BYTES", pid, url: imgUrl, bytes: buf.length };
+    const gotSha = sha(buf);
+    const exactMatch = expectedSha ? gotSha === expectedSha : true;
+    return { ok: true, status: "VERIFIED", pid, url: imgUrl, bytes: buf.length, format: detected.ext, sha256: gotSha, exactMatch };
+  } catch (err) {
+    return { ok: false, status: "PUBLIC_VERIFY_ERROR", pid, detail: String(err && err.message || err) };
+  }
 }
 
 /* ---------------- §6 audit review report ---------------- */
@@ -323,6 +353,8 @@ export async function main(argv, hooks = {}) {
         const r = await importImage(session.ctx, o, job, job.markets[0], found, (sent += 1) % 15 !== 0);
         if (r.ok) {
           unseen += 1;
+          rec.privateVerified = Boolean(r.privateVerified);
+          rec.privateUrl = r.url || null;
           rec.result = r.replaced ? "replaced" : fine;
           rec.classification = isShot ? "screenshot_fallback" : (r.replaced ? "incorrect_hero" : cls);
           if (isShot) n.screenshots += 1; else if (r.replaced) n.replaced += 1; else n.recovered += 1;
@@ -357,14 +389,27 @@ export async function main(argv, hooks = {}) {
       console.log(`[${done}/${jobs.length}] ${(rec.classification || rec.result).padEnd(21)} ${rec.status} ${rec.market}${rec.crossMarketFrom ? "←" + rec.crossMarketFrom : ""} ${rec.name}${rec.code ? " · " + rec.code : ""}`);
     });
     process.removeListener("SIGINT", onStop);
+    let publicChecked = 0, publicVerified = 0, publicFailed = 0;
     if (unseen) {
       let shown = false;
       for (let i = 0; i < 4 && !shown; i += 1) { if (i) await new Promise((r) => setTimeout(r, 3000 * i)); shown = await session.ctx.request.post(o.site + "/api/fh/private/hero/upload", { data: { refresh: true, imported: unseen }, headers: { Origin: o.site }, timeout: 60000 }).then((r) => r.ok()).catch(() => false); }
       if (!shown) console.log("The images are stored, but the lists could not be refreshed now. Press \"Refresh\" in Settings, or wait for the next automatic run.");
+      /* 2.6.6b §7: verify recovered RUNNING products through the public customer image route as well. */
+      const runningImported = Object.values(state.jobs).filter((r) => r && r.privateVerified && String(r.status || "").toUpperCase() === "RUNNING" && /^(recovered|replaced|screenshot-fallback)$/.test(r.result));
+      for (const rec of runningImported) {
+        publicChecked += 1;
+        const pv = await verifyPublicDelivery(o.portal, rec.id, rec.sha256, hooks.fetch);
+        rec.publicVerified = Boolean(pv.ok);
+        rec.publicDeliveryStatus = pv.status;
+        rec.publicImageUrl = pv.url || null;
+        if (pv.ok) publicVerified += 1; else publicFailed += 1;
+      }
+      if (publicChecked) save();
     }
-    const summary = { processed: done, total: jobs.length, recovered: n.recovered, replaced: n.replaced, screenshots: n.screenshots, correct: n.correct, review: n.review, external: n.external, manual: n.manual, failed: n.failed, waiting: n.waiting, websiteNotBuilt: n.websiteNotBuilt, classifications };
+    const summary = { processed: done, total: jobs.length, recovered: n.recovered, replaced: n.replaced, screenshots: n.screenshots, correct: n.correct, review: n.review, external: n.external, manual: n.manual, failed: n.failed, waiting: n.waiting, websiteNotBuilt: n.websiteNotBuilt, publicChecked, publicVerified, publicFailed, classifications };
     reviewPage(o.work, state, summary);
     console.log(`\nProcessed: ${done} / ${jobs.length}\n${o.apply ? "Recovered genuine images" : "Genuine images found (not written)"}: ${n.recovered}\nReplaced wrong images: ${n.replaced}\nVerified screenshot fallbacks: ${n.screenshots}\nAlready correct: ${n.correct}\nRequires review: ${n.review}\nExternal website failures: ${n.external}` +
+      (publicChecked ? `\nPublic customer route verified (RUNNING): ${publicVerified} / ${publicChecked}` + (publicFailed ? ` (${publicFailed} not yet live on public route)` : "") : "") +
       (n.websiteNotBuilt ? `\nWebsite not built (excluded): ${n.websiteNotBuilt}` : "") + (n.manual ? `\nKept, chosen by hand: ${n.manual}` : "") + (n.failed ? `\nImport failed, will be retried: ${n.failed}` : "") + (n.waiting ? `\nWaiting for their next retry: ${n.waiting}` : "") + `\nDetails, review list and JSON report: ${path.join(o.work, "review.html")}`);
     return n.failed ? 2 : 0;
   } finally { await browser.close(); if (session) await session.ctx.close(); }

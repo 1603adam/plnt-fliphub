@@ -1,4 +1,4 @@
-/* PLNT FlipHub 2.6.5 — centralized semantic status system.
+/* PLNT FlipHub 2.6.6 — centralized semantic status system.
    One source of truth for status colour, icon, capitalization and group ordering, used by Tasks,
    Websites, Board, Overview, Portfolios, the task modal, filters, activity and data visualizations.
    Colour is never the only signal: every status also has a distinct icon and a readable label. */
@@ -7,7 +7,7 @@
   var FH = (window.FH = window.FH || {});
   var esc = function (v) { return String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, function (c) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]; }); };
 
-  /* Semantic palette (2.6.5 §14). The same hue is used everywhere; text contrast and background
+  /* Semantic palette (2.6.6 §14). The same hue is used everywhere; text contrast and background
      treatment adapt to the active theme through color-mix(), never by hard-coding light-only values. */
   var STATUS = {
     "NEW":          { hex: "#78828E", icon: "plus",         tint: 12 },
@@ -22,7 +22,7 @@
   };
 
   /* Workflow order used by Grouped List, Board lanes and the workload bar. COMPLETE is intentionally
-     not a workflow category (2.6.5 §11) — it stays a real ClickUp status on the task itself. */
+     not a workflow category (2.6.6 §11) — it stays a real ClickUp status on the task itself. */
   var ORDER = ["NEW", "IN PLANNING", "REQUEST", "PENDING FORM", "READY", "RUNNING", "PAUSE", "KILL"];
   /* Groups collapsed by default so hundreds of archived tasks never expand on page load. */
   var COLLAPSED_DEFAULT = { "RUNNING": false, "PAUSE": true, "KILL": true };
@@ -97,7 +97,7 @@
     return P[name] || P.package;
   }
 
-  /* ---------- counting helpers (2.6.5 §16: never double-count MY and SG variants) ---------- */
+  /* ---------- counting helpers (2.6.6 §16: never double-count MY and SG variants) ---------- */
   function countTasks(tasks, status) {
     var k = key(status), n = 0;
     (tasks || []).forEach(function (t) { if (key(t && t.status) === k) n += 1; });
@@ -113,7 +113,7 @@
   }
 
   FH.status = {
-    version: "2.6.5",
+    version: "2.6.6",
     ORDER: ORDER, COLLAPSED_DEFAULT: COLLAPSED_DEFAULT, ARCHIVE_GROUPS: ARCHIVE_GROUPS, STATUS: STATUS,
     key: key, meta: meta, hex: hex, icon: icon, label: label, groupLabel: groupLabel, groupOf: groupOf,
     isArchive: isArchive, order: order, cssVars: cssVars, badge: badge, marker: marker, chip: chip, accent: accent,
