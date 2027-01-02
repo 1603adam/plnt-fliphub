@@ -181,7 +181,7 @@ test("worker 2.6.4: task comments endpoint is write-gated, sanitized, handles 40
 test("release 2.6.4: version matches everywhere and obsolete SVG files are removed while logo-mark stays", async () => {
   const h = await harness();
   const health = (await api(h, "/api/fh/health")).body;
-  assert.equal(health.version, "2.6.6");
+  assert.equal(health.version, "2.6.8");
   assert.equal(fs.existsSync(new URL("../frontend/assets/images/logos/logo-mark.svg", import.meta.url)), true);
   for (const gone of ["backgrounds/pattern.svg", "branding/favicon.svg", "branding/logo.svg", "branding/mark.svg", "icons/qa.svg", "icons/hero.svg", "logos/logo-full.svg", "placeholder/hero-pending.svg", "placeholder/site-unavailable.svg"]) {
     assert.equal(fs.existsSync(new URL(`../frontend/assets/images/${gone}`, import.meta.url)), false, "should be cleaned up: " + gone);

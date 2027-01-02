@@ -28,7 +28,7 @@
   var indexCache = { stamp: 0, rows: null };
   function index() {
     var tasks = FH.data.getTasks() || [];
-    var stamp = tasks.length + ":" + (tasks[0] ? tasks[0].id + (tasks[0].updatedMs || 0) : "");
+    var stamp = (FH.data.getRevision ? FH.data.getRevision() : 0) + ":" + tasks.length + ":" + (tasks[0] ? tasks[0].id + (tasks[0].updatedMs || 0) : "");
     if (indexCache.rows && indexCache.stamp === stamp) return indexCache.rows;
     var rows = tasks.map(function (tk) {
       var mk = tk.marketers || [], web = tk.website_assignees || [];
@@ -92,16 +92,25 @@
     var list = d.matches ? tasks.filter(function (tk) { return d.matches(tk, ff, user, scope); }) : tasks.slice();
     if (noneAssignee) list = list.filter(function (tk) { return !(tk.website_assignees || []).length; });
     if (f.market === "MY" || f.market === "SG") list = list.filter(function (tk) { var x = tk.markets && tk.markets[f.market]; return Boolean(x && (x.url || x.available)); });
+    if (f.urgent) list = list.filter(S.isUrgentUnassigned);
     var found = null;
     if (String(f.q || "").trim()) {
       found = search(f.q, index());
       var byId = Object.create(null);
       found.forEach(function (tk) { byId[tk.id] = true; });
       list = found.filter(function (tk) { return list.some(function (x) { return x.id === tk.id; }); });
-    } else if (d.sortTasks) list = d.sortTasks(list, f.sort);
-    else if (f.sort !== "name") list.sort(function (a, b) { return (b.updatedMs || 0) - (a.updatedMs || 0); });
+    } else list = sorted(list, f.sort);
     return list;
   }
+  /* "priority" is the default order: requests ranked by urgency, every other status newest first. */
+  function sorted(list, sort) {
+    var d = D();
+    if (d.sortTasks) return d.sortTasks(list, sort);
+    list = list.slice().sort(function (a, b) { return (b.updatedMs || 0) - (a.updatedMs || 0); });
+    return sort === "priority" ? S.orderDefault(list) : list;
+  }
+  /* One number for every view: urgent + unassigned requests under the other active filters. */
+  function urgentCount(kind, f, user) { return applyFilters(kind, Object.assign({}, f, { urgent: false, status: "" }), user).filter(S.isUrgentUnassigned).length; }
   function scopeList(list, status) {
     if (!status) return list.filter(function (tk) { return !isArchivedStatus(tk); });
     return list.filter(function (tk) { return S.key(tk.status) === S.key(status); });
@@ -141,10 +150,7 @@
     }).join("") + "</span>";
   }
   function prio(task) {
-    var p = task.priority;
-    if (p === null || p === undefined || p === "") return "";
-    var map = { "1": "Urgent", "2": "High", "3": "Normal", "4": "Low" };
-    return '<span class="fh-prio fh-prio-' + esc(String(p)) + '">' + esc(map[String(p)] || String(p)) + "</span>";
+    return S.priorityChip(task) + S.unassignedChip(task);
   }
   function updated(task) {
     var ms = task.updatedMs || Date.parse(task.date_updated || 0);
@@ -152,7 +158,7 @@
     try { return U.relativeTime(new Date(ms).toISOString()); } catch (e) { return ""; }
   }
   function rowHtml(task) {
-    return '<li class="fh-row" data-fh-row="' + esc(task.id) + '">' +
+    return '<li class="fh-row' + (S.isUrgentUnassigned(task) ? " is-urgent-open" : "") + '" data-fh-row="' + esc(task.id) + '">' +
       '<a class="fh-row-main" href="task-details.html?id=' + encodeURIComponent(task.id) + '" data-fh-open="' + esc(task.id) + '">' +
         thumb(task) +
         '<span class="fh-row-name"><strong class="truncate">' + esc(task.name || "—") + "</strong>" +
@@ -165,8 +171,8 @@
       "</a></li>";
   }
   function cardHtml(task, writable) {
-    return '<article class="fh-card" tabindex="0" draggable="' + (writable ? "true" : "false") + '" data-fh-card="' + esc(task.id) + '" data-fh-open="' + esc(task.id) + '" data-fh-card-status="' + esc(task.status) + '">' +
-      '<div class="fh-card-top"><span class="fh-card-name" data-fh-open="' + esc(task.id) + '">' + esc(task.name || "—") + "</span>" + prio(task) + "</div>" +
+    return '<article class="fh-card' + (S.isUrgentUnassigned(task) ? " is-urgent-open" : "") + '" tabindex="0" draggable="' + (writable ? "true" : "false") + '" data-fh-card="' + esc(task.id) + '" data-fh-open="' + esc(task.id) + '" data-fh-card-status="' + esc(task.status) + '">' +
+      '<div class="fh-card-top"><span class="fh-card-name" data-fh-open="' + esc(task.id) + '">' + esc(task.name || "—") + "</span>" + "</div>" + (prio(task) ? '<div class="fh-card-prio">' + prio(task) + "</div>" : "") +
       '<div class="fh-card-status">' + S.badge(task.status) + marketDots(task) + "</div>" +
       '<div class="fh-card-people"><span>' + (U.icon ? U.icon("megaphone", "icon-xs") : "") + '<span class="truncate">' + esc(marketerOf(task) || t("common.unassigned")) + "</span></span>" +
         "<span>" + (U.icon ? U.icon("wrench", "icon-xs") : "") + '<span class="truncate">' + esc(peopleOf(task) || t("common.unassigned")) + "</span></span></div>" +
@@ -226,7 +232,7 @@
       titleEl.innerHTML = '<span class="fh-main-name">' + esc(st ? S.groupLabel(st) : t("ws.all")) + "</span>" +
         (st ? S.badge(st) : "");
       countEl.textContent = t("ws.matching", { n: list.length });
-      var dirty = Boolean(filters().q || filters().marketer || filters().assignee || filters().market || filters().status);
+      var dirty = Boolean(filters().q || filters().marketer || filters().assignee || filters().market || filters().status || filters().urgent);
       clearEl.hidden = !dirty;
       if (String(filters().q || "").trim() && filters().status) {
         hintEl.hidden = false;
@@ -258,6 +264,15 @@
       renderChunk();
     }
     function renderAll() { recompute(); renderNav(); renderHead(); renderBody(); observe(); }
+    /* A data refresh keeps the rows already scrolled into view and the scroll position. */
+    function renderKeep() {
+      var had = rendered, y = window.scrollY, box = slot.closest(".fh-view-slot"), by = box ? box.scrollTop : 0;
+      renderAll();
+      while (rendered < had && renderChunk()) { /* same depth as before */ }
+      observe();
+      if (box) box.scrollTop = by;
+      if (window.scrollY !== y) window.scrollTo(0, y);
+    }
     function renderRowsOnly() { recompute(); renderHead(); renderBody(); observe(); }
     function observe() {
       if (observer) { observer.disconnect(); observer = null; }
@@ -279,7 +294,7 @@
         return;
       }
       if (e.target.closest("#fh-clear-filters") || e.target.closest("#fh-clear-filters-2")) {
-        state.f.status = ""; state.f.q = ""; state.f.marketer = ""; state.f.assignee = ""; state.f.market = ""; state.f.sort = "updated";
+        state.f.status = ""; state.f.q = ""; state.f.marketer = ""; state.f.assignee = ""; state.f.market = ""; state.f.urgent = false; state.f.sort = "priority";
         try { FH.storage.write("fliphub.tasksStatus", ""); } catch (e) {}
         state.renderToolbar(); renderAll();
         return;
@@ -300,7 +315,7 @@
     slot.addEventListener("click", onClick);
     renderAll();
     return {
-      onData: function (evt) { if (!alive || !evt || evt.type !== "data") return; renderAll(); },
+      onData: function (evt) { if (!alive || !evt || evt.type !== "data") return; renderKeep(); },
       onShow: function () { renderAll(); },
       onLang: function () { renderAll(); },
       refresh: function () { renderAll(); },
@@ -358,7 +373,7 @@
         });
         order.sort(function (a, b) { return a.localeCompare(b); });
       }
-      return order.map(function (k) { var l = map[k]; l.items.sort(function (a, b) { return (b.updatedMs || 0) - (a.updatedMs || 0); }); return l; });
+      return order.map(function (k) { var l = map[k]; if (!String(state.f.q || "").trim()) l.items = sorted(l.items, state.f.sort); return l; });
     }
     /* 2.6.6b: each independently scrollable column renders incrementally with NO 200-task cap,
        so a status column with 300+ or 1,000+ tasks keeps initial DOM light while making every task accessible. */
@@ -443,7 +458,7 @@
           if (res && res.task && FH.data.updateTaskDetailCache) FH.data.updateTaskDetailCache(res.task);
           if (U.toast) U.toast(t("board.statusMoved", { status: S.groupLabel(targetStatus) }));
           render();
-          setTimeout(function () { if (FH.data.loadSnapshot) FH.data.loadSnapshot(true).catch(function () {}); }, 400);
+          setTimeout(function () { if (FH.data.checkVersion) FH.data.checkVersion(); }, 400);
         })
         .catch(function () {
           /* Rejected updates return the card to its confirmed lane without mutating local task state. */
@@ -538,7 +553,7 @@
     var host = doc.createElement("div");
     host.className = "fh-taskws";
     root.appendChild(host);
-    var defaults = { q: "", status: "", marketer: "", assignee: "", market: "", sort: "updated", page: 1 };
+    var defaults = { q: "", status: "", marketer: "", assignee: "", market: "", sort: "priority", page: 1 };
     var state = {
       view: readView(), boardGroup: "status",
       f: readFilters(kind === "websites" ? "websites" : "tasks", defaults, ctx.params),
@@ -577,12 +592,24 @@
           '<label class="fh-sel"><span class="sr-only">' + esc(t("col.marketer")) + '</span><select class="select select-sm" id="fh-f-marketer">' + optHtml(marketers, state.f.marketer || "") + "</select></label>" +
           '<label class="fh-sel"><span class="sr-only">' + esc(t("col.websiteAssignee")) + '</span><select class="select select-sm" id="fh-f-assignee">' + optHtml(assignees, state.f.assignee || "") + "</select></label>" +
           '<label class="fh-sel"><span class="sr-only">' + esc(t("filter.market")) + '</span><select class="select select-sm" id="fh-f-market">' + optHtml([{ value: "", label: t("filter.allMarkets") }, { value: "MY", label: "MY" }, { value: "SG", label: "SG" }], state.f.market || "") + "</select></label>" +
-          '<label class="fh-sel"><span class="sr-only">' + esc(t("ws.sort")) + '</span><select class="select select-sm" id="fh-f-sort">' + optHtml([{ value: "updated", label: t("ws.sortUpdated") }, { value: "name", label: t("ws.sortName") }, { value: "created", label: t("ws.sortCreated") }], state.f.sort || "updated") + "</select></label>" +
+          '<label class="fh-sel"><span class="sr-only">' + esc(t("ws.sort")) + '</span><select class="select select-sm" id="fh-f-sort">' + optHtml([{ value: "priority", label: t("ws.sortPriority") }, { value: "updated", label: t("ws.sortUpdated") }, { value: "name", label: t("ws.sortName") }, { value: "created", label: t("ws.sortCreated") }], state.f.sort || "priority") + "</select></label>" +
+          '<button type="button" class="fh-urgent-btn" id="fh-urgent" aria-pressed="false"></button>' +
           '<div class="fh-view-switch seg seg-sm" role="tablist" aria-label="' + esc(t("views.title")) + '">' +
             views.map(function (v) { return '<button type="button" class="seg-btn' + (state.view === v.id ? " is-active" : "") + '" role="tab" aria-selected="' + (state.view === v.id) + '" data-fh-view="' + v.id + '" title="' + esc(v.label) + '">' + (U.icon ? U.icon(v.icon, "icon-xs") : "") + '<span class="hide-md">' + esc(v.label) + "</span></button>"; }).join("") +
           "</div>" +
         "</div>";
+      drawUrgent();
     }
+    function drawUrgent() {
+      var b = bar.querySelector("#fh-urgent");
+      if (!b) return;
+      var n = urgentCount(kind, state.f, user), on = Boolean(state.f.urgent);
+      b.hidden = !n && !on;
+      b.setAttribute("aria-pressed", String(on));
+      b.classList.toggle("is-active", on);
+      b.innerHTML = '<svg class="fh-prio-flag" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4h13l-3 4.5L18 13H5"/></svg><span>' + esc(t("ws.urgentOpen")) + '</span><strong class="fh-urgent-n">' + n + "</strong>";
+    }
+    function refreshView() { drawUrgent(); FH.taskFocus = { urgent: Boolean(state.f.urgent) }; if (inst && inst.refresh) inst.refresh(); }
     var slot = doc.createElement("div");
     slot.className = "fh-view-slot fh-view-" + state.view;
     host.appendChild(slot);
@@ -616,7 +643,7 @@
       state.f.q = e.target.value;
       var clear = bar.querySelector("#fh-q-clear"); if (clear) clear.hidden = !state.f.q;
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(function () { if (inst && inst.refresh) inst.refresh(); }, 180);
+      searchTimer = setTimeout(function () { refreshView(); }, 180);
     }
     function onChange(e) {
       if (e.target.id === "fh-f-marketer") state.f.marketer = e.target.value;
@@ -624,7 +651,7 @@
       else if (e.target.id === "fh-f-market") state.f.market = e.target.value;
       else if (e.target.id === "fh-f-sort") state.f.sort = e.target.value;
       else return;
-      if (inst && inst.refresh) inst.refresh();
+      refreshView();
     }
     function onClick(e) {
       var b = e.target.closest("[data-fh-view]");
@@ -633,9 +660,10 @@
         state.f.q = "";
         var i = bar.querySelector("#fh-q"), c = bar.querySelector("#fh-q-clear");
         if (i) { i.value = ""; i.focus(); } if (c) c.hidden = true;
-        if (inst && inst.refresh) inst.refresh();
+        refreshView();
         return;
       }
+      if (e.target.closest("#fh-urgent")) { state.f.urgent = !state.f.urgent; refreshView(); return; }
       if (e.target.closest("#fh-create-task")) { if (FH.editor && FH.editor.openCreate) FH.editor.openCreate(); return; }
     }
     host.addEventListener("input", onInput);
@@ -643,13 +671,13 @@
     host.addEventListener("click", onClick);
     boot();
     return {
-      onData: function (evt) { if (inst && inst.onData) inst.onData(evt); },
-      onShow: function (params, opts) { if (inst && inst.onShow) inst.onShow(params, opts); },
+      onData: function (evt) { if (evt && evt.type === "data") drawUrgent(); if (inst && inst.onData) inst.onData(evt); },
+      onShow: function (params, opts) { drawUrgent(); if (inst && inst.onShow) inst.onShow(params, opts); },
       onLang: function () { renderToolbar(); viewChanged(); },
       hasUnsaved: function () { return Boolean(inst && inst.hasUnsaved && inst.hasUnsaved()); },
       refresh: function () { renderToolbar(); if (inst && inst.refresh) inst.refresh(); },
       destroy: function () {
-        destroyed = true; clearTimeout(searchTimer);
+        destroyed = true; clearTimeout(searchTimer); FH.taskFocus = null;
         host.removeEventListener("input", onInput); host.removeEventListener("change", onChange); host.removeEventListener("click", onClick);
         if (inst && inst.destroy) { try { inst.destroy(); } catch (e) {} }
       }
@@ -657,7 +685,7 @@
   }
 
   FH.views = {
-    version: "2.6.6",
+    version: "2.6.8",
     readView: readView, writeView: writeView,
     mount: function (root, ctx, kind) { return mountTaskWorkspace(root, ctx, kind); },
     mountList: mountList, mountBoard: mountBoard,

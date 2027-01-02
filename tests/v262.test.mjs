@@ -60,7 +60,7 @@ test("assignee filter: employees who enter through / load the same modules as ev
   const page = names([...fs.readFileSync(`${FRONTEND}/websites.html`, "utf8").matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]));
   const home = names([...fs.readFileSync(`${FRONTEND}/index.html`, "utf8").matchAll(/<script src="([^"]+)"/g)].map((m) => m[1])).concat(names(Array.from(w.FLIPHUB_CONFIG.privateScripts)));
   assert.deepEqual(page.filter((f) => home.indexOf(f) < 0), [], "missing on the home entry");
-  assert.equal(w.FLIPHUB_CONFIG.version, "2.6.6");
+  assert.equal(w.FLIPHUB_CONFIG.version, "2.6.8");
 });
 
 /* ------------------------------------------------ messages */

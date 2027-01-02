@@ -1,3 +1,9 @@
+# PLNT FlipHub — project state (2.6.7)
+
+Not deployed. Node 243/243, new browser suites 14/14 and 2/2, both Wrangler dry runs pass. Report and open points: `UPGRADE_2.6.7.md`.
+
+---
+
 # PLNT FlipHub — project state (2.6.4)
 
 Version **2.6.4**, working tree ready on top of 2.6.3. Nothing committed, pushed or deployed.

@@ -23,6 +23,9 @@ export const DEFAULT_APPROVED_DOMAINS = ["kedaisini.com", "grabsini.com", "order
 export const DEFAULT_IMAGE_HOSTS = ["cdn.luxana.app", "db.luxana.my"];
 
 const PARKED = /domain (?:name )?(?:has |is |was )?(?:been )?(?:expired|for sale|parked|suspended)|this domain (?:has|is)|domain anda (?:telah )?tamat|renew (?:your|this) domain|buy this domain|account (?:has been )?suspended|default web page/i;
+const MAINTENANCE = /\b(under\s+maintenance|scheduled\s+maintenance|down\s+for\s+maintenance|maintenance\s+mode|site\s+maintenance|sedang\s+diselenggara|dalam\s+penyelenggaraan|undergoing\s+(?:scheduled\s+)?maintenance|we(?:'ll|\s+will)\s+be\s+back\s+(?:soon|shortly))\b/i;
+const SOFT_404 = /^(?:404\b|error\s+404\b|page\s+not\s+found\b|404\s*[-–:|]\s*(?:page\s+)?not\s+found|halaman\s+tidak\s+(?:dijumpai|ditemui))/i;
+const ORIGIN_ERR = /\b(error\s+establishing\s+a\s+database\s+connection|502\s+bad\s+gateway|503\s+service\s+(?:temporarily\s+)?unavailable|504\s+gateway\s+time-?out|web\s+server\s+is\s+down|origin\s+is\s+unreachable)\b/i;
 const LIMITS = { maxScreens: 4, minWidth: 0.42, minHeight: 96, maxNetEntries: 60, maxNetBytes: 8 * 1024 * 1024, maxNetTotalBytes: 48 * 1024 * 1024 };
 
 /* ---------------- §9 URL, IP & domain security validation ---------------- */
@@ -489,6 +492,9 @@ async function inspect(browser, url, options, opened) {
     out.networkCount = [...netInventory.values()].filter((e) => e.bytes).length;
     out.title = seen.title.slice(0, 120);
     if (PARKED.test(seen.title) || (PARKED.test(seen.text.slice(0, 600)) && seen.pageHeight < view.height * 2.5)) { out.stage = "parked-check"; out.error = "DOMAIN_EXPIRED_PAGE"; return out; }
+    if (MAINTENANCE.test(seen.title) || (MAINTENANCE.test(seen.text.slice(0, 800)) && seen.pageHeight < view.height * 2.5)) { out.stage = "maintenance-check"; out.error = "MAINTENANCE_PAGE"; return out; }
+    if (SOFT_404.test(seen.title.trim()) && seen.pageHeight < view.height * 2.5) { out.stage = "soft404-check"; out.error = "SOFT_404_PAGE"; return out; }
+    if (ORIGIN_ERR.test(seen.title) || (ORIGIN_ERR.test(seen.text.slice(0, 600)) && seen.pageHeight < view.height * 2.5)) { out.stage = "origin-check"; out.error = "ORIGIN_ERROR_PAGE"; return out; }
     Object.assign(out, { pick: choice.pick, broken: choice.broken, compositeRect: choice.compositeRect || null, review: choice.review, notes: choice.notes, principal: choice.principal, ignored: choice.ignored });
     if (!choice.pick) { await shoot(); out.stage = "discover"; out.error = "NO_PRINCIPAL_VISUAL"; return out; }
     out.ok = true;

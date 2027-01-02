@@ -15,7 +15,7 @@
     "test:v232": "node --test --test-concurrency=1 v232.test.mjs",
     "test:v241": "node --test --test-concurrency=1 v241.test.mjs",
     "test:v242": "node --test --test-concurrency=1 v242.test.mjs",
-    "test:all": "node --test --test-force-exit --test-concurrency=1 v231.test.mjs v232.test.mjs v233.test.mjs v241.test.mjs v242.test.mjs worker.test.mjs v23.test.mjs free-plan.test.mjs v250.test.mjs v250-corrective.test.mjs v251.test.mjs v251-hero.test.mjs v260.test.mjs v261.test.mjs v262.test.mjs v264.test.mjs v265.test.mjs v265-hero.test.mjs v266.test.mjs v266b.test.mjs",
+    "test:all": "node --test --test-force-exit --test-concurrency=1 v231.test.mjs v232.test.mjs v233.test.mjs v241.test.mjs v242.test.mjs worker.test.mjs v23.test.mjs free-plan.test.mjs v250.test.mjs v250-corrective.test.mjs v251.test.mjs v251-hero.test.mjs v260.test.mjs v261.test.mjs v262.test.mjs v264.test.mjs v265.test.mjs v265-hero.test.mjs v266.test.mjs v266b.test.mjs v267.test.mjs v268.test.mjs",
     "test:browser:232": "node e2e-232.mjs",
     "test:v233": "node --test --test-concurrency=1 v233.test.mjs",
     "test:browser:233": "node e2e-233.mjs",
@@ -40,7 +40,13 @@
     "test:v265:hero": "node --test --test-force-exit --test-concurrency=1 v265-hero.test.mjs",
     "test:v266": "node --test --test-force-exit --test-concurrency=1 v266.test.mjs",
     "test:v266b": "node --test --test-force-exit --test-concurrency=1 v266b.test.mjs",
-    "test:browser:266b": "node e2e-266b.mjs"
+    "test:browser:266b": "node e2e-266b.mjs",
+    "test:v267": "node --test --test-force-exit --test-concurrency=1 v267.test.mjs",
+    "test:autohero": "node --test --test-force-exit --test-name-pattern=hero v267.test.mjs",
+    "test:browser:267": "node e2e-267.mjs",
+    "test:browser:267:runner": "node e2e-267-runner.mjs",
+    "test:v268": "node --test --test-force-exit --test-concurrency=1 v268.test.mjs",
+    "test:browser:268": "node e2e-268.mjs"
   },
   "devDependencies": {
     "playwright": "^1.50.0",

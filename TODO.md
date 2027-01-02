@@ -1,3 +1,9 @@
+# TODO — PLNT FlipHub 2.6.7 (administrator)
+- [ ] Deploy both Workers and do the checks at the end of `UPGRADE_2.6.7.md`.
+- [ ] Optional: set up unattended hero recovery (`AUTOMATED_HERO_RECOVERY.md`).
+
+---
+
 # TODO — PLNT FlipHub 2.6.2 (administrator)
 - [ ] Deploy both Workers and check the points in `UPGRADE_2.6.2.md` section 5.
 - [ ] Run the hero recovery utility: dry run, then `npm run heroes -- --only all --apply`.

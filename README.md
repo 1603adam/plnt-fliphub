@@ -1,3 +1,7 @@
+## PLNT FlipHub 2.6.7 — Urgent requests, instant editing and live ClickUp sync
+
+**2.6.7:** urgent unassigned requests first in every task view, fields that open at once, an open task that follows ClickUp, and optional unattended hero recovery. Report: `UPGRADE_2.6.7.md`.
+
 # PLNT FlipHub 2.6.4 — Final Stabilization, Visual Hero Recovery & Repository Cleanup
 
 **2.6.4:** multi-stage visual hero recovery engine (security validation, desktop fallback, bounded network inventory, perceptual dHash+SSIM verification, labelled composite screenshot fallback, MY↔SG market fallback), public portal auto-recovery without reload, fixed inline retry payloads & unsaved-changes guard, separated URL click-to-edit vs open icon, full task modal Back/Forward/Refresh history, on-demand ClickUp task comments panel, Settings → Images 4 recovery actions & unresolved breakdown, and unused SVG cleanup. Full report: `UPGRADE_2.6.4.md`.

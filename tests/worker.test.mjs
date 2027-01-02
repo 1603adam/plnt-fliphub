@@ -306,9 +306,10 @@ test("HTTPS verification: automatic, persisted in R2, redirects validated, kille
   assert.equal(bad.markets.MY.verify.https_url, null);
   const www = httpTasks.find((t) => t.markets.MY.verify.https_url && t.markets.MY.verify.https_url.includes("://www."));
   assert.ok(www, "allowed redirect host accepted");
-  // drain the backlog (VERIFY_BATCH is capped per run), then confirm valid results are reused
+  // drain the backlog (VERIFY_BATCH is capped per run), let 2.6.8's 5-min first retry settle onto its 15-min step, then confirm valid results are reused
   for (let i = 0; i < 6 && meta(h).lastTick.verifyBacklog > 0; i += 1) { advance(60000); await h.cron(); }
   assert.equal(meta(h).lastTick.verifyBacklog, 0);
+  advance(5 * 60000); await h.cron();
   const webCalls = h.web.calls.length;
   advance(5 * 60000);
   await h.cron();

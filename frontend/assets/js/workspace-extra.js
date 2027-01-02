@@ -313,12 +313,37 @@
         }).join("") + "</ul></section>" : "");
     }
 
+    function runnerLabel(br) {
+      if (!br || !br.configured) return t("hm.runnerUnconfigured");
+      if (!br.tested) return t("hm.runnerUntested");
+      return br.state === "busy" ? t("hm.runnerBusy") : t("hm.runnerHealthy");
+    }
+    function renderHealthMonitoringBlock(hm) {
+      if (!hm) return "";
+      var br = hm.browserRunner || {};
+      return '<section class="panel"><div class="panel-head"><h3>' + esc(t("hm.title")) + '</h3><span class="chip">' + esc(runnerLabel(br)) + '</span></div>' +
+        '<div class="metric-grid metric-grid-6">' +
+          metric(t("hm.eligible"), hm.eligibleWebsites || 0, "", "") +
+          metric(t("hm.healthy"), hm.healthyWebsites || 0, "", "is-ok") +
+          metric(t("hm.tempDown"), hm.temporarilyUnavailable || 0, "", hm.temporarilyUnavailable ? "is-warn" : "") +
+          metric(t("hm.recoveredToday"), hm.recoveredToday || 0, "", hm.recoveredToday ? "is-ok" : "") +
+          metric(t("hm.awaitingReval"), hm.awaitingRevalidation || 0, "", "") +
+          metric(t("hm.lkg"), hm.withLastKnownGood || 0, "", "") +
+          metric(t("hm.missingHeroes"), hm.missingHeroes || 0, "", hm.missingHeroes ? "is-warn" : "") +
+          metric(t("hm.imagesRecovered"), hm.imagesRecovered || 0, "", "is-ok") +
+          metric(t("hm.externalFailures"), hm.externalFailures || 0, "", hm.externalFailures ? "is-warn" : "") +
+          metric(t("hm.manualReview"), hm.manualReviewCases || 0, "", "") +
+          metric(t("hm.nextRetry"), hm.nextRetryAt ? U.formatTime(hm.nextRetryAt) : "—", "", "") +
+          metric(t("hm.lastWorker"), hm.lastWorkerRunAt ? U.relativeTime(hm.lastWorkerRunAt) : "—", "", "") +
+        '</div></section>';
+    }
+
     function renderHealthTab() {
       if (st.error && !st.overview) return M.loadError(st.error, "set-retry");
       if (!st.overview) return U.skeletonRows(5);
       var d = st.overview, v = d.verification || {}, q = d.queue || {}, vs = d.verificationSum || {}, fails = d.verificationFailures || [];
       var cats = [["verified", "is-ok"], ["pending", ""], ["retry", "is-warn"], ["failed", "is-warn"], ["not_checked", ""], ["domain_pending", ""]];
-      return '<section class="panel"><div class="panel-head"><h3>' + esc(t("admin.verifyTitle")) + "</h3>" + btn("a-retry-v", t("admin.retryFailed"), "refresh") + "</div>" +
+      return renderHealthMonitoringBlock(d.healthMonitoring) + '<section class="panel"><div class="panel-head"><h3>' + esc(t("admin.verifyTitle")) + "</h3>" + btn("a-retry-v", t("admin.retryFailed"), "refresh") + "</div>" +
         '<div class="metric-grid metric-grid-6">' + cats.map(function (c) { return metric(t("vcat." + c[0]), v[c[0]] || 0, "", c[1]); }).join("") + "</div>" +
         '<div class="panel-body stack-8"><details class="im-tech"><summary>' + esc(t("img.techDetails")) + '</summary><dl class="field-grid compact">' +
           dd("int.eligibleLinks", q.eligibleLinks) + dd("int.dueNow", q.dueNow) + dd("int.oldest", q.oldestPending ? q.oldestPending.name + " (" + q.oldestPending.market + ")" : "") +
@@ -388,7 +413,8 @@
       var unresolved = (st.coverage && Array.isArray(st.coverage.unresolvedItems) && st.coverage.unresolvedItems.length) ? '<section class="panel"><div class="panel-head"><h3>' + esc(t("imgdiag.unresolvedTitle")) + '<span class="count-pill">' + st.coverage.unresolvedItems.length + '</span></h3><span class="t-meta">' + esc(t("imgdiag.browserNote")) + '</span></div><div class="table-wrap"><table class="mini-table"><thead><tr><th>' + esc(t("col.product")) + "</th><th>" + esc(t("common.market")) + "</th><th>" + esc(t("imgdiag.stage")) + "</th><th>" + esc(t("al.failureReason")) + "</th><th>" + esc(t("links.url")) + '</th></tr></thead><tbody>' + st.coverage.unresolvedItems.slice(0, 50).map(function (u) {
         return '<tr><td><a class="link" href="' + esc(M.taskHref(u.id, u.market)) + '">' + esc(u.name) + '</a></td><td>' + esc(u.market || "—") + '</td><td><span class="chip">' + esc(u.stage || "—") + '</span></td><td class="t-meta">' + esc(reasonText(u.reason) || u.reason || "—") + '</td><td class="t-mono t-meta break">' + (u.landingUrl ? '<a class="link" href="' + esc(U.safeUrl(u.landingUrl)) + '" target="_blank" rel="noopener noreferrer">' + esc(u.landingUrl) + '</a>' : "—") + "</td></tr>";
       }).join("") + "</tbody></table></div></section>" : "";
-      return (st.coverage ? M.coverageHtml(st.coverage, true) : "") + diag + unresolved + '<section class="panel"><div class="panel-head"><h3>' + esc(t("set.tab.images")) + '<span class="count-pill">' + filtered.length + '</span></h3><div class="row-xs row-wrap">' +
+      var hmBlock = renderHealthMonitoringBlock((st.coverage && st.coverage.healthMonitoring) || ov.healthMonitoring || null);
+      return hmBlock + (st.coverage ? M.coverageHtml(st.coverage, true) : "") + diag + unresolved + '<section class="panel"><div class="panel-head"><h3>' + esc(t("set.tab.images")) + '<span class="count-pill">' + filtered.length + '</span></h3><div class="row-xs row-wrap">' +
         '<label class="search"><span class="sr-only">' + esc(t("filter.search")) + '</span>' + U.icon("search", "icon-sm") + '<input type="search" id="im-diag-q" value="' + esc(st.imgQ) + '" placeholder="' + esc(t("al.searchPh")) + '"></label>' +
         '<select class="select select-sm" id="im-diag-state" aria-label="' + esc(t("al.stateFilter")) + '">' + stateOpts + '</select>' +
         '<select class="select select-sm" id="im-diag-market" aria-label="' + esc(t("common.market")) + '"><option value="">' + esc(t("filter.allMarkets")) + '</option><option value="MY"' + (st.imgMarket === "MY" ? " selected" : "") + '>MY</option><option value="SG"' + (st.imgMarket === "SG" ? " selected" : "") + '>SG</option></select>' +

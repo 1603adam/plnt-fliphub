@@ -81,6 +81,11 @@
     var send = conf.send || function () { return Promise.reject(new Error("NO_SENDER")); };
     var now = conf.now || function () { return Date.now(); };
     var fields = Object.create(null);
+    /* null means "nothing waiting", so a draft that CLEARS a field needs its own mark. Before 2.6.7 clearing a date, number or
+       priority was accepted by the editor and never sent. */
+    var CLEARED = { __cleared: true };
+    function wrap(v) { return v === null || v === undefined ? CLEARED : v; }
+    function unwrap(v) { return v === CLEARED ? null : v; }
 
     function entry(key) {
       if (!fields[key]) fields[key] = { key: key, server: null, draft: null, pending: null, queued: null, base: null, seq: 0, state: "idle", message: "", timer: null, inflight: null, savedAt: 0 };
@@ -102,14 +107,14 @@
       e.pending = null;
       setState(e, "saving");
       var payload;
-      try { payload = conf.payload ? conf.payload(key, wanted, base) : { key: key, value: wanted, base: base }; } catch (err) { payload = { key: key, value: wanted, base: base }; }
+      try { payload = conf.payload ? conf.payload(key, unwrap(wanted), base) : { key: key, value: unwrap(wanted), base: base }; } catch (err) { payload = { key: key, value: unwrap(wanted), base: base }; }
       return Promise.resolve().then(function () { return send(payload, e); }).then(function (result) {
         var res = result || { ok: true };
         /* A stale response must never win: a newer request for this field, or a newer draft typed
            while the request was in flight, both invalidate this outcome. */
         var stale = seq !== e.seq || (e.pending !== null && e.pending !== undefined) || !same(e.inflight && e.inflight.value, wanted);
         e.inflight = null;
-        if (res.ok && res.value !== undefined && res.value !== null) e.server = res.value; else if (res.ok) e.server = wanted;
+        if (res.ok && res.value !== undefined && res.value !== null) e.server = res.value; else if (res.ok) e.server = unwrap(wanted);
         if (res.ok) e.base = e.server;
         if (res.task && conf.onTask) conf.onTask(res.task);
         var next = e.queued; e.queued = null;
@@ -117,7 +122,7 @@
         if (!res.ok) {
           if (next !== null && next !== undefined) e.pending = next;
           else if (wanted !== null && wanted !== undefined) e.pending = wanted;
-          e.draft = e.pending;
+          e.draft = unwrap(e.pending);
           if (res.code === "CONFLICT") setState(e, "conflict", res.message || "");
           else setState(e, "error", res.message || (res.partial && res.partial.length ? res.partial.map(function (f) { return f.field + ": " + (f.error || f.code); }).join("; ") : ""));
           return Promise.resolve(false);
@@ -131,7 +136,7 @@
         var next = e.queued; e.queued = null;
         if (next !== null && next !== undefined) e.pending = next;
         else if (wanted !== null && wanted !== undefined) e.pending = wanted;   // the intended value survives the failure
-        e.draft = e.pending;
+        e.draft = unwrap(e.pending);
         e.seq += 1; // the failed request is abandoned; the next attempt gets a fresh sequence
         var code = err && err.code ? err.code : "FAILED";
         if (code === "CONFLICT") setState(e, "conflict", (err && err.message) || "");
@@ -146,7 +151,7 @@
       setServer: function (key, value) {
         var e = entry(key);
         if (e.pending !== null && e.pending !== undefined) return false;
-        if (e.inflight && !same(e.inflight.value, value)) return false;
+        if (e.inflight && !same(unwrap(e.inflight.value), value)) return false;
         e.server = value; e.base = value;
         if (e.state === "saved" || e.state === "error" || e.state === "conflict") { setState(e, same(e.draft, value) ? "idle" : e.state); }
         if (e.draft === null || same(e.draft, value)) { e.draft = value; setState(e, "idle"); }
@@ -157,7 +162,7 @@
         stopTimer(e);
         e.draft = value;
         if (same(value, e.server) && (e.pending === null || e.pending === undefined)) { e.pending = null; setState(e, "idle"); return Promise.resolve(true); }
-        e.pending = value;
+        e.pending = wrap(value);
         if (e.state !== "saving") setState(e, "dirty");
         if (!wait) return flush(key);
         e.timer = schedule(function () { e.timer = null; flush(key); }, wait);
@@ -175,13 +180,18 @@
       },
       discard: function (key) {
         var e = entry(key);
-        stopTimer(e); e.pending = null; e.queued = null; e.inflight = null; e.draft = e.server;
-        setState(e, "idle");
+        stopTimer(e); e.pending = null; e.queued = null; e.draft = e.server;
+        if (!e.inflight) setState(e, "idle");              // a request that already left is still reported truthfully
+      },
+      /* A newer ClickUp value exists for this field: keep the draft, send nothing until the person decides. */
+      hold: function (key, value, message) {
+        var e = entry(key);
+        stopTimer(e); e.queued = null; e.pending = wrap(value); e.draft = value; setState(e, "conflict", message || "");
       },
       clear: function (key) { delete fields[key]; },
       state: function (key) { var e = fields[key]; return e ? e.state : "idle"; },
       message: function (key) { var e = fields[key]; return e ? e.message : ""; },
-      pending: function (key) { var e = fields[key]; return e ? e.pending : null; },
+      pending: function (key) { var e = fields[key]; return e ? unwrap(e.pending) : null; },
       server: function (key) { var e = fields[key]; return e ? e.server : null; },
       draftValue: function (key) { var e = fields[key]; return e ? e.draft : null; },
       pendingKeys: function () { return Object.keys(fields).filter(function (k) { var e = fields[k]; return (e.pending !== null && e.pending !== undefined) || e.queued !== null || (e.inflight && e.state === "error"); }); },
@@ -406,8 +416,46 @@
     }).join("") + "</span>";
   }
 
+  /* ---------- 2.6.7: in-place update of a rendered view ----------
+     Only what changed is touched, so focus, caret, selection, scroll position, loaded images and an open picker survive a save
+     or a background read. The open editor (.td-inline-form) keeps its control; just the feedback beside it is refreshed. */
+  function isOverlay(n) { return n.nodeType === 1 && n.classList.contains("fhsel"); }
+  function nodeKey(n) { return n.nodeType === 1 ? n.tagName + "|" + (n.id || n.getAttribute("data-key") || n.getAttribute("data-form") || "") : "#" + n.nodeType; }
+  function syncNode(a, b) {
+    if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
+    if (a.isEqualNode(b) || a.id === "tw-expand") return;
+    if (a.classList.contains("td-inline-form")) { var fa = a.querySelector(".td-inline-actions"), fb = b.querySelector(".td-inline-actions"); if (fa && fb && fa.innerHTML !== fb.innerHTML) fa.innerHTML = fb.innerHTML; return; }
+    if (a === doc.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    var i, at, hosts = a.classList.contains("fhsel-host");
+    for (i = a.attributes.length - 1; i >= 0; i -= 1) if (!b.hasAttribute(a.attributes[i].name)) a.removeAttribute(a.attributes[i].name);
+    for (i = 0; i < b.attributes.length; i += 1) { at = b.attributes[i]; if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value); }
+    if (hosts) a.classList.add("fhsel-host");
+    if (a.tagName === "TEXTAREA") { a.value = b.value; return; }
+    syncChildren(a, b);
+  }
+  function syncChildren(a, b) {
+    var cur = a.firstChild, n, next, active = doc.activeElement;
+    Array.prototype.slice.call(b.childNodes).forEach(function (nb) {
+      while (cur && isOverlay(cur)) cur = cur.nextSibling;
+      var k = nodeKey(nb), hit = cur;
+      while (hit && (isOverlay(hit) || nodeKey(hit) !== k)) hit = hit.nextSibling;
+      if (!hit) { a.insertBefore(nb, cur); return; }
+      if (hit !== cur) {
+        if (hit.nodeType === 1 && hit.contains(active)) { while (cur && cur !== hit) { next = cur.nextSibling; a.appendChild(cur); cur = next; } cur = hit.nextSibling; }   // moving a focused node would drop its focus
+        else a.insertBefore(hit, cur);
+      } else cur = cur.nextSibling;
+      syncNode(hit, nb);
+    });
+    while (cur) { n = cur.nextSibling; if (!isOverlay(cur)) a.removeChild(cur); cur = n; }
+  }
+  function patchHtml(root, html) {
+    var t = doc.createElement("template"); t.innerHTML = html;
+    syncChildren(root, doc.importNode(t.content, true));
+  }
+
   FH.fields = {
-    version: "2.6.6",
+    patchHtml: patchHtml,
+    version: "2.6.8",
     CURRENT_MARKETERS: CURRENT_MARKETERS, CURRENT_WEBSITE_TEAM: CURRENT_WEBSITE_TEAM,
     DEBOUNCE: DEBOUNCE, debounceFor: debounceFor,
     splitPeople: splitPeople, marketerOptions: marketerOptions, splitPickerGroups: splitPickerGroups,

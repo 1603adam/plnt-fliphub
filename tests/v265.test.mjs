@@ -322,7 +322,7 @@ test("2.6.5 Edit All Fields and edit mode are removed; fields edit in place with
   assert.ok(!src.includes('data-inline-cancel="1"'), "no Cancel button on ordinary field editing");
   assert.ok(src.includes("scheduleAutoSave"), "text fields save automatically after a debounce");
   assert.ok(src.includes("onFocusOut"), "leaving a field flushes the pending edit");
-  assert.ok(src.includes("AUTO_DELAY = { picker: 0, toggle: 0, area: 1300, text: 900 }"), "debounce is per field type");
+  assert.ok(src.includes("AUTO_DELAY = { picker: 0, toggle: 0, area: 800, text: 700 }"), "debounce is per field type");
   assert.ok(src.includes("st.autoQueued"), "an in-flight save never swallows a newer draft");
   assert.ok(src.includes("FH.fields.openPicker"), "selectable fields use the anchored selector");
   assert.ok(/flushAutoQueued\(key\)/.test(src), "the queued value is sent after the current request settles");
@@ -359,7 +359,8 @@ test("2.6.5 audit: the task interface drives autosave through the tested coordin
   // closing / background sync safety
   assert.ok(src.includes("if (st.queue && st.queue.hasPending()) return true"), "closing a task reports pending changes");
   assert.ok(src.includes("st.queue.flushAll()"), "destroy flushes pending edits instead of losing them");
-  assert.ok(src.includes("if (pendingFieldKeys().length || (st.inlineKey"), "background sync never replaces active input");
+  // 2.6.7: a background read no longer waits for the editor; it is merged per field and a draft is held (behaviour: v267, e2e-267)
+  assert.ok(src.includes("function takeTask(task)") && src.includes("saveQueue().hold(key, mine)"), "background sync never replaces active input");
   assert.ok(src.includes("q.setServer(key, serverValue("), "a confirmed server value is refused while a draft is pending");
   assert.ok(src.includes("function seedServerValues()"), "confirmed values are seeded for conflict detection");
   // multi-select menus save without Apply, and no forbidden buttons exist
@@ -433,9 +434,9 @@ test("2.6.5 hero recovery: browser-reported source URLs are validated before sto
 /* ============================== 7. repository & version consistency ============================== */
 test("2.6.5 version, scripts and pages are consistent across the repository", () => {
   const worker = fs.readFileSync(WORKER, "utf8");
-  assert.ok(worker.includes('const VERSION = "2.6.6";'));
+  assert.ok(worker.includes('const VERSION = "2.6.8";'));
   const cfg = JS("config.js");
-  assert.ok(cfg.includes('version: "2.6.6"'));
+  assert.ok(cfg.includes('version: "2.6.8"'));
   const order = ["people.js", "status.js", "fields.js", "dashboard.js", "tasksviews.js", "overview.js", "workspace-extra.js", "insights.js", "editor.js", "messages.js", "shell.js"];
   const priv = cfg.slice(cfg.indexOf("privateScripts"));
   let last = -1;
@@ -445,9 +446,9 @@ test("2.6.5 version, scripts and pages are consistent across the repository", ()
   assert.ok(employee.length >= 14, "employee pages found");
   employee.forEach((f) => {
     const html = fs.readFileSync(path.join(ROOT, "frontend", f), "utf8");
-    assert.ok(html.includes("assets/js/status.js?v=2.6.6"), f + " loads the status system");
-    assert.ok(html.includes("assets/js/fields.js?v=2.6.6"), f + " loads the anchored selectors");
-    assert.ok(html.includes("assets/js/dashboard.js?v=2.6.6"), f + " loads the workspace");
+    assert.ok(html.includes("assets/js/status.js?v=2.6.8"), f + " loads the status system");
+    assert.ok(html.includes("assets/js/fields.js?v=2.6.8"), f + " loads the anchored selectors");
+    assert.ok(html.includes("assets/js/dashboard.js?v=2.6.8"), f + " loads the workspace");
     assert.ok(html.indexOf("assets/js/status.js") < html.indexOf("assets/js/dashboard.js"), f + " load order");
     assert.ok(!html.includes("2.6.4"), f + " must not reference the previous version");
   });

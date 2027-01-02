@@ -113,7 +113,7 @@
     return items.sort(function (a, b) { return a.severity - b.severity || (b.task.updatedMs || 0) - (a.task.updatedMs || 0); }).slice(0, 12);
   }
 
-  FH.metrics = { version: "2.6.6", compute: compute, isBuilt: isBuilt, hasLink: hasLink, unassigned: unassigned, heroOk: heroOk, verifyFailed: verifyFailed, overdue: overdue, personStat: personStat, attention: attention };
+  FH.metrics = { version: "2.6.8", compute: compute, isBuilt: isBuilt, hasLink: hasLink, unassigned: unassigned, heroOk: heroOk, verifyFailed: verifyFailed, overdue: overdue, personStat: personStat, attention: attention };
 
   /* ============================ rendering ============================ */
   function kpiCard(label, value, foot, href, cls, unit) {
@@ -304,5 +304,5 @@
   /* The 2.6.6 Overview replaces the flat statistical presentation while keeping navigation and identity. */
   FH.pages = FH.pages || {};
   FH.pages.dashboard = { title: "page.dashboard", keepAlive: true, mount: mount };
-  FH.overview = { version: "2.6.6", mount: mount };
+  FH.overview = { version: "2.6.8", mount: mount };
 })(window);

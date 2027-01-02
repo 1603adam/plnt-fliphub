@@ -223,9 +223,9 @@ test("2.6.6 hero recovery: a JavaScript-rendered page is routed to browser recov
 /* ============================== release consistency ============================== */
 test("2.6.6 release: version and asset cache keys are consistent everywhere", () => {
   const worker = fs.readFileSync(WORKER, "utf8");
-  assert.ok(worker.includes('const VERSION = "2.6.6";'), "the Worker reports 2.6.6");
+  assert.ok(worker.includes('const VERSION = "2.6.8";'), "the Worker reports 2.6.8");
   const cfg = JS("config.js");
-  assert.ok(cfg.includes('version: "2.6.6"'), "the frontend reports 2.6.6");
+  assert.ok(cfg.includes('version: "2.6.8"'), "the frontend reports 2.6.8");
   assert.ok(!/2\.6\.5/.test(cfg), "no stale 2.6.5 asset reference remains, so browsers load the new JavaScript");
   for (const dir of ["frontend", "public-portal"]) {
     for (const f of fs.readdirSync(path.join(ROOT, dir)).filter((x) => x.endsWith(".html"))) {

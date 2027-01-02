@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.7 — Urgent requests, instant editing, live ClickUp sync
+
+* Urgent requests without a website assignee come first and are highlighted in the list, table and board, with one count and filter.
+* Fields open at once; autosave keeps focus and caret; clearing a date, number or priority is now really saved.
+* An open task is read from ClickUp itself and merged field by field; real conflicts show both values.
+* Hero recovery runs without anybody's computer once it is configured; the runner dependency error and the lease defects are fixed.
+* Details, measurements and limits: `UPGRADE_2.6.7.md`.
+
 ## 2.6.6 — Emergency functional correction, workspace usability and hero image recovery
 
 * Tasks workspace rebuilt as a split panel: sticky toolbar, persistent workflow navigation (All active tasks, New, In Planning, Request, Pending Form, Ready, Running, Pause, Killed) with accurate counts and semantic colours, compact rows, board with independently scrolling lanes, and the original table kept as Table view. The long accordion layout was removed.

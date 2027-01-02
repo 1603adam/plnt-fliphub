@@ -163,27 +163,37 @@ export default {
         if (!validKey(key)) return json({ ok: false, code: "NOT_FOUND" }, 404);
         const b = bucketOf(env);
         if (!b) return json({ ok: false, code: "NOT_FOUND" }, 404);
-        let obj = await b.get(key), servedEntry = entry, fallback = null;
+        const readValidImage = async (k) => {
+          const o = await b.get(k);
+          if (!o) return null;
+          const bytes = new Uint8Array(await o.arrayBuffer());
+          if (bytes.byteLength < 12) return null;
+          const isWebp = bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+          const isJpg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+          const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+          let isAvif = false;
+          if (!isWebp && !isJpg && !isPng) {
+            const brand = new TextDecoder().decode(bytes.slice(4, 12));
+            isAvif = brand.indexOf("ftyp") === 0 && (brand.indexOf("avif") >= 0 || brand.indexOf("avis") >= 0);
+          }
+          if (!isWebp && !isJpg && !isPng && !isAvif) return null;
+          return { bytes, httpMetadata: o.httpMetadata, mime: isWebp ? "image/webp" : isJpg ? "image/jpeg" : isPng ? "image/png" : "image/avif" };
+        };
+        let obj = await readValidImage(key), servedEntry = entry, fallback = null;
         if (!obj && kind === "thumbnail" && validKey(entry && entry.thumb)) {
-          obj = await b.get(entry.thumb);
-          servedEntry = Object.assign({}, entry, { ct: "image/webp" });
-          fallback = "thumbnail";
+          obj = await readValidImage(entry.thumb);
+          if (obj) { servedEntry = Object.assign({}, entry, { ct: obj.mime }); fallback = "thumbnail"; }
         }
         if (!obj && validKey(entry && entry.prev)) {
-          obj = await b.get(entry.prev);
-          fallback = "previous";
+          obj = await readValidImage(entry.prev);
+          if (obj) fallback = "previous";
         }
-        /* 2.5.0 (corrected): cross-market fallback now resolves through the manifest's SAME-PRODUCT alternate
-           object key (`altKey`, written by the private Worker for the other market of this very task).
-           The previous pid-based indirection (`entry.alt`) is deliberately no longer honoured: it could only
-           ever point at a different product, and one product's artwork must never be served for another. */
         if (!obj && validKey(entry && entry.altKey)) {
-          obj = await b.get(entry.altKey);
+          obj = await readValidImage(entry.altKey);
           if (obj) fallback = "cross-market";
         }
         if (!obj) return json({ ok: false, code: "NOT_FOUND" }, 404);
-        if (fallback === "previous") servedEntry = Object.assign({}, entry, { ct: (obj.httpMetadata && obj.httpMetadata.contentType) || "image/webp" });
-        const ct = (obj.httpMetadata && obj.httpMetadata.contentType) || servedEntry.ct || "image/webp";
+        const ct = obj.mime || (obj.httpMetadata && obj.httpMetadata.contentType) || servedEntry.ct || "image/webp";
         if (!/^image\/(webp|jpeg|png|avif)$/.test(ct)) return json({ ok: false, code: "UNSUPPORTED_MEDIA" }, 415);
         const respHeaders = {
           "Content-Type": ct,
@@ -191,7 +201,7 @@ export default {
           "Content-Security-Policy": "default-src 'none'; sandbox"
         };
         if (fallback) respHeaders["X-FlipHub-Fallback"] = fallback;
-        return new Response(obj.body, { status: 200, headers: headers(respHeaders) });
+        return new Response(obj.bytes, { status: 200, headers: headers(respHeaders) });
       }
 
       // Never proxy private APIs or private employee pages on this host.

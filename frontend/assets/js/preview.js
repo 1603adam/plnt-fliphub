@@ -82,6 +82,9 @@
     if ((h.state !== "available" && h.state !== "stored") || !src) return heroPlaceholder(h.state, false, task);
     var label = h.thumb_kind === "original-fallback" && !opts.full && opts.showFallbackLabel ? '<span class="hero-tag" title="' + esc(t("hero.fallbackTip")) + '">' + esc(t("hero.originalAsThumb")) + "</span>" : "";
     if (pick.fallback && opts.showAltLabel) label = '<span class="hero-tag is-alt" title="' + esc(t("hero.altMarketTip")) + '">' + esc(t("hero.altMarket", { market: pick.market })) + "</span>" + label;
+    var reqMk = market(task, m);
+    var siteDown = Boolean(opts.showOfflineBadge && reqMk && reqMk.available && (reqMk.health_state === "temporarily_unavailable" || (reqMk.verify && (reqMk.verify.status === "retry" || reqMk.verify.status === "failed"))));
+    if (siteDown) label += '<span class="hero-tag is-offline" data-site-offline title="' + esc(t("wh.lkgOfflineTip")) + '">' + esc(t("wh.tempUnavailable")) + "</span>";
     return '<img class="hero-img" src="' + esc(src) + '" alt="' + esc(task.name + " · " + U.cleanMarket(pick.market)) + '" loading="' + (opts.eager ? "eager" : "lazy") + '" decoding="async" data-hero-img data-hero-market="' + esc(pick.market) + '">' + label;
   }
   function heroThumbHtml(task, m) {
@@ -99,19 +102,20 @@
     else img.parentNode.replaceChild(wrap.firstChild, img);
   }, true);
 
-  /* ---------------- website technical health ---------------- */
+  /* ---------------- website technical health (2.6.8 autonomous monitoring indicators) ---------------- */
   function health(mk) {
     if (mk && !mk.available && mk.verify && mk.verify.status === "invalid") return { cls: "is-fail", key: "health.invalid", icon: "alert" };
     if (!mk || !mk.available) return { cls: "is-muted", key: "health.noUrl", icon: "globe" };
-    var v = mk.verify || {};
-    if (v.status === "domain_pending") return { cls: "is-review", key: "health.domainPending", icon: "shield" };
-    if (v.status === "domain_blocked") return { cls: "is-fail", key: "health.domainBlocked", icon: "shield" };
-    if (v.status === "retry") return { cls: "is-pending", key: "health.retry", icon: "refresh" };
-    if (v.status === "https_original") return { cls: "is-ok", key: "health.https", icon: "lock" };
-    if (v.status === "verified") return { cls: "is-ok", key: "health.verified", icon: "lock" };
-    if (v.status === "failed") return { cls: "is-fail", key: "health.failed", icon: "alert" };
+    var v = mk.verify || {}, hs = mk.health_state || "";
+    if (v.status === "domain_pending" || hs === "domain_pending") return { cls: "is-review", key: "health.domainPending", icon: "shield" };
+    if (v.status === "domain_blocked" || hs === "domain_blocked") return { cls: "is-fail", key: "health.domainBlocked", icon: "shield" };
+    if (hs === "manual_review_required") return { cls: "is-review", key: "wh.manualReview", icon: "eye" };
+    if (hs === "recovering") return { cls: "is-pending", key: "wh.recovering", icon: "refresh" };
+    if (hs === "recovered") return { cls: "is-ok", key: "wh.recovered", icon: "checkCircle" };
+    if (v.status === "retry" || v.status === "failed" || hs === "temporarily_unavailable") return { cls: "is-fail", key: "wh.tempUnavailable", icon: "alert" };
+    if (v.status === "https_original" || v.status === "verified" || hs === "online") return { cls: "is-ok", key: "wh.online", icon: "lock" };
     if (v.status === "not_checked") return { cls: "is-muted", key: "health.notChecked", icon: "info" };
-    return { cls: "is-pending", key: /^https:\/\//i.test(mk.url || "") ? "health.verifyQueued" : "health.pending", icon: "clock" };
+    return { cls: "is-pending", key: "wh.recoveryPending", icon: "clock" };
   }
   function healthDetail(mk) {
     if (!mk || !mk.verify) return "";
@@ -123,7 +127,8 @@
       if (txt === "reason." + v.reason) txt = t("reason." + base) !== "reason." + base ? t("reason." + base) : v.reason;
       parts.push(txt);
     }
-    if (v.checked_at) parts.push(t("health.checked") + " " + U.relativeTime(v.checked_at));
+    if (v.recovered_at && v.status === "verified") parts.push(t("wh.recovered") + " " + U.relativeTime(v.recovered_at));
+    else if (v.checked_at) parts.push(t("health.checked") + " " + U.relativeTime(v.checked_at));
     if (v.next_attempt_at && (v.status === "retry" || v.status === "failed")) parts.push(t("health.nextCheck") + " " + U.formatDateTime(v.next_attempt_at));
     return parts.join(" · ");
   }

@@ -1151,3 +1151,29 @@ html[data-color-mode="dark"] .fh-pill.is-warn { color: #FCD34D; }
 
 /* 2.6.6b: per-column incremental rendering sentinel inside Board lanes */
 .fh-lane-sentinel { height: 1px; flex: 0 0 auto; }
+
+/* ===== 2.6.7 — urgent + unassigned requests, live sync state, field conflicts ===== */
+.fh-prio-flag { width: 11px; height: 11px; margin-right: 4px; flex: 0 0 auto; }
+.fh-unassigned { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; font-size: 11px; font-weight: 700; white-space: nowrap; color: #92400E; background: color-mix(in srgb, #D97706 14%, var(--surface)); border: 1px solid color-mix(in srgb, #D97706 40%, var(--border)); }
+.fh-row.is-urgent-open, .fh-card.is-urgent-open { box-shadow: inset 4px 0 0 #DC2626; background: color-mix(in srgb, #DC2626 6%, var(--surface)); }
+.fh-card.is-urgent-open { padding-left: 13px; border-color: color-mix(in srgb, #DC2626 34%, var(--border)); }
+.dir-table tr.is-urgent-open > td { background: color-mix(in srgb, #DC2626 6%, var(--surface)); }
+.dir-table tr.is-urgent-open > td:first-child { box-shadow: inset 4px 0 0 #DC2626; }
+.fh-card-prio, .tbl-prio { display: flex; flex-wrap: wrap; gap: 4px; }
+.tbl-prio { margin-top: 3px; }
+.fh-urgent-btn { display: inline-flex; align-items: center; gap: 2px; height: 32px; padding: 0 10px; border-radius: var(--radius-md); font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; color: #B91C1C; background: color-mix(in srgb, #DC2626 8%, var(--surface)); border: 1px solid color-mix(in srgb, #DC2626 34%, var(--border)); }
+.fh-urgent-btn[hidden] { display: none; }
+.fh-urgent-btn.is-active { background: #B91C1C; border-color: #B91C1C; color: #fff; }
+.fh-urgent-btn:focus-visible { outline: 2px solid #DC2626; outline-offset: 2px; }
+.fh-urgent-n { margin-left: 6px; font-variant-numeric: tabular-nums; }
+html[data-color-mode="dark"] .fh-unassigned { color: #FCD34D; }
+html[data-color-mode="dark"] .fh-urgent-btn:not(.is-active) { color: #FCA5A5; }
+.td-live { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
+.td-live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #94A3B8; }
+.td-live[data-state="ok"]::before { background: #15966B; }
+.td-live[data-state="retry"]::before, .td-live[data-state="gone"]::before { background: #D97706; }
+.td-field-conflict { display: grid; gap: 6px; margin-top: 6px; padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid color-mix(in srgb, #D97706 45%, var(--border)); background: color-mix(in srgb, #D97706 8%, var(--surface)); font-size: 12.5px; }
+.td-field-conflict dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; margin: 0; }
+.td-field-conflict dt { color: var(--muted); } .td-field-conflict dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* 2.6.8 — compact offline website badge on cards whose genuine stored hero remains preserved */
+.hero-tag.is-offline { top: auto; bottom: 8px; right: 8px; left: auto; background: color-mix(in srgb, #991B1B 86%, #000); color: #fff; border: 1px solid rgba(255, 255, 255, 0.24); }

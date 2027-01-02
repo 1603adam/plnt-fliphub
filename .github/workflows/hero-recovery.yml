@@ -1,0 +1,46 @@
+# PLNT FlipHub 2.6.8 — optional scheduled browser recovery of hero images.
+# Inactive until the repository variable FLIPHUB_RECOVERY is "on" and these repository SECRETS exist:
+#   FLIPHUB_PRIVATE_URL, FLIPHUB_RECOVERY_TOKEN, CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, FLIPHUB_PUBLIC_PORTAL_URL
+# Hourly on purpose: every run is billed as at least one minute on private repositories (about 720 a month when nothing waits).
+name: FlipHub hero recovery
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fliphub-hero-recovery
+  cancel-in-progress: false
+jobs:
+  recover:
+    if: vars.FLIPHUB_RECOVERY == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FLIPHUB_PRIVATE_URL: ${{ secrets.FLIPHUB_PRIVATE_URL }}
+      FLIPHUB_RECOVERY_TOKEN: ${{ secrets.FLIPHUB_RECOVERY_TOKEN }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      FLIPHUB_PUBLIC_PORTAL_URL: ${{ secrets.FLIPHUB_PUBLIC_PORTAL_URL }}
+      FLIPHUB_RECOVERY_ONCE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Is anything waiting?
+        id: check
+        run: |
+          waiting="$(node integration/recovery-runner.mjs --check)"
+          echo "waiting=$waiting" >> "$GITHUB_OUTPUT"
+      # Playwright lives in tests/; the browser is installed by that same version, so the two always match.
+      - name: Install the browser
+        if: steps.check.outputs.waiting != '0'
+        working-directory: tests
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Recover
+        if: steps.check.outputs.waiting != '0'
+        run: node integration/recovery-runner.mjs
